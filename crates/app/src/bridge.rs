@@ -7083,15 +7083,15 @@ impl qobject::DirModel {
         let Some(folder) = self.key.as_path() else {
             return DeleteRoute::Refused("This place cannot be deleted from.".into());
         };
-        let Some(trash) = gust_ops::trash::TrashDir::home() else {
-            return DeleteRoute::Permanent;
-        };
         if targets.is_empty() {
             // Nothing selected yet (an empty folder's menu): answer for an
             // item that would live directly in this folder.
             targets.push(folder.join("item"));
         }
-        gust_ops::trash::delete_route(&targets, &trash)
+        // Without a home Trash the protections still apply; only Trash
+        // itself becomes unavailable.
+        let trash = gust_ops::trash::TrashDir::home();
+        gust_ops::trash::delete_route(&targets, trash.as_ref())
     }
 
     fn delete_action_label(&self) -> QString {
