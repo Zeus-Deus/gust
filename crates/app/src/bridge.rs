@@ -7079,7 +7079,7 @@ impl qobject::DirModel {
         &self,
         mut targets: Vec<std::path::PathBuf>,
     ) -> gust_ops::trash::DeleteRoute {
-        use gust_ops::trash::DeleteRoute;
+        use gust_ops::trash::{self, DeleteRoute};
         let Some(folder) = self.key.as_path() else {
             return DeleteRoute::Refused("This place cannot be deleted from.".into());
         };
@@ -7090,8 +7090,21 @@ impl qobject::DirModel {
         }
         // Without a home Trash the protections still apply; only Trash
         // itself becomes unavailable.
-        let trash = gust_ops::trash::TrashDir::home();
-        gust_ops::trash::delete_route(&targets, trash.as_ref())
+        let home_trash = trash::TrashDir::home();
+        let route = trash::delete_route(&targets, home_trash.as_ref());
+        // The item probe can rule out Trash in places where the old folder
+        // probe offered it. Keep those places off the legacy permanent path.
+        if route == DeleteRoute::Permanent
+            && home_trash.as_ref().is_some_and(|home| {
+                !trash::is_destructive_without_recovery(trash::trash_capability(folder, home))
+            })
+        {
+            return DeleteRoute::Refused(
+                "These items cannot be moved to the Trash from this location — nothing was deleted."
+                    .into(),
+            );
+        }
+        route
     }
 
     fn delete_action_label(&self) -> QString {

@@ -1673,8 +1673,8 @@ fn typed_destination_tokens_match_actual_navigation(
 /// directly inside a mount point (`/dev/shm` or `/tmp`) is on another
 /// filesystem than the folder's parent; asking about the folder promised
 /// "Move to Trash" and the move then refused with "trash is not available".
-/// The mount point itself is refused outright, never offered as a permanent
-/// delete.
+/// The file and mount point both refuse Delete. Further inside the mount,
+/// where the old dialog already offered permanent deletion, it remains available.
 #[test]
 fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
     const TEST: &str =
@@ -1713,7 +1713,32 @@ fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
         let plan = |m: &qobject::DirModel| -> serde_json::Value {
             serde_json::from_str(&m.delete_plan().to_string()).unwrap()
         };
-        assert_eq!(plan(&model)["route"], "permanent", "no Trash for this item");
+        let refused = plan(&model);
+        assert_eq!(refused["route"], "refused", "{refused}");
+        assert!(!model.delete_needs_hard_confirm());
+        let reason = refused["reason"].as_str().unwrap();
+        assert!(reason.contains("cannot be moved to the Trash"), "{reason}");
+        assert_eq!(
+            model.pin_mut().delete_row_permanently(row).to_string(),
+            reason
+        );
+        assert_eq!(
+            model
+                .pin_mut()
+                .delete_selection_permanently(row)
+                .to_string(),
+            reason
+        );
+        assert!(file.exists());
+
+        // The old folder probe allowed Permanent further inside the mount.
+        // That route still receives the hard confirmation.
+        model.pin_mut().navigate_path(file.with_extension("dir"));
+        wait(app, &model, |m| {
+            m.settled && !m.sort_pending && !m.filter_pending && m.count == 1
+        });
+        model.pin_mut().set_cursor(0);
+        assert_eq!(plan(&model)["route"], "permanent");
         assert!(model.delete_needs_hard_confirm());
         assert_eq!(
             model.delete_action_label().to_string(),
@@ -1801,6 +1826,12 @@ fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
         );
     };
     let mount = fixture.0.parent().unwrap().to_path_buf();
+    let nested = fixture.0.with_extension("dir");
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&nested)
+        .unwrap();
+    let nested = Fixture(nested);
+    std::fs::write(nested.0.join("item"), b"keep").unwrap();
     let missing_data = mount
         .parent()
         .unwrap()

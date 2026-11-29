@@ -969,6 +969,31 @@ mod tests {
     }
 
     #[test]
+    fn delete_route_refuses_missing_trash_under_unwritable_ancestor() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if rustix::process::geteuid().is_root() {
+            gust_testkit::skip!("NONROOT", "root can write to the restricted directory");
+        }
+        let (root, _) = fixture("unwritable-data-home");
+        let ancestor = root.join("unwritable");
+        fs::create_dir(&ancestor).unwrap();
+        fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o500)).unwrap();
+        let trash = TrashDir::at(ancestor.join("missing/Trash"));
+        let file = root.join("work/doc.txt");
+        fs::write(&file, b"keep").unwrap();
+
+        let route = delete_route(&[&file], Some(&trash));
+        let trash_stayed_missing = !ancestor.join("missing").exists();
+        assert_eq!(fs::read(&file).unwrap(), b"keep");
+        fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(trash_stayed_missing);
+        assert!(matches!(route, DeleteRoute::Refused(_)), "{route:?}");
+    }
+
+    #[test]
     fn protections_hold_without_a_home_trash() {
         let mounts = rows(&[(1, 0, "/"), (2, 1, "/media/usb")]);
         let uid = rustix::process::geteuid().as_raw();

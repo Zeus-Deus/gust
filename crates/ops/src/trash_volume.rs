@@ -18,7 +18,7 @@ use gust_core::{
 };
 use rustix::{
     fd::{AsFd, BorrowedFd},
-    fs::{Mode, OFlags},
+    fs::{Access, AtFlags, Mode, OFlags},
 };
 use std::{
     collections::BTreeMap,
@@ -988,9 +988,12 @@ fn same_local_mount(path: &Path, expected: u64, mounts: &MountInfo) -> io::Resul
     Ok(())
 }
 pub(super) fn nearest_dev(path: &Path) -> io::Result<u64> {
+    Ok(nearest_dir(path)?.stat_self()?.st_dev)
+}
+fn nearest_dir(path: &Path) -> io::Result<DirHandle> {
     for path in path.ancestors() {
         match history_tree::open_dir(path) {
-            Ok(d) => return Ok(d.stat_self()?.st_dev),
+            Ok(dir) => return Ok(dir),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
@@ -1039,21 +1042,32 @@ fn candidates(top: &Path, mounts: &MountInfo) -> Vec<TrashLocation> {
 }
 /// Check the existing destination directories without creating missing ones.
 pub(super) fn usable(location: &TrashLocation, dev: u64) -> io::Result<()> {
-    if let Some(root) = existing_private(location.trash.root())? {
-        if root.stat_self()?.st_dev != dev {
-            return Err(invalid("Trash root is on another filesystem"));
-        }
-        for name in ["files", "info"] {
-            match root.open_child_dir(OsStr::new(name)) {
-                Ok(dir) => {
-                    location.directory_mode(&dir, false)?;
-                    if dir.stat_self()?.st_dev != dev {
-                        return Err(invalid("Trash child is on another filesystem"));
-                    }
+    let writable = |dir: &DirHandle| -> io::Result<()> {
+        rustix::fs::accessat(
+            dir.as_fd(),
+            ".",
+            Access::WRITE_OK | Access::EXEC_OK,
+            AtFlags::EACCESS,
+        )?;
+        Ok(())
+    };
+    let Some(root) = existing_private(location.trash.root())? else {
+        return writable(&nearest_dir(location.trash.root())?);
+    };
+    if root.stat_self()?.st_dev != dev {
+        return Err(invalid("Trash root is on another filesystem"));
+    }
+    for name in ["files", "info"] {
+        match root.open_child_dir(OsStr::new(name)) {
+            Ok(dir) => {
+                location.directory_mode(&dir, false)?;
+                if dir.stat_self()?.st_dev != dev {
+                    return Err(invalid("Trash child is on another filesystem"));
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+                writable(&dir)?;
             }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => writable(&root)?,
+            Err(e) => return Err(e),
         }
     }
     Ok(())
