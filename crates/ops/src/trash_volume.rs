@@ -1037,7 +1037,8 @@ fn candidates(top: &Path, mounts: &MountInfo) -> Vec<TrashLocation> {
     });
     out
 }
-fn usable(location: &TrashLocation, dev: u64) -> io::Result<()> {
+/// Check the existing destination directories without creating missing ones.
+pub(super) fn usable(location: &TrashLocation, dev: u64) -> io::Result<()> {
     if let Some(root) = existing_private(location.trash.root())? {
         if root.stat_self()?.st_dev != dev {
             return Err(invalid("Trash root is on another filesystem"));

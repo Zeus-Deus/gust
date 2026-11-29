@@ -154,9 +154,21 @@ pub fn delete_route<P: AsRef<Path>>(paths: &[P], trash: Option<&TrashDir>) -> De
                     ));
                 }
             };
-            delete_route_with(paths, trash, &mounts, resolve_parent_dirs(), |p| {
+            let route = delete_route_with(paths, trash, &mounts, resolve_parent_dirs(), |p| {
                 item_capability(p, trash_dev)
-            })
+            });
+            if let (DeleteRoute::Trash, Some((trash, dev))) = (&route, trash.zip(trash_dev)) {
+                let location = TrashLocation {
+                    trash: trash.clone(),
+                    topdir: None,
+                };
+                if let Err(e) = volume::usable(&location, dev) {
+                    return DeleteRoute::Refused(format!(
+                        "Could not use the Trash ({e}) — nothing was deleted."
+                    ));
+                }
+            }
+            route
         }
         Err(e) => DeleteRoute::Refused(format!(
             "Could not tell which filesystem this is on ({e}) — nothing was deleted."
@@ -919,6 +931,41 @@ mod tests {
         assert_eq!(fs::read(&file).unwrap(), b"keep");
         fs::remove_dir_all(&root).unwrap();
         assert!(matches!(route, DeleteRoute::Refused(_)), "{route:?}");
+    }
+
+    #[test]
+    fn delete_route_refuses_linked_trash_children_without_creating_them() {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let (root, trash) = fixture("linked-trash-children");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(trash.root())
+            .unwrap();
+        let folder = root.join("work");
+        let file = folder.join("doc.txt");
+        fs::write(&file, b"keep").unwrap();
+
+        let available = delete_route(&[&file], Some(&trash));
+        let children_stayed_missing = !trash.files.exists() && !trash.info.exists();
+        std::os::unix::fs::symlink(&folder, &trash.files).unwrap();
+        let linked_files = delete_route(&[&file], Some(&trash));
+        fs::remove_file(&trash.files).unwrap();
+        std::os::unix::fs::symlink(&folder, &trash.info).unwrap();
+        let linked_info = delete_route(&[&file], Some(&trash));
+        assert_eq!(fs::read(&file).unwrap(), b"keep");
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(available, DeleteRoute::Trash);
+        assert!(children_stayed_missing);
+        assert!(
+            matches!(linked_files, DeleteRoute::Refused(_)),
+            "{linked_files:?}"
+        );
+        assert!(
+            matches!(linked_info, DeleteRoute::Refused(_)),
+            "{linked_info:?}"
+        );
     }
 
     #[test]

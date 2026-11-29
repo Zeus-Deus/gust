@@ -3252,7 +3252,9 @@ a configured home Trash can make the batch eligible for Permanent. Unknown
 devices and admission refusals for items on the Trash device refuse the
 whole batch. The route probes the Trash device using the move's no-follow
 ancestor lookup. A configured Trash reached through a symlink refuses the
-batch. Items offered Trash must also have symlink-free parents.
+batch. Before offering Trash, the shared read-only location check validates
+the existing root, `files`, and `info` directories. Missing directories can
+be created by the move. Items offered Trash must have symlink-free parents.
 
 Delete refuses mount points and paths containing or within the home Trash
 or a volume's `.Trash`/`.Trash-$uid`. The checks use both path spellings
