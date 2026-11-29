@@ -3012,6 +3012,10 @@ Window {
     }
 
     property int pendingTrashRow: -1
+    // Which action the open Delete dialog offered. Accepting performs that
+    // action, never a fresh answer: if Trash became unavailable while the
+    // dialog was open, "Move to Trash" must refuse, not delete permanently.
+    property bool pendingTrashHard: false
 
     // --- operations --------------------------------------------------
     function askRename() {
@@ -3251,8 +3255,19 @@ Window {
         if (dirModel.count === 0) return
         // The dialog names what it will remove; never the previous selection.
         if (win.selectionSettling()) return
-        const hard = dirModel.delete_needs_hard_confirm()
+        // One decision builds the whole dialog: title, button, focus and the
+        // action accepting performs. Probing again could disagree.
+        const plan = JSON.parse(dirModel.delete_plan())
+        if (plan.route === "refused") {
+            // A mounted filesystem or the Trash itself: neither Trash nor a
+            // permanent delete may touch it from here.
+            win.alertText = plan.reason
+            win.qaDump("delete-refused")
+            return
+        }
+        const hard = plan.route === "permanent"
         pendingTrashRow = dirModel.cursor
+        pendingTrashHard = hard
 
         // The confirmation must describe what will ACTUALLY happen. Trash and
         // permanent delete both act on the whole selection, so naming a single
@@ -3273,7 +3288,7 @@ Window {
             hard ? "Delete permanently?" : "Move to Trash?",
             (hard ? subject + " — no Trash here. This CANNOT be undone." : subject)
               + "\n\n" + qsTr("Counting…"),
-            dirModel.delete_action_label(),
+            plan.label,
             hard)
     }
 
@@ -5105,9 +5120,11 @@ Window {
                 return
             }
             if (win.pendingTrashRow < 0) return
-            if (dirModel.delete_needs_hard_confirm()) {
+            if (win.pendingTrashHard) {
                 // Trash is genuinely unavailable here, and the dialog said
                 // so in those words with Cancel focused. There is no undo.
+                // The model re-checks and refuses if Trash is available now.
+                win.pendingTrashHard = false
                 const perr = dirModel.delete_selection_permanently(win.pendingTrashRow)
                 win.pendingTrashRow = -1
                 // A refusal is an ALERT, not a status line: status describes
@@ -5117,6 +5134,8 @@ Window {
                 win.qaDump("delete-permanent")
                 return
             }
+            // The dialog offered Trash. If Trash has gone since, trash_row
+            // refuses with the reason; it never deletes instead.
             const err = dirModel.trash_row(win.pendingTrashRow)
             win.pendingTrashRow = -1
             hints.message = err === ""
@@ -5203,6 +5222,7 @@ Window {
             }
             hints.message = "Cancelled — nothing was changed"
             win.pendingTrashRow = -1
+            win.pendingTrashHard = false
             win.focusList()
         }
     }

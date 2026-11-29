@@ -17,7 +17,8 @@ Item {
         property bool visible: false
         property string purpose: ""
         property var opened: []
-        function open(title, body, action, hard) { opened.push(title) }
+        property string lastAction: ""
+        function open(title, body, action, hard) { opened.push(title); lastAction = action }
     }
     QtObject { id: connectionRecovery; property bool visible: false }
     QtObject { id: settingsPanel; property bool open: false }
@@ -81,10 +82,14 @@ Item {
         function note(n) { calls.push(n) }
         function sel_count() { note("sel_count"); return selected }
         function bulk_names(c) { note("bulk_names"); return "a\nb\nc" }
-        function delete_needs_hard_confirm() { note("delete_needs_hard_confirm"); return false }
+        property string deleteRoute: "trash"
+        function delete_plan() {
+            note("delete_plan")
+            return JSON.stringify({ route: deleteRoute, reason: deleteRoute === "refused" ? "x is a mounted filesystem" : "",
+                                    label: deleteRoute === "permanent" ? "Delete permanently…" : "Move to Trash" })
+        }
         function target_name() { note("target_name"); return "x" }
         function request_delete_total() { note("request_delete_total") }
-        function delete_action_label() { note("delete_action_label"); return "Move to Trash" }
         function entry_name(r) { note("entry_name"); return "x" }
         function entry_token(r) { note("entry_token"); return "local:" + (1000 + r).toString(16) }
         function owner_text() { note("owner_text"); return "me" }
@@ -101,6 +106,7 @@ Item {
         property var dirModel: model
         property string alertText: ""
         property int pendingTrashRow: -1
+        property bool pendingTrashHard: false
         property string deleteBody: ""
         property var dumps: []
         property var runs: []
@@ -129,7 +135,7 @@ Item {
 
         readonly property string refusal: "Selection is still being applied; wait and try again."
         readonly property var selectionReads: ["sel_count", "bulk_names", "target_name", "request_delete_total",
-                                               "delete_needs_hard_confirm", "chooser_accept",
+                                               "delete_plan", "chooser_accept",
                                                "activate_selection", "activate", "owner_text"]
 
         function init() {
@@ -176,6 +182,24 @@ Item {
             compare(data.effect(), 1)
             verify(win.alertText !== refusal)
             compare(win.dumps.indexOf("selection-pending"), -1)
+        }
+
+        // The dialog is built from one decision; a refusal opens no dialog.
+        function test_delete_dialog_follows_one_plan() {
+            model.deleteRoute = "permanent"
+            win.askTrash()
+            compare(confirm.opened, ["Delete permanently?"])
+            compare(confirm.lastAction, "Delete permanently…")
+            verify(win.pendingTrashHard)
+            compare(model.calls.filter(c => c === "delete_plan").length, 1, "probed once")
+            model.deleteRoute = "refused"
+            win.pendingTrashRow = -1
+            win.askTrash()
+            compare(confirm.opened.length, 1, "no dialog for a refused delete")
+            compare(win.alertText, "x is a mounted filesystem")
+            compare(win.pendingTrashRow, -1, "nothing is armed for acceptance")
+            model.deleteRoute = "trash"
+            win.pendingTrashHard = false
         }
 
         function test_menu_labels_count_the_landed_selection() {

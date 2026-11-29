@@ -18,10 +18,10 @@ use gust_core::{
 };
 use rustix::{
     fd::{AsFd, BorrowedFd},
-    fs::{Mode, OFlags},
+    fs::{Access, AtFlags, Mode, OFlags},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{hash_map::Entry, BTreeMap, HashMap},
     ffi::{OsStr, OsString},
     fs::File,
     io::{self, Read, Write},
@@ -503,21 +503,25 @@ impl TrashLocation {
             }
         })
     }
-    pub fn trash_path(&self, path: &Path, cancel: &CancelToken) -> io::Result<TrashReceipt> {
-        check(cancel)?;
-        let mount_table = mounts()?;
-        local_path(path, &mount_table)?;
-        local_location(self, &mount_table)?;
+    /// The read-only mount and path checks shared with ordinary Delete routing.
+    pub(super) fn admit(&self, path: &Path, mount_table: &MountInfo) -> io::Result<()> {
+        local_path(path, mount_table)?;
+        local_location(self, mount_table)?;
         same_local_mount(
             self.trash.root(),
             mount_table.resolve(path).map_err(mount_error)?.id,
-            &mount_table,
+            mount_table,
         )?;
         if path.starts_with(self.trash.root()) || self.trash.root().starts_with(path) {
             return Err(invalid(
                 "A Trash directory or its ancestor cannot be trashed",
             ));
         }
+        Ok(())
+    }
+    pub fn trash_path(&self, path: &Path, cancel: &CancelToken) -> io::Result<TrashReceipt> {
+        check(cancel)?;
+        self.admit(path, &mounts()?)?;
         let (source, source_name) = anchor::resolve_parent(path)?;
         let tree = history_tree::snapshot_at(&source, &source_name, path, cancel)?;
         let data = *tree
@@ -918,14 +922,14 @@ fn mount_error(error: MountTableError) -> io::Error {
     };
     io::Error::new(kind, format!("Trash mount topology refused: {error:?}"))
 }
-fn mounts() -> io::Result<MountInfo> {
+pub(crate) fn mounts() -> io::Result<MountInfo> {
     let file = File::open("/proc/self/mountinfo")?;
     let mut bytes = Vec::new();
     file.take(MAX_MOUNTINFO_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     parse_mounts(&bytes)
 }
-fn parse_mounts(bytes: &[u8]) -> io::Result<MountInfo> {
+pub(crate) fn parse_mounts(bytes: &[u8]) -> io::Result<MountInfo> {
     MountInfo::parse(bytes).map_err(mount_error)
 }
 fn local_fstype(kind: &str) -> bool {
@@ -983,10 +987,13 @@ fn same_local_mount(path: &Path, expected: u64, mounts: &MountInfo) -> io::Resul
     }
     Ok(())
 }
-fn nearest_dev(path: &Path) -> io::Result<u64> {
+pub(super) fn nearest_dev(path: &Path) -> io::Result<u64> {
+    Ok(nearest_dir(path)?.stat_self()?.st_dev)
+}
+fn nearest_dir(path: &Path) -> io::Result<DirHandle> {
     for path in path.ancestors() {
         match history_tree::open_dir(path) {
-            Ok(d) => return Ok(d.stat_self()?.st_dev),
+            Ok(dir) => return Ok(dir),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
@@ -1033,22 +1040,76 @@ fn candidates(top: &Path, mounts: &MountInfo) -> Vec<TrashLocation> {
     });
     out
 }
-fn usable(location: &TrashLocation, dev: u64) -> io::Result<()> {
-    if let Some(root) = existing_private(location.trash.root())? {
-        if root.stat_self()?.st_dev != dev {
-            return Err(invalid("Trash root is on another filesystem"));
-        }
-        for name in ["files", "info"] {
-            match root.open_child_dir(OsStr::new(name)) {
-                Ok(dir) => {
-                    location.directory_mode(&dir, false)?;
-                    if dir.stat_self()?.st_dev != dev {
-                        return Err(invalid("Trash child is on another filesystem"));
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+fn writable(dir: &DirHandle) -> io::Result<()> {
+    rustix::fs::accessat(
+        dir.as_fd(),
+        ".",
+        Access::WRITE_OK | Access::EXEC_OK,
+        AtFlags::EACCESS,
+    )?;
+    Ok(())
+}
+
+fn sticky_rename_allowed(uid: u32, directory_uid: u32, item_uid: u32, cap_fowner: bool) -> bool {
+    uid == directory_uid || uid == item_uid || cap_fowner
+}
+
+/// Check parent write/search permissions and sticky-directory ownership.
+pub(super) fn writable_source_parents<P: AsRef<Path>>(paths: &[P]) -> io::Result<()> {
+    let uid = rustix::process::geteuid().as_raw();
+    let cap_fowner = std::cell::OnceCell::new();
+    let mut checked = HashMap::new();
+    for path in paths.iter().map(AsRef::as_ref) {
+        let sticky = match checked.entry(path.parent()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let (parent, _) = anchor::resolve_parent(path)?;
+                writable(&parent)?;
+                let stat = parent.stat_self()?;
+                entry.insert(
+                    (stat.st_mode & Mode::SVTX.bits() != 0).then_some((parent, stat.st_uid)),
+                )
             }
+        };
+        if let Some((parent, directory_uid)) = sticky {
+            let name = path
+                .file_name()
+                .ok_or_else(|| invalid("Missing source file name"))?;
+            let item_uid = parent.stat_child(name)?.st_uid;
+            let override_sticky = *cap_fowner.get_or_init(|| {
+                use rustix::thread::{capabilities, CapabilitySet};
+                capabilities(None).is_ok_and(|caps| caps.effective.contains(CapabilitySet::FOWNER))
+            });
+            if !sticky_rename_allowed(uid, *directory_uid, item_uid, override_sticky) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "The shared folder restricts moving items owned by another user",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check the existing destination directories without creating missing ones.
+pub(super) fn usable(location: &TrashLocation, dev: u64) -> io::Result<()> {
+    let Some(root) = existing_private(location.trash.root())? else {
+        return writable(&nearest_dir(location.trash.root())?);
+    };
+    if root.stat_self()?.st_dev != dev {
+        return Err(invalid("Trash root is on another filesystem"));
+    }
+    for name in ["files", "info"] {
+        match root.open_child_dir(OsStr::new(name)) {
+            Ok(dir) => {
+                location.directory_mode(&dir, false)?;
+                if dir.stat_self()?.st_dev != dev {
+                    return Err(invalid("Trash child is on another filesystem"));
+                }
+                writable(&dir)?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => writable(&root)?,
+            Err(e) => return Err(e),
         }
     }
     Ok(())
@@ -1528,6 +1589,28 @@ impl RestoredReceipt {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn sticky_rename_checks_each_items_owner_and_effective_privilege() {
+        let user = 1000;
+        let directory_owner = 1001;
+        let other_item_owner = 1002;
+        assert!(sticky_rename_allowed(user, directory_owner, user, false));
+        assert!(!sticky_rename_allowed(
+            user,
+            directory_owner,
+            other_item_owner,
+            false
+        ));
+        assert!(sticky_rename_allowed(user, user, other_item_owner, false));
+        assert!(sticky_rename_allowed(
+            user,
+            directory_owner,
+            other_item_owner,
+            true
+        ));
+    }
+
     fn fixture() -> (PathBuf, TrashLocation, PathBuf) {
         let root = std::env::temp_dir().join(format!(
             "gust-trash-race-{}-{}",
@@ -1914,6 +1997,34 @@ mod tests {
             assert!(
                 local_location(&location, &parse_mounts(&table(&rows, reverse)).unwrap()).is_err(),
                 "distinct files mount must refuse before candidate access"
+            );
+        }
+    }
+    #[test]
+    fn admission_refuses_mounted_children_and_same_device_bind_mounts() {
+        // Equal device numbers throughout: only mount identity tells them apart.
+        let rows = [
+            (1, 0, "/", "ext4"),
+            (2, 1, "/home", "ext4"),
+            (3, 2, "/home/u/bound", "ext4"),
+        ];
+        let location = TrashLocation {
+            trash: TrashDir::at("/home/u/.local/share/Trash"),
+            topdir: None,
+        };
+        for reverse in [false, true] {
+            let mounts = parse_mounts(&table(&rows, reverse)).unwrap();
+            let plain = Path::new("/home/u/notes.txt");
+            let child = Path::new("/home/u/bound");
+            let inside = Path::new("/home/u/bound/duet.png");
+            assert!(location.admit(plain, &mounts).is_ok());
+            assert!(
+                location.admit(child, &mounts).is_err(),
+                "a mounted child selected from its parent cannot be renamed"
+            );
+            assert!(
+                location.admit(inside, &mounts).is_err(),
+                "an item inside a same-device bind mount cannot be renamed"
             );
         }
     }

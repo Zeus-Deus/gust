@@ -3242,6 +3242,34 @@ state is never a performance substitute.
 Separate commands, separate wording, separate confirmations. Where trash is
 unsupported the action stays unsupported; a permanent delete is offered only
 as a distinctly labelled, confirmed action with Cancel focused by default.
+Trash eligibility is decided from the exact items the action will receive
+(`trash::delete_route`). A folder that is a mount point or subvolume root can
+sit on another filesystem than its parent. The route is Trash when all items
+pass `TrashLocation::trash_path`'s read-only mount admission. A different
+no-follow device for an item or the absence of a configured home Trash makes
+the batch a candidate for Permanent. The model offers Permanent only where
+the previous folder-based check also allowed it. Otherwise the model refuses
+Delete. Unknown devices and admission refusals for items on the Trash device
+refuse the whole batch. The route probes the Trash device using the move's
+no-follow ancestor lookup. A configured Trash reached through a symlink
+refuses the batch. Before offering Trash, the shared read-only location check
+validates the existing root, `files`, and `info` directories and checks write
+and search access at the existing parent of each missing directory. Items
+offered Trash must have symlink-free source parents with write and search
+access for the effective credentials. Sticky source directories also require
+ownership of the directory or item, or the effective capability to override
+that restriction. The item ownership check does not follow symlinks.
+
+Delete refuses mount points and paths containing or within the home Trash
+or a volume's `.Trash`/`.Trash-$uid`. The checks use both path spellings
+when a parent is a symlink. Before offering Permanent, the same bounded
+mountinfo snapshot must show that no selected tree contains a nested mount.
+For bind-mounted views, the kernel device and filesystem-relative mount root
+also identify paths that contain or are inside Trash. An ambiguous mount
+inventory refuses permanent deletion. The model repeats these checks before
+invoking the existing permanent-delete operation. The dialog's title, button
+and accepted action come from one decision, so a Trash prompt can only
+attempt a move to Trash.
 
 ## 9. Threading
 

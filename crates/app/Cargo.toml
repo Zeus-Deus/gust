@@ -27,3 +27,6 @@ dbus-crossroads = "0.5"
 
 [build-dependencies]
 cxx-qt-build = { version = "0.10", features = ["link_qt_object_files"] }
+
+[dev-dependencies]
+gust-testkit.workspace = true
