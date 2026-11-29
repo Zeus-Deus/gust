@@ -477,13 +477,6 @@ mod tests {
         // A file directly inside a mount point: its folder is on another
         // filesystem than the folder's parent. Asking about the folder (as the
         // delete dialog used to) says Yes; trashing the file then refuses.
-        let mount = Path::new("/tmp");
-        // A trash that does not exist yet is probed at its nearest existing
-        // ancestor, here `/` — the mount point's parent filesystem.
-        let trash = TrashDir::at("/gust-no-such-dir/Trash");
-        if dev_of(mount) == dev_of(Path::new("/")) {
-            gust_testkit::skip!("TMP_MOUNT", "/tmp is not a separate filesystem");
-        }
         struct Owned(PathBuf);
         impl Drop for Owned {
             fn drop(&mut self) {
@@ -498,14 +491,35 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         );
-        // Exclusive: never overwrite, and later remove, only our own file.
-        let mut created = fs::File::options()
-            .write(true)
-            .create_new(true)
-            .open(mount.join(&name))
-            .unwrap();
-        let file = Owned(mount.join(name));
+        // A writable directory that is its own mount, on another filesystem
+        // than its parent. /dev/shm is a tmpfs almost everywhere (including
+        // CI runners, whose /tmp is on the root filesystem).
+        // Exclusive creation: never overwrite, and later remove, only our own.
+        let found = ["/dev/shm", "/tmp"]
+            .into_iter()
+            .map(Path::new)
+            .find_map(|m| {
+                let parent = m.parent()?;
+                if dev_of(m).is_none() || dev_of(m) == dev_of(parent) {
+                    return None;
+                }
+                let created = fs::File::options()
+                    .write(true)
+                    .create_new(true)
+                    .open(m.join(&name))
+                    .ok()?;
+                Some((m, created, Owned(m.join(&name))))
+            });
+        let Some((mount, mut created, file)) = found else {
+            gust_testkit::skip!(
+                "SEPARATE_MOUNT",
+                "no writable directory is its own filesystem"
+            );
+        };
         std::io::Write::write_all(&mut created, b"keep").unwrap();
+        // A trash that does not exist yet is probed at its nearest existing
+        // ancestor: the mount point's parent filesystem.
+        let trash = TrashDir::at(mount.parent().unwrap().join("gust-no-such-dir/Trash"));
 
         assert_eq!(trash_capability(mount, &trash), Cap::Yes, "folder probe");
         // An entry with its own device under a matching parent — the shape

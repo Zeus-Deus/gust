@@ -1670,25 +1670,31 @@ fn typed_destination_tokens_match_actual_navigation(
 }
 
 /// The delete dialog must be decided from the item Delete acts on. A file
-/// directly inside a mount point (here `/tmp`) is on another filesystem than
-/// the folder's parent (`/`); asking about the folder promised "Move to
-/// Trash" and the move then refused with "trash is not available". The mount
-/// point itself is refused outright, never offered as a permanent delete.
+/// directly inside a mount point (`/dev/shm` or `/tmp`) is on another
+/// filesystem than the folder's parent; asking about the folder promised
+/// "Move to Trash" and the move then refused with "trash is not available".
+/// The mount point itself is refused outright, never offered as a permanent
+/// delete.
 #[test]
 fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
     const TEST: &str =
         "bridge::projection_qt_tests::actual_qt_delete_dialog_matches_trash_for_mount_point_items";
     const FILE_ENV: &str = "GUST_QT_DELETE_CAP_FILE";
-    let mount = Path::new("/tmp");
-    let dev = |p: &Path| std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(p).unwrap());
+    let dev = |p: &Path| {
+        std::fs::metadata(p)
+            .ok()
+            .map(|m| std::os::unix::fs::MetadataExt::dev(&m))
+    };
     if let Some(file) = std::env::var_os(FILE_ENV) {
         let file = PathBuf::from(file);
-        // The parent points XDG_DATA_HOME at a missing directory under `/`,
-        // so the home Trash is probed on the root filesystem: the same one
-        // as /tmp's parent, a different one from /tmp itself.
+        let mount = file.parent().unwrap().to_path_buf();
+        let above = mount.parent().unwrap().to_path_buf();
+        // The parent points XDG_DATA_HOME at a missing directory beside the
+        // mount point, so the home Trash is probed on the filesystem of the
+        // mount's parent: a different one from the mount itself.
         let trash = gust_ops::trash::TrashDir::home().unwrap();
         assert_eq!(
-            gust_ops::trash::trash_capability(mount, &trash),
+            gust_ops::trash::trash_capability(&mount, &trash),
             gust_core::location::Cap::Yes,
             "the folder-based question this test guards against"
         );
@@ -1696,7 +1702,7 @@ fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
         let app = app.as_ref().unwrap();
         let mut model = qobject::gust_test_new_model();
         qobject::gust_test_attach_probe(model.pin_mut());
-        model.pin_mut().navigate_path(mount.to_path_buf());
+        model.pin_mut().navigate_path(mount.clone());
         wait(app, &model, |m| {
             m.settled && !m.sort_pending && !m.filter_pending && m.count > 0
         });
@@ -1716,21 +1722,25 @@ fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
 
         // The mount point itself, selected from its parent: Trash refuses
         // it, and a permanent delete would walk into the mounted filesystem.
-        model.pin_mut().navigate_path(PathBuf::from("/"));
+        model.pin_mut().navigate_path(above);
         wait(app, &model, |m| {
             m.settled && !m.sort_pending && !m.filter_pending && m.count > 0
         });
         let row = (0..model.count)
-            .find(|&r| model.path_of_row(r).as_deref() == Some(mount))
-            .expect("/tmp listed in /");
+            .find(|&r| model.path_of_row(r).as_deref() == Some(mount.as_path()))
+            .expect("mount point listed in its parent");
         model.pin_mut().set_cursor(row);
         let refused = plan(&model);
         assert_eq!(refused["route"], "refused", "{refused}");
         assert!(!model.delete_needs_hard_confirm());
         let reason = refused["reason"].as_str().unwrap().to_string();
         assert!(reason.contains("mounted filesystem"), "{reason}");
-        // Only reached once the plan above is a refusal: the permanent
-        // delete's own guard gives the same reason and does nothing.
+
+        // The guards below are asked to delete the mount point. Even if they
+        // regressed, `permanent::check` refuses HOME, which the parent set
+        // to this mount: nothing in it can be removed by this test.
+        assert_eq!(std::env::var_os("HOME").as_deref(), Some(mount.as_os_str()));
+        assert!(gust_ops::permanent::check(mount.parent().unwrap(), &mount).is_err());
         assert_eq!(
             model
                 .pin_mut()
@@ -1739,8 +1749,7 @@ fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
             reason
         );
         // The guard judges the row it would delete, not wherever the cursor
-        // is now. (`/tmp` is top-level, so the delete's own check refuses it
-        // regardless; this asserts which item the guard examined.)
+        // is now.
         let other = (0..model.count).find(|&r| r != row).unwrap();
         model.pin_mut().set_cursor(other);
         assert_eq!(
@@ -1752,31 +1761,51 @@ fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
         return;
     }
 
-    if dev(mount) == dev(Path::new("/")) {
-        gust_testkit::skip!("TMP_MOUNT", "/tmp is not a separate filesystem");
-    }
-    let file = mount.join(format!(
-        "gust-delete-cap-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let missing_data = Path::new("/").join(format!("gust-no-such-data-{}", std::process::id()));
-    assert!(!missing_data.exists());
-    std::fs::File::options()
-        .write(true)
-        .create_new(true)
-        .open(&file)
-        .unwrap();
     struct RemoveFile(PathBuf);
     impl Drop for RemoveFile {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
         }
     }
-    let fixture = RemoveFile(file.clone());
+    let name = format!(
+        "gust-delete-cap-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    // A writable directory that is its own mount, on another filesystem than
+    // its parent. /dev/shm is a tmpfs almost everywhere, including CI runners
+    // whose /tmp is on the root filesystem. Exclusive creation: the test only
+    // ever removes the file it made.
+    let found = ["/dev/shm", "/tmp"]
+        .into_iter()
+        .map(Path::new)
+        .find_map(|m| {
+            let parent = m.parent()?;
+            if dev(m).is_none() || dev(m) == dev(parent) {
+                return None;
+            }
+            std::fs::File::options()
+                .write(true)
+                .create_new(true)
+                .open(m.join(&name))
+                .ok()?;
+            Some(RemoveFile(m.join(&name)))
+        });
+    let Some(fixture) = found else {
+        gust_testkit::skip!(
+            "SEPARATE_MOUNT",
+            "no writable directory is its own filesystem"
+        );
+    };
+    let mount = fixture.0.parent().unwrap().to_path_buf();
+    let missing_data = mount
+        .parent()
+        .unwrap()
+        .join(format!("gust-no-such-data-{}", std::process::id()));
+    assert!(!missing_data.exists());
     let sandbox = std::env::temp_dir().join(format!(
         "gust-delete-cap-env-{}-{}",
         std::process::id(),
@@ -1795,7 +1824,9 @@ fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
         .args(["--exact", TEST, "--nocapture"])
         .env(FILE_ENV, &fixture.0)
         .env("QT_QPA_PLATFORM", "offscreen")
-        .env("HOME", &sandbox.0)
+        // HOME is the mount so permanent::check refuses it (see above). The
+        // XDG directories keep everything the app writes in the sandbox.
+        .env("HOME", &mount)
         .env("XDG_DATA_HOME", &missing_data)
         .env("XDG_CONFIG_HOME", sandbox.0.join("config"))
         .env("XDG_CACHE_HOME", sandbox.0.join("cache"))
@@ -1808,6 +1839,6 @@ fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(file.exists(), "deciding never touches the item");
+    assert!(fixture.0.exists(), "deciding never touches the item");
     assert!(!missing_data.exists(), "deciding never creates a Trash");
 }
