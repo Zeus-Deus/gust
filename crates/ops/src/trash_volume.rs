@@ -21,7 +21,7 @@ use rustix::{
     fs::{Access, AtFlags, Mode, OFlags},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     ffi::{OsStr, OsString},
     fs::File,
     io::{self, Read, Write},
@@ -1040,17 +1040,30 @@ fn candidates(top: &Path, mounts: &MountInfo) -> Vec<TrashLocation> {
     });
     out
 }
+fn writable(dir: &DirHandle) -> io::Result<()> {
+    rustix::fs::accessat(
+        dir.as_fd(),
+        ".",
+        Access::WRITE_OK | Access::EXEC_OK,
+        AtFlags::EACCESS,
+    )?;
+    Ok(())
+}
+
+/// A Trash rename needs write and search access on each source parent.
+pub(super) fn writable_source_parents<P: AsRef<Path>>(paths: &[P]) -> io::Result<()> {
+    let mut checked = HashSet::new();
+    for path in paths.iter().map(AsRef::as_ref) {
+        if checked.insert(path.parent()) {
+            let (parent, _) = anchor::resolve_parent(path)?;
+            writable(&parent)?;
+        }
+    }
+    Ok(())
+}
+
 /// Check the existing destination directories without creating missing ones.
 pub(super) fn usable(location: &TrashLocation, dev: u64) -> io::Result<()> {
-    let writable = |dir: &DirHandle| -> io::Result<()> {
-        rustix::fs::accessat(
-            dir.as_fd(),
-            ".",
-            Access::WRITE_OK | Access::EXEC_OK,
-            AtFlags::EACCESS,
-        )?;
-        Ok(())
-    };
     let Some(root) = existing_private(location.trash.root())? else {
         return writable(&nearest_dir(location.trash.root())?);
     };

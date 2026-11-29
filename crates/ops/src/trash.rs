@@ -167,6 +167,11 @@ pub fn delete_route<P: AsRef<Path>>(paths: &[P], trash: Option<&TrashDir>) -> De
                         "Could not use the Trash ({e}) — nothing was deleted."
                     ));
                 }
+                if let Err(e) = volume::writable_source_parents(paths) {
+                    return DeleteRoute::Refused(format!(
+                        "Could not move the selected items to the Trash ({e}) — nothing was deleted."
+                    ));
+                }
             }
             route
         }
@@ -989,6 +994,31 @@ mod tests {
         fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o700)).unwrap();
         fs::remove_dir_all(&root).unwrap();
 
+        assert!(trash_stayed_missing);
+        assert!(matches!(route, DeleteRoute::Refused(_)), "{route:?}");
+    }
+
+    #[test]
+    fn delete_route_refuses_trash_from_an_unwritable_source_parent() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if rustix::process::geteuid().is_root() {
+            gust_testkit::skip!("NONROOT", "root can write to the restricted directory");
+        }
+        let (root, trash) = fixture("unwritable-source-parent");
+        let folder = root.join("work");
+        let file = folder.join("doc.txt");
+        fs::write(&file, b"keep").unwrap();
+        assert_eq!(delete_route(&[&file], Some(&trash)), DeleteRoute::Trash);
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let route = delete_route(&[&file], Some(&trash));
+        let kept_file = fs::read(&file).unwrap();
+        let trash_stayed_missing = !trash.root().exists();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(kept_file, b"keep");
         assert!(trash_stayed_missing);
         assert!(matches!(route, DeleteRoute::Refused(_)), "{route:?}");
     }
