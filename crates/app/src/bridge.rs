@@ -399,6 +399,10 @@ pub mod qobject {
         fn delete_action_label(self: &DirModel) -> QString;
         #[qinvokable]
         fn delete_needs_hard_confirm(self: &DirModel) -> bool;
+        /// The one decision a Delete dialog is built from, as JSON:
+        /// `{"route":"trash"|"permanent"|"refused","label":…,"reason":…}`.
+        #[qinvokable]
+        fn delete_plan(self: &DirModel) -> QString;
         /// Machine-readable state for the QA harness. Asserting on this is
         /// exact, unlike OCR of a screenshot.
         #[qinvokable]
@@ -6982,8 +6986,8 @@ impl qobject::DirModel {
         if self.as_mut().refuse_pending_selection() {
             return QString::from("Selection is still being applied; wait and try again.");
         }
-        if !self.as_ref().delete_needs_hard_confirm() {
-            return QString::from("Trash is available here — nothing was deleted.");
+        if let Some(why) = self.as_ref().permanent_delete_refusal() {
+            return QString::from(&why);
         }
         let Some(folder) = self.as_ref().key.as_path().map(|p| p.to_path_buf()) else {
             return QString::from("This place cannot be deleted from.");
@@ -7035,8 +7039,8 @@ impl qobject::DirModel {
         }
         // Never on the strength of a row index alone: Trash must genuinely
         // be unavailable here, or this path should not have been reachable.
-        if !self.as_ref().delete_needs_hard_confirm() {
-            return QString::from("Trash is available here — nothing was deleted.");
+        if let Some(why) = self.as_ref().permanent_delete_refusal() {
+            return QString::from(&why);
         }
         let Some(folder) = self.as_ref().key.as_path().map(|p| p.to_path_buf()) else {
             return QString::from("This place cannot be deleted from.");
@@ -7056,18 +7060,20 @@ impl qobject::DirModel {
         }
     }
 
-    /// Can the items Delete would act on go to Trash?
+    /// What Delete may do with the items it would act on.
     ///
-    /// Decided from the same targets `trash_row` will trash, so the dialog
-    /// never promises Trash for an item the move then refuses (a file inside
-    /// a mount point or btrfs subvolume root lives on a different filesystem
-    /// than the folder's parent).
-    fn delete_trash_cap(&self) -> gust_core::location::Cap {
+    /// Decided from the same targets `trash_row` and the permanent delete
+    /// use, so the dialog never promises Trash for an item the move then
+    /// refuses (a file inside a mount point or btrfs subvolume root lives on
+    /// a different filesystem than the folder's parent), and never offers a
+    /// permanent delete for a mounted child or the Trash itself.
+    fn delete_route(&self) -> gust_ops::trash::DeleteRoute {
+        use gust_ops::trash::DeleteRoute;
         let Some(folder) = self.key.as_path() else {
-            return gust_core::location::Cap::Unknown;
+            return DeleteRoute::Refused("This place cannot be deleted from.".into());
         };
         let Some(trash) = gust_ops::trash::TrashDir::home() else {
-            return gust_core::location::Cap::No;
+            return DeleteRoute::Permanent;
         };
         let mut targets = self.target_paths();
         if targets.is_empty() {
@@ -7075,15 +7081,39 @@ impl qobject::DirModel {
             // item that would live directly in this folder.
             targets.push(folder.join("item"));
         }
-        gust_ops::trash::trash_capability_all(&targets, &trash)
+        gust_ops::trash::delete_route(&targets, &trash)
     }
 
     fn delete_action_label(&self) -> QString {
-        QString::from(gust_ops::trash::action_label(self.delete_trash_cap()))
+        QString::from(self.delete_route().label())
     }
 
     fn delete_needs_hard_confirm(&self) -> bool {
-        gust_ops::trash::is_destructive_without_recovery(self.delete_trash_cap())
+        self.delete_route() == gust_ops::trash::DeleteRoute::Permanent
+    }
+
+    fn delete_plan(&self) -> QString {
+        use gust_ops::trash::DeleteRoute;
+        let route = self.delete_route();
+        let (name, reason) = match &route {
+            DeleteRoute::Trash => ("trash", ""),
+            DeleteRoute::Permanent => ("permanent", ""),
+            DeleteRoute::Refused(why) => ("refused", why.as_str()),
+        };
+        QString::from(
+            &serde_json::json!({"route": name, "label": route.label(), "reason": reason})
+                .to_string(),
+        )
+    }
+
+    /// Why a permanent delete may not run here, or `None` when it may.
+    fn permanent_delete_refusal(&self) -> Option<String> {
+        use gust_ops::trash::DeleteRoute;
+        match self.delete_route() {
+            DeleteRoute::Permanent => None,
+            DeleteRoute::Trash => Some("Trash is available here — nothing was deleted.".into()),
+            DeleteRoute::Refused(why) => Some(why),
+        }
     }
 
     /// Exact state for QA assertions — no OCR guesswork.

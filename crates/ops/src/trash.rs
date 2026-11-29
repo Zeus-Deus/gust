@@ -94,39 +94,102 @@ pub fn trash_capability(path: &Path, trash: &TrashDir) -> Cap {
     }
 }
 
-/// Trash capability for a whole batch: `Yes` only when every path can go to
-/// `trash`, otherwise the first path's refusal.
+/// What the ordinary Delete action may do with a batch of items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteRoute {
+    /// Every item can be moved to the Trash.
+    Trash,
+    /// Trash is genuinely unavailable (another filesystem): only a separately
+    /// confirmed permanent delete is possible.
+    Permanent,
+    /// Neither. An item is a mounted filesystem or holds the Trash, or its
+    /// filesystem cannot be identified. The reason is a user-facing sentence.
+    Refused(String),
+}
+
+impl DeleteRoute {
+    /// Button and menu wording. Trash and permanent delete never share one.
+    pub fn label(&self) -> &'static str {
+        match self {
+            DeleteRoute::Trash => action_label(Cap::Yes),
+            DeleteRoute::Permanent => action_label(Cap::No),
+            DeleteRoute::Refused(_) => "Delete…",
+        }
+    }
+}
+
+/// Decide Delete for the exact items it will act on.
 ///
-/// The delete confirmation must be decided from the exact items `trash_path`
-/// will be given. Probing the folder instead answers for the folder's parent,
-/// which is another filesystem when the folder is a mount point or btrfs
-/// subvolume — the dialog then promises Trash and the move refuses.
-pub fn trash_capability_all<P: AsRef<Path>>(paths: &[P], trash: &TrashDir) -> Cap {
+/// Never from the folder on screen: `trash_capability` answers for a path's
+/// parent, and a folder that is a mount point or btrfs subvolume root sits on
+/// another filesystem than its parent. Refusals come first, so a mounted
+/// child or the Trash itself is never offered as a permanent delete either.
+pub fn delete_route<P: AsRef<Path>>(paths: &[P], trash: &TrashDir) -> DeleteRoute {
+    match volume::mounts() {
+        Ok(mounts) => delete_route_with(paths, trash, &mounts, |p| trash_capability(p, trash)),
+        Err(e) => DeleteRoute::Refused(format!(
+            "Could not tell which filesystem this is on ({e}) — nothing was deleted."
+        )),
+    }
+}
+
+fn delete_route_with<P: AsRef<Path>>(
+    paths: &[P],
+    trash: &TrashDir,
+    mounts: &gust_core::mount_table::MountInfo,
+    device: impl Fn(&Path) -> Cap,
+) -> DeleteRoute {
     if paths.is_empty() {
-        return Cap::Unknown;
+        return DeleteRoute::Refused("Nothing is selected.".into());
+    }
+    let root = trash.root();
+    for p in paths.iter().map(AsRef::as_ref) {
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| p.display().to_string());
+        match mounts.resolve(p) {
+            // Permanent deletion walks into a mount; Trash cannot rename one.
+            Ok(mount) if mount.mount_point == p => {
+                return DeleteRoute::Refused(format!(
+                    "{name} is a mounted filesystem — unmount it instead; nothing was deleted."
+                ))
+            }
+            Ok(_) => {}
+            Err(_) => {
+                return DeleteRoute::Refused(format!(
+                    "Could not tell which filesystem {name} is on — nothing was deleted."
+                ))
+            }
+        }
+        // Trash contents leave only through Empty Trash.
+        if p.starts_with(root) || root.starts_with(p) {
+            return DeleteRoute::Refused(format!(
+                "{name} holds the Trash — use Empty Trash instead; nothing was deleted."
+            ));
+        }
     }
     // The device test depends only on each item's folder; a large selection
     // usually shares one, so it is checked once per folder.
     let mut seen = std::collections::HashSet::new();
-    if let Some(cap) = paths
+    if paths
         .iter()
         .map(AsRef::as_ref)
         .filter(|p| seen.insert(p.parent()))
-        .map(|p| trash_capability(p, trash))
-        .find(|cap| *cap != Cap::Yes)
+        .any(|p| device(p) != Cap::Yes)
     {
-        return cap;
+        return DeleteRoute::Permanent;
     }
     // Equal devices are not enough: the move also requires every item's own
-    // mount to be the Trash's (a mounted child or same-device bind mount is
-    // refused). Run that exact read-only admission for each item.
+    // mount to be the Trash's. An item inside a same-device bind mount is
+    // refused by Trash, which leaves permanent deletion.
     let location = TrashLocation {
         trash: trash.clone(),
         topdir: None,
     };
-    match location.admits_all(paths) {
-        Ok(()) => Cap::Yes,
-        Err(_) => Cap::No,
+    match location.admits_all_with(paths, mounts) {
+        Ok(()) => DeleteRoute::Trash,
+        Err(_) => DeleteRoute::Permanent,
     }
 }
 
@@ -389,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn batch_capability_answers_for_the_items_not_the_folder() {
+    fn delete_route_answers_for_the_items_not_the_folder() {
         // A file directly inside a mount point: its folder is on another
         // filesystem than the folder's parent. Asking about the folder (as the
         // delete dialog used to) says Yes; trashing the file then refuses.
@@ -424,28 +487,85 @@ mod tests {
         std::io::Write::write_all(&mut created, b"keep").unwrap();
 
         assert_eq!(trash_capability(mount, &trash), Cap::Yes, "folder probe");
-        let cap = trash_capability_all(std::slice::from_ref(&file.0), &trash);
-        assert_ne!(cap, Cap::Yes, "the item itself cannot be trashed");
+        assert_eq!(
+            delete_route(std::slice::from_ref(&file.0), &trash),
+            DeleteRoute::Permanent,
+            "the item itself cannot be trashed"
+        );
         assert_eq!(
             trash_path(&file.0, &trash).unwrap_err().kind(),
             io::ErrorKind::Unsupported,
-            "and trash_path agrees with the batch answer"
+            "and trash_path agrees"
+        );
+        // The mount point itself, selected from its parent: same device as
+        // the Trash, yet neither trashable nor permanently deletable.
+        assert!(
+            matches!(delete_route(&[mount], &trash), DeleteRoute::Refused(_)),
+            "a mounted child is refused, never offered as a permanent delete"
         );
         assert_eq!(fs::read(&file.0).unwrap(), b"keep");
     }
 
+    fn rows(rows: &[(u64, u64, &str)]) -> gust_core::mount_table::MountInfo {
+        let text: String = rows
+            .iter()
+            .map(|(id, parent, path)| format!("{id} {parent} 0:1 / {path} rw - ext4 source rw\n"))
+            .collect();
+        volume::parse_mounts(text.as_bytes()).unwrap()
+    }
+
     #[test]
-    fn batch_capability_needs_every_item() {
+    fn delete_route_refuses_mounts_and_the_trash_before_offering_deletion() {
+        // Equal devices throughout: only mount identity tells them apart.
+        let mounts = rows(&[(1, 0, "/"), (2, 1, "/home"), (3, 2, "/home/u/bound")]);
+        let trash = TrashDir::at("/home/u/.local/share/Trash");
+        let route = |paths: &[&str], cap: Cap| {
+            let paths: Vec<&Path> = paths.iter().map(Path::new).collect();
+            delete_route_with(&paths, &trash, &mounts, |_| cap)
+        };
+        let refused = |r: DeleteRoute| matches!(r, DeleteRoute::Refused(_));
+
+        assert_eq!(route(&["/home/u/notes"], Cap::Yes), DeleteRoute::Trash);
+        assert_eq!(
+            route(&["/home/u/notes"], Cap::Unknown),
+            DeleteRoute::Permanent
+        );
+        assert_eq!(
+            route(&["/home/u/bound/duet.png"], Cap::Yes),
+            DeleteRoute::Permanent,
+            "a plain file in a same-device bind mount cannot be renamed into Trash"
+        );
+        for cap in [Cap::Yes, Cap::Unknown] {
+            assert!(
+                refused(route(&["/home/u/bound"], cap)),
+                "a mounted child is never deleted through the file list"
+            );
+            assert!(refused(route(&["/home/u/notes", "/home/u/bound"], cap)));
+            assert!(
+                refused(route(&["/home/u/.local"], cap)),
+                "an ancestor of the Trash"
+            );
+            assert!(
+                refused(route(&["/home/u/.local/share/Trash/files/x"], cap)),
+                "Trash contents leave only through Empty Trash"
+            );
+        }
+        assert!(refused(route(&[], Cap::Yes)));
+        assert_eq!(DeleteRoute::Trash.label(), action_label(Cap::Yes));
+        assert_eq!(DeleteRoute::Permanent.label(), action_label(Cap::No));
+    }
+
+    #[test]
+    fn delete_route_needs_every_item() {
         let (root, trash) = fixture("batch");
         let a = root.join("work/a");
         fs::write(&a, b"a").unwrap();
-        assert_eq!(trash_capability_all(&[&a], &trash), Cap::Yes);
-        assert_eq!(trash_capability_all::<&Path>(&[], &trash), Cap::Unknown);
+        assert_eq!(delete_route(&[&a], &trash), DeleteRoute::Trash);
         let elsewhere = Path::new("/dev/shm/gust-batch-elsewhere");
         if dev_of(Path::new("/dev/shm")) != dev_of(&root) {
-            assert_ne!(
-                trash_capability_all(&[a.as_path(), elsewhere], &trash),
-                Cap::Yes,
+            assert_eq!(
+                delete_route(&[a.as_path(), elsewhere], &trash),
+                DeleteRoute::Permanent,
                 "one item off the trash volume makes the batch permanent"
             );
         }

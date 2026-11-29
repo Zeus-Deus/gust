@@ -3255,7 +3255,17 @@ Window {
         if (dirModel.count === 0) return
         // The dialog names what it will remove; never the previous selection.
         if (win.selectionSettling()) return
-        const hard = dirModel.delete_needs_hard_confirm()
+        // One decision builds the whole dialog: title, button, focus and the
+        // action accepting performs. Probing again could disagree.
+        const plan = JSON.parse(dirModel.delete_plan())
+        if (plan.route === "refused") {
+            // A mounted filesystem or the Trash itself: neither Trash nor a
+            // permanent delete may touch it from here.
+            win.alertText = plan.reason
+            win.qaDump("delete-refused")
+            return
+        }
+        const hard = plan.route === "permanent"
         pendingTrashRow = dirModel.cursor
         pendingTrashHard = hard
 
@@ -3278,7 +3288,7 @@ Window {
             hard ? "Delete permanently?" : "Move to Trash?",
             (hard ? subject + " — no Trash here. This CANNOT be undone." : subject)
               + "\n\n" + qsTr("Counting…"),
-            dirModel.delete_action_label(),
+            plan.label,
             hard)
     }
 

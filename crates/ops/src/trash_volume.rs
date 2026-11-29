@@ -503,13 +503,14 @@ impl TrashLocation {
             }
         })
     }
-    /// Read-only admission of every path with one mount table read: what
-    /// `trash_path` checks before touching anything. A capability probe uses
-    /// this so it never promises Trash for an item the move would refuse.
-    pub(crate) fn admits_all<P: AsRef<Path>>(&self, paths: &[P]) -> io::Result<()> {
-        self.admits_all_with(paths, &mounts()?)
-    }
-    fn admits_all_with<P: AsRef<Path>>(&self, paths: &[P], mounts: &MountInfo) -> io::Result<()> {
+    /// Read-only admission of every path: what `trash_path` checks before
+    /// touching anything. The delete decision uses this so it never promises
+    /// Trash for an item the move would refuse.
+    pub(crate) fn admits_all_with<P: AsRef<Path>>(
+        &self,
+        paths: &[P],
+        mounts: &MountInfo,
+    ) -> io::Result<()> {
         paths
             .iter()
             .try_for_each(|p| self.admit(p.as_ref(), mounts))
@@ -932,14 +933,14 @@ fn mount_error(error: MountTableError) -> io::Error {
     };
     io::Error::new(kind, format!("Trash mount topology refused: {error:?}"))
 }
-fn mounts() -> io::Result<MountInfo> {
+pub(crate) fn mounts() -> io::Result<MountInfo> {
     let file = File::open("/proc/self/mountinfo")?;
     let mut bytes = Vec::new();
     file.take(MAX_MOUNTINFO_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     parse_mounts(&bytes)
 }
-fn parse_mounts(bytes: &[u8]) -> io::Result<MountInfo> {
+pub(crate) fn parse_mounts(bytes: &[u8]) -> io::Result<MountInfo> {
     MountInfo::parse(bytes).map_err(mount_error)
 }
 fn local_fstype(kind: &str) -> bool {

@@ -74,7 +74,6 @@ TestCase {
         // Delete: what the model answers NOW, and which action actually ran.
         property bool hardNow: false
         property var deletes: []
-        function delete_needs_hard_confirm() { return hardNow }
         function trash_row(row) {
             deletes = deletes.concat(["trash"])
             return hardNow ? "trash is not available for this location" : ""

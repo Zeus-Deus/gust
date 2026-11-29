@@ -1672,7 +1672,8 @@ fn typed_destination_tokens_match_actual_navigation(
 /// The delete dialog must be decided from the item Delete acts on. A file
 /// directly inside a mount point (here `/tmp`) is on another filesystem than
 /// the folder's parent (`/`); asking about the folder promised "Move to
-/// Trash" and the move then refused with "trash is not available".
+/// Trash" and the move then refused with "trash is not available". The mount
+/// point itself is refused outright, never offered as a permanent delete.
 #[test]
 fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
     const TEST: &str =
@@ -1703,11 +1704,41 @@ fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
             .find(|&r| model.path_of_row(r).as_deref() == Some(file.as_path()))
             .expect("fixture file listed");
         model.pin_mut().set_cursor(row);
-        assert!(model.delete_needs_hard_confirm(), "no Trash for this item");
+        let plan = |m: &qobject::DirModel| -> serde_json::Value {
+            serde_json::from_str(&m.delete_plan().to_string()).unwrap()
+        };
+        assert_eq!(plan(&model)["route"], "permanent", "no Trash for this item");
+        assert!(model.delete_needs_hard_confirm());
         assert_eq!(
             model.delete_action_label().to_string(),
             gust_ops::trash::action_label(gust_core::location::Cap::No)
         );
+
+        // The mount point itself, selected from its parent: Trash refuses
+        // it, and a permanent delete would walk into the mounted filesystem.
+        model.pin_mut().navigate_path(PathBuf::from("/"));
+        wait(app, &model, |m| {
+            m.settled && !m.sort_pending && !m.filter_pending && m.count > 0
+        });
+        let row = (0..model.count)
+            .find(|&r| model.path_of_row(r).as_deref() == Some(mount))
+            .expect("/tmp listed in /");
+        model.pin_mut().set_cursor(row);
+        let refused = plan(&model);
+        assert_eq!(refused["route"], "refused", "{refused}");
+        assert!(!model.delete_needs_hard_confirm());
+        let reason = refused["reason"].as_str().unwrap().to_string();
+        assert!(reason.contains("mounted filesystem"), "{reason}");
+        // Only reached once the plan above is a refusal: the permanent
+        // delete's own guard gives the same reason and does nothing.
+        assert_eq!(
+            model
+                .pin_mut()
+                .delete_selection_permanently(row)
+                .to_string(),
+            reason
+        );
+        assert!(file.exists());
         model.pin_mut().stop_watch();
         return;
     }

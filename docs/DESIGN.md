@@ -3242,14 +3242,17 @@ state is never a performance substitute.
 Separate commands, separate wording, separate confirmations. Where trash is
 unsupported the action stays unsupported; a permanent delete is offered only
 as a distinctly labelled, confirmed action with Cancel focused by default.
-Which of the two is offered is decided from the exact items the action will
-receive (`trash::trash_capability_all`), never from the folder on screen: a
-folder that is a mount point or subvolume root sits on another filesystem than
-its parent, so the folder cannot answer for its children. Each item must also
-pass the same read-only mount admission `TrashLocation::trash_path` applies
-(a mounted child or same-device bind mount is refused). Accepting the dialog
-performs the action it offered; if availability changed meanwhile, the model's
-guard refuses — a Trash prompt never becomes a permanent delete.
+Delete is decided once, from the exact items the action will receive
+(`trash::delete_route`), never from the folder on screen: a folder that is a
+mount point or subvolume root sits on another filesystem than its parent, so
+the folder cannot answer for its children. The route is Trash (every item
+passes `TrashLocation::trash_path`'s read-only mount admission), Permanent
+(Trash genuinely unavailable), or Refused: an item that is itself a mounted
+filesystem, holds the Trash, or whose mount cannot be identified is neither
+trashed nor offered a permanent delete (Trash contents leave only through
+Empty Trash). The dialog's title, button and accepted action all come from that
+one decision; if availability changed meanwhile, the model's guard refuses — a
+Trash prompt never becomes a permanent delete.
 
 ## 9. Threading
 
