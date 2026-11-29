@@ -71,6 +71,19 @@ TestCase {
         // Cancel is a REQUEST: the worker keeps running until the test says
         // its remote call returned.
         function cancel_job() { cancels += 1; if (running || sharing_busy) stopping = true }
+        // Delete: what the model answers NOW, and which action actually ran.
+        property bool hardNow: false
+        property var deletes: []
+        function delete_needs_hard_confirm() { return hardNow }
+        function trash_row(row) {
+            deletes = deletes.concat(["trash"])
+            return hardNow ? "trash is not available for this location" : ""
+        }
+        function delete_selection_permanently(row) {
+            deletes = deletes.concat(["permanent"])
+            return hardNow ? "" : "Trash is available here — nothing was deleted."
+        }
+        function undo_label() { return "Undo: restore a" }
         function work_on_place(kind, name) {
             if (name !== place) return ""
             if (running) return stopping ? "stopping" : "transfer"
@@ -185,6 +198,7 @@ TestCase {
         property int pendingCloseTab: -1
         property string pendingCloudOff: ""
         property int pendingTrashRow: -1
+        property bool pendingTrashHard: false
         property var pendingRunModel: null
         property int pendingRunToken: 0
         property var models: [modelA, modelB, modelC]
@@ -261,7 +275,7 @@ TestCase {
     function init() {
         for (const m of win.models) {
             m.running = false; m.stopping = false; m.archive = false; m.sharing_busy = false; m.perms = false
-            m.place = ""; m.cancels = 0
+            m.place = ""; m.cancels = 0; m.hardNow = false; m.deletes = []
         }
         closeAfterCancel.stop(); closeAfterCancel.ticks = 0
         closeTabAfterCancel.stop(); closeTabAfterCancel.models = []
@@ -277,6 +291,7 @@ TestCase {
         win.activeTab = 0
         win.closing = false; win.closeNow = false; win.quitCalls = 0
         win.alertText = ""; win.dumps = []; win.listFocuses = 0
+        win.pendingTrashRow = -1; win.pendingTrashHard = false
         win.prefsClosing = false; win.prefsCloseTarget = ""; win.prefsCloseError = ""; win.prefsCloseAttempt = ""
         win.prefsQuitRequested = false; win.prefsLossAccepted = ""; win.prefsLossAsked = ""
         win.adminMode = false; win.prefsStarted = true; win.viewMode = "rows"; win.defaultShowHidden = false
@@ -304,6 +319,41 @@ TestCase {
 
     function tickWindow(n) { for (let i = 0; i < n; i++) closeAfterCancel.triggered() }
     function tickTabs(n) { for (let i = 0; i < n; i++) closeTabAfterCancel.triggered() }
+
+    // askTrash records the action its dialog offered; accepting performs it.
+    function openDeletePrompt(hard) {
+        win.pendingTrashRow = 0
+        win.pendingTrashHard = hard
+        confirm.purpose = "trash"
+        confirm.visible = true
+    }
+
+    function test_trash_prompt_never_becomes_a_permanent_delete() {
+        openDeletePrompt(false)
+        // Trash became unavailable while "Move to Trash?" was open.
+        modelA.hardNow = true
+        win.confirmAccepted()
+        compare(modelA.deletes, ["trash"], "only the offered Trash ran")
+        verify(hints.message.indexOf("Could not move to Trash") === 0, hints.message)
+        compare(win.pendingTrashRow, -1)
+    }
+
+    function test_permanent_prompt_runs_the_guarded_permanent_delete() {
+        openDeletePrompt(true)
+        // Trash became available: the model's own guard refuses the delete.
+        modelA.hardNow = false
+        win.confirmAccepted()
+        compare(modelA.deletes, ["permanent"], "the offered action, which the model refuses")
+        compare(win.alertText, "Trash is available here — nothing was deleted.")
+        compare(win.pendingTrashHard, false)
+    }
+
+    function test_cancel_forgets_the_offered_delete() {
+        openDeletePrompt(true)
+        win.confirmRejected()
+        compare(win.pendingTrashHard, false)
+        compare(modelA.deletes, [])
+    }
 
     function test_run_confirmation_keeps_originating_model_and_token() {
         dirModel = modelA

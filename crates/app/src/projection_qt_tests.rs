@@ -1713,8 +1713,7 @@ fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
     }
 
     if dev(mount) == dev(Path::new("/")) {
-        println!("SKIP: /tmp is not a separate mount");
-        return;
+        gust_testkit::skip!("TMP_MOUNT", "/tmp is not a separate filesystem");
     }
     let file = mount.join(format!(
         "gust-delete-cap-{}-{}",
@@ -1738,8 +1737,18 @@ fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
         }
     }
     let fixture = RemoveFile(file.clone());
-    let sandbox = std::env::temp_dir().join(format!("gust-delete-cap-env-{}", std::process::id()));
-    std::fs::create_dir_all(&sandbox).unwrap();
+    let sandbox = std::env::temp_dir().join(format!(
+        "gust-delete-cap-env-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    // Exclusive creation: cleanup can only remove a directory this test owns.
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&sandbox)
+        .unwrap();
     let sandbox = Fixture(sandbox);
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command

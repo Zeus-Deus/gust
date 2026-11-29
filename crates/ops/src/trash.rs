@@ -105,16 +105,29 @@ pub fn trash_capability_all<P: AsRef<Path>>(paths: &[P], trash: &TrashDir) -> Ca
     if paths.is_empty() {
         return Cap::Unknown;
     }
-    // Capability depends only on each item's folder; a large selection
-    // usually shares one, so it is checked once.
+    // The device test depends only on each item's folder; a large selection
+    // usually shares one, so it is checked once per folder.
     let mut seen = std::collections::HashSet::new();
-    paths
+    if let Some(cap) = paths
         .iter()
         .map(AsRef::as_ref)
         .filter(|p| seen.insert(p.parent()))
         .map(|p| trash_capability(p, trash))
         .find(|cap| *cap != Cap::Yes)
-        .unwrap_or(Cap::Yes)
+    {
+        return cap;
+    }
+    // Equal devices are not enough: the move also requires every item's own
+    // mount to be the Trash's (a mounted child or same-device bind mount is
+    // refused). Run that exact read-only admission for each item.
+    let location = TrashLocation {
+        trash: trash.clone(),
+        topdir: None,
+    };
+    match location.admits_all(paths) {
+        Ok(()) => Cap::Yes,
+        Err(_) => Cap::No,
+    }
 }
 
 fn percent_encode(bytes: &[u8]) -> String {
@@ -381,25 +394,44 @@ mod tests {
         // filesystem than the folder's parent. Asking about the folder (as the
         // delete dialog used to) says Yes; trashing the file then refuses.
         let mount = Path::new("/tmp");
-        let file = mount.join(format!("gust-batch-cap-{}", std::process::id()));
         // A trash that does not exist yet is probed at its nearest existing
         // ancestor, here `/` — the mount point's parent filesystem.
         let trash = TrashDir::at("/gust-no-such-dir/Trash");
         if dev_of(mount) == dev_of(Path::new("/")) {
-            return; // /tmp is not a separate mount here; nothing to prove.
+            gust_testkit::skip!("TMP_MOUNT", "/tmp is not a separate filesystem");
         }
-        fs::write(&file, b"keep").unwrap();
+        struct Owned(PathBuf);
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+        let name = format!(
+            "gust-batch-cap-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        // Exclusive: never overwrite, and later remove, only our own file.
+        let mut created = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(mount.join(&name))
+            .unwrap();
+        let file = Owned(mount.join(name));
+        std::io::Write::write_all(&mut created, b"keep").unwrap();
 
         assert_eq!(trash_capability(mount, &trash), Cap::Yes, "folder probe");
-        let cap = trash_capability_all(std::slice::from_ref(&file), &trash);
+        let cap = trash_capability_all(std::slice::from_ref(&file.0), &trash);
         assert_ne!(cap, Cap::Yes, "the item itself cannot be trashed");
         assert_eq!(
-            trash_path(&file, &trash).unwrap_err().kind(),
+            trash_path(&file.0, &trash).unwrap_err().kind(),
             io::ErrorKind::Unsupported,
             "and trash_path agrees with the batch answer"
         );
-        assert_eq!(fs::read(&file).unwrap(), b"keep");
-        fs::remove_file(&file).ok();
+        assert_eq!(fs::read(&file.0).unwrap(), b"keep");
     }
 
     #[test]

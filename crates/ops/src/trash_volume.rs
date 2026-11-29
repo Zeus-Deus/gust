@@ -503,21 +503,35 @@ impl TrashLocation {
             }
         })
     }
-    pub fn trash_path(&self, path: &Path, cancel: &CancelToken) -> io::Result<TrashReceipt> {
-        check(cancel)?;
-        let mount_table = mounts()?;
-        local_path(path, &mount_table)?;
-        local_location(self, &mount_table)?;
+    /// Read-only admission of every path with one mount table read: what
+    /// `trash_path` checks before touching anything. A capability probe uses
+    /// this so it never promises Trash for an item the move would refuse.
+    pub(crate) fn admits_all<P: AsRef<Path>>(&self, paths: &[P]) -> io::Result<()> {
+        self.admits_all_with(paths, &mounts()?)
+    }
+    fn admits_all_with<P: AsRef<Path>>(&self, paths: &[P], mounts: &MountInfo) -> io::Result<()> {
+        paths
+            .iter()
+            .try_for_each(|p| self.admit(p.as_ref(), mounts))
+    }
+    fn admit(&self, path: &Path, mount_table: &MountInfo) -> io::Result<()> {
+        local_path(path, mount_table)?;
+        local_location(self, mount_table)?;
         same_local_mount(
             self.trash.root(),
             mount_table.resolve(path).map_err(mount_error)?.id,
-            &mount_table,
+            mount_table,
         )?;
         if path.starts_with(self.trash.root()) || self.trash.root().starts_with(path) {
             return Err(invalid(
                 "A Trash directory or its ancestor cannot be trashed",
             ));
         }
+        Ok(())
+    }
+    pub fn trash_path(&self, path: &Path, cancel: &CancelToken) -> io::Result<TrashReceipt> {
+        check(cancel)?;
+        self.admit(path, &mounts()?)?;
         let (source, source_name) = anchor::resolve_parent(path)?;
         let tree = history_tree::snapshot_at(&source, &source_name, path, cancel)?;
         let data = *tree
@@ -1914,6 +1928,38 @@ mod tests {
             assert!(
                 local_location(&location, &parse_mounts(&table(&rows, reverse)).unwrap()).is_err(),
                 "distinct files mount must refuse before candidate access"
+            );
+        }
+    }
+    #[test]
+    fn admission_refuses_mounted_children_and_same_device_bind_mounts() {
+        // Equal device numbers throughout: only mount identity tells them apart.
+        let rows = [
+            (1, 0, "/", "ext4"),
+            (2, 1, "/home", "ext4"),
+            (3, 2, "/home/u/bound", "ext4"),
+        ];
+        let location = TrashLocation {
+            trash: TrashDir::at("/home/u/.local/share/Trash"),
+            topdir: None,
+        };
+        for reverse in [false, true] {
+            let mounts = parse_mounts(&table(&rows, reverse)).unwrap();
+            let plain = Path::new("/home/u/notes.txt");
+            let child = Path::new("/home/u/bound");
+            let inside = Path::new("/home/u/bound/duet.png");
+            assert!(location.admits_all_with(&[plain], &mounts).is_ok());
+            assert!(
+                location.admits_all_with(&[child], &mounts).is_err(),
+                "a mounted child selected from its parent cannot be renamed"
+            );
+            assert!(
+                location.admits_all_with(&[inside], &mounts).is_err(),
+                "an item inside a same-device bind mount cannot be renamed"
+            );
+            assert!(
+                location.admits_all_with(&[plain, inside], &mounts).is_err(),
+                "one refused item refuses the batch"
             );
         }
     }

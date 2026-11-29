@@ -101,6 +101,7 @@ Item {
         property var dirModel: model
         property string alertText: ""
         property int pendingTrashRow: -1
+        property bool pendingTrashHard: false
         property string deleteBody: ""
         property var dumps: []
         property var runs: []
