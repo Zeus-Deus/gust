@@ -21,7 +21,7 @@ use rustix::{
     fs::{Access, AtFlags, Mode, OFlags},
 };
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{hash_map::Entry, BTreeMap, HashMap},
     ffi::{OsStr, OsString},
     fs::File,
     io::{self, Read, Write},
@@ -1050,13 +1050,42 @@ fn writable(dir: &DirHandle) -> io::Result<()> {
     Ok(())
 }
 
-/// A Trash rename needs write and search access on each source parent.
+fn sticky_rename_allowed(uid: u32, directory_uid: u32, item_uid: u32, cap_fowner: bool) -> bool {
+    uid == directory_uid || uid == item_uid || cap_fowner
+}
+
+/// Check parent write/search permissions and sticky-directory ownership.
 pub(super) fn writable_source_parents<P: AsRef<Path>>(paths: &[P]) -> io::Result<()> {
-    let mut checked = HashSet::new();
+    let uid = rustix::process::geteuid().as_raw();
+    let cap_fowner = std::cell::OnceCell::new();
+    let mut checked = HashMap::new();
     for path in paths.iter().map(AsRef::as_ref) {
-        if checked.insert(path.parent()) {
-            let (parent, _) = anchor::resolve_parent(path)?;
-            writable(&parent)?;
+        let sticky = match checked.entry(path.parent()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let (parent, _) = anchor::resolve_parent(path)?;
+                writable(&parent)?;
+                let stat = parent.stat_self()?;
+                entry.insert(
+                    (stat.st_mode & Mode::SVTX.bits() != 0).then_some((parent, stat.st_uid)),
+                )
+            }
+        };
+        if let Some((parent, directory_uid)) = sticky {
+            let name = path
+                .file_name()
+                .ok_or_else(|| invalid("Missing source file name"))?;
+            let item_uid = parent.stat_child(name)?.st_uid;
+            let override_sticky = *cap_fowner.get_or_init(|| {
+                use rustix::thread::{capabilities, CapabilitySet};
+                capabilities(None).is_ok_and(|caps| caps.effective.contains(CapabilitySet::FOWNER))
+            });
+            if !sticky_rename_allowed(uid, *directory_uid, item_uid, override_sticky) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "The shared folder restricts moving items owned by another user",
+                ));
+            }
         }
     }
     Ok(())
@@ -1560,6 +1589,28 @@ impl RestoredReceipt {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn sticky_rename_checks_each_items_owner_and_effective_privilege() {
+        let user = 1000;
+        let directory_owner = 1001;
+        let other_item_owner = 1002;
+        assert!(sticky_rename_allowed(user, directory_owner, user, false));
+        assert!(!sticky_rename_allowed(
+            user,
+            directory_owner,
+            other_item_owner,
+            false
+        ));
+        assert!(sticky_rename_allowed(user, user, other_item_owner, false));
+        assert!(sticky_rename_allowed(
+            user,
+            directory_owner,
+            other_item_owner,
+            true
+        ));
+    }
+
     fn fixture() -> (PathBuf, TrashLocation, PathBuf) {
         let root = std::env::temp_dir().join(format!(
             "gust-trash-race-{}-{}",

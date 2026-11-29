@@ -3256,7 +3256,9 @@ refuses the batch. Before offering Trash, the shared read-only location check
 validates the existing root, `files`, and `info` directories and checks write
 and search access at the existing parent of each missing directory. Items
 offered Trash must have symlink-free source parents with write and search
-access for the effective credentials.
+access for the effective credentials. Sticky source directories also require
+ownership of the directory or item, or the effective capability to override
+that restriction. The item ownership check does not follow symlinks.
 
 Delete refuses mount points and paths containing or within the home Trash
 or a volume's `.Trash`/`.Trash-$uid`. The checks use both path spellings
