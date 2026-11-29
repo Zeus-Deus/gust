@@ -1738,6 +1738,15 @@ fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
                 .to_string(),
             reason
         );
+        // The guard judges the row it would delete, not wherever the cursor
+        // is now. (`/tmp` is top-level, so the delete's own check refuses it
+        // regardless; this asserts which item the guard examined.)
+        let other = (0..model.count).find(|&r| r != row).unwrap();
+        model.pin_mut().set_cursor(other);
+        assert_eq!(
+            model.pin_mut().delete_row_permanently(row).to_string(),
+            reason
+        );
         assert!(file.exists());
         model.pin_mut().stop_watch();
         return;

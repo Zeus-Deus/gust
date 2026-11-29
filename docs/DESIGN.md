@@ -3247,10 +3247,13 @@ Delete is decided once, from the exact items the action will receive
 mount point or subvolume root sits on another filesystem than its parent, so
 the folder cannot answer for its children. The route is Trash (every item
 passes `TrashLocation::trash_path`'s read-only mount admission), Permanent
-(Trash genuinely unavailable), or Refused: an item that is itself a mounted
-filesystem, holds the Trash, or whose mount cannot be identified is neither
-trashed nor offered a permanent delete (Trash contents leave only through
-Empty Trash). The dialog's title, button and accepted action all come from that
+(Trash genuinely unavailable, judged by each item's own no-follow device as
+the move judges it, so a subvolume root is not promised Trash), or Refused: an
+item that is itself a mounted filesystem, holds or is inside the home Trash or
+its volume's `.Trash`/`.Trash-$uid`, or whose mount cannot be identified is
+neither trashed nor offered a permanent delete (Trash contents leave only
+through Empty Trash). The permanent-delete guards re-decide for exactly the
+paths they are about to remove. The dialog's title, button and accepted action all come from that
 one decision; if availability changed meanwhile, the model's guard refuses — a
 Trash prompt never becomes a permanent delete.
 

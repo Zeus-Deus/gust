@@ -94,6 +94,28 @@ pub fn trash_capability(path: &Path, trash: &TrashDir) -> Cap {
     }
 }
 
+/// Device of the nearest existing ancestor of `trash`'s root: the filesystem
+/// its directories are, or would be created, on.
+fn trash_dev(trash: &TrashDir) -> Option<u64> {
+    trash.root().ancestors().find_map(dev_of)
+}
+
+/// Is `item` itself on the Trash's filesystem? Its own no-follow device, as
+/// `TrashLocation::trash_path` checks it: a btrfs subvolume root (or a mount
+/// point) has its own device even where its parent matches. A path that does
+/// not exist yet answers for the folder it would be in.
+fn item_capability(item: &Path, trash_dev: Option<u64>) -> Cap {
+    use std::os::unix::fs::MetadataExt;
+    let own = std::fs::symlink_metadata(item)
+        .map(|m| m.dev())
+        .ok()
+        .or_else(|| item.parent().and_then(dev_of));
+    match (own, trash_dev) {
+        (Some(a), Some(b)) if a == b => Cap::Yes,
+        _ => Cap::Unknown,
+    }
+}
+
 /// What the ordinary Delete action may do with a batch of items.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeleteRoute {
@@ -126,7 +148,10 @@ impl DeleteRoute {
 /// child or the Trash itself is never offered as a permanent delete either.
 pub fn delete_route<P: AsRef<Path>>(paths: &[P], trash: &TrashDir) -> DeleteRoute {
     match volume::mounts() {
-        Ok(mounts) => delete_route_with(paths, trash, &mounts, |p| trash_capability(p, trash)),
+        Ok(mounts) => {
+            let trash_dev = trash_dev(trash);
+            delete_route_with(paths, trash, &mounts, |p| item_capability(p, trash_dev))
+        }
         Err(e) => DeleteRoute::Refused(format!(
             "Could not tell which filesystem this is on ({e}) — nothing was deleted."
         )),
@@ -142,42 +167,38 @@ fn delete_route_with<P: AsRef<Path>>(
     if paths.is_empty() {
         return DeleteRoute::Refused("Nothing is selected.".into());
     }
-    let root = trash.root();
+    let uid = rustix::process::geteuid().as_raw();
     for p in paths.iter().map(AsRef::as_ref) {
         let name = p
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| p.display().to_string());
-        match mounts.resolve(p) {
+        let top = match mounts.resolve(p) {
             // Permanent deletion walks into a mount; Trash cannot rename one.
             Ok(mount) if mount.mount_point == p => {
                 return DeleteRoute::Refused(format!(
                     "{name} is a mounted filesystem — unmount it instead; nothing was deleted."
                 ))
             }
-            Ok(_) => {}
+            Ok(mount) => &mount.mount_point,
             Err(_) => {
                 return DeleteRoute::Refused(format!(
                     "Could not tell which filesystem {name} is on — nothing was deleted."
                 ))
             }
-        }
-        // Trash contents leave only through Empty Trash.
-        if p.starts_with(root) || root.starts_with(p) {
+        };
+        // Trash contents leave only through Empty Trash: the home Trash and
+        // this volume's freedesktop Trash directories alike.
+        let volume_shared = top.join(".Trash");
+        let volume_own = top.join(format!(".Trash-{uid}"));
+        let roots = [trash.root(), volume_shared.as_path(), volume_own.as_path()];
+        if roots.iter().any(|r| p.starts_with(r) || r.starts_with(p)) {
             return DeleteRoute::Refused(format!(
                 "{name} holds the Trash — use Empty Trash instead; nothing was deleted."
             ));
         }
     }
-    // The device test depends only on each item's folder; a large selection
-    // usually shares one, so it is checked once per folder.
-    let mut seen = std::collections::HashSet::new();
-    if paths
-        .iter()
-        .map(AsRef::as_ref)
-        .filter(|p| seen.insert(p.parent()))
-        .any(|p| device(p) != Cap::Yes)
-    {
+    if paths.iter().any(|p| device(p.as_ref()) != Cap::Yes) {
         return DeleteRoute::Permanent;
     }
     // Equal devices are not enough: the move also requires every item's own
@@ -487,6 +508,10 @@ mod tests {
         std::io::Write::write_all(&mut created, b"keep").unwrap();
 
         assert_eq!(trash_capability(mount, &trash), Cap::Yes, "folder probe");
+        // An entry with its own device under a matching parent — the shape
+        // of a btrfs subvolume root selected from its parent — is judged by
+        // its own no-follow device, as trash_path judges it.
+        assert_ne!(item_capability(mount, trash_dev(&trash)), Cap::Yes);
         assert_eq!(
             delete_route(std::slice::from_ref(&file.0), &trash),
             DeleteRoute::Permanent,
@@ -551,6 +576,41 @@ mod tests {
             );
         }
         assert!(refused(route(&[], Cap::Yes)));
+    }
+
+    #[test]
+    fn delete_route_refuses_volume_trash_and_judges_each_item() {
+        let uid = rustix::process::geteuid().as_raw();
+        let mounts = rows(&[(1, 0, "/"), (2, 1, "/home"), (3, 1, "/media/usb")]);
+        let trash = TrashDir::at("/home/u/.local/share/Trash");
+        let refused = |paths: &[String]| {
+            let paths: Vec<&Path> = paths.iter().map(Path::new).collect();
+            matches!(
+                delete_route_with(&paths, &trash, &mounts, |_| Cap::Unknown),
+                DeleteRoute::Refused(_)
+            )
+        };
+        for trash_path in [
+            format!("/media/usb/.Trash-{uid}"),
+            format!("/media/usb/.Trash-{uid}/files/photo"),
+            "/media/usb/.Trash".to_string(),
+            format!("/media/usb/.Trash/{uid}/info/photo.trashinfo"),
+        ] {
+            assert!(refused(std::slice::from_ref(&trash_path)), "{trash_path}");
+        }
+        assert!(!refused(&["/media/usb/photo".to_string()]));
+
+        // Each item answers for itself; a subvolume root beside a plain file
+        // makes the whole batch permanent, as trash_path would refuse it.
+        let paths = [Path::new("/home/u/notes"), Path::new("/home/u/subvol")];
+        let route = delete_route_with(&paths, &trash, &mounts, |p| {
+            if p.ends_with("subvol") {
+                Cap::Unknown
+            } else {
+                Cap::Yes
+            }
+        });
+        assert_eq!(route, DeleteRoute::Permanent);
         assert_eq!(DeleteRoute::Trash.label(), action_label(Cap::Yes));
         assert_eq!(DeleteRoute::Permanent.label(), action_label(Cap::No));
     }

@@ -6986,9 +6986,6 @@ impl qobject::DirModel {
         if self.as_mut().refuse_pending_selection() {
             return QString::from("Selection is still being applied; wait and try again.");
         }
-        if let Some(why) = self.as_ref().permanent_delete_refusal() {
-            return QString::from(&why);
-        }
         let Some(folder) = self.as_ref().key.as_path().map(|p| p.to_path_buf()) else {
             return QString::from("This place cannot be deleted from.");
         };
@@ -6997,6 +6994,10 @@ impl qobject::DirModel {
         let targets = self.as_ref().target_paths();
         if targets.is_empty() {
             return QString::from("That item is already gone.");
+        }
+        // Checked for exactly the paths about to be deleted.
+        if let Some(why) = self.as_ref().permanent_delete_refusal(&targets) {
+            return QString::from(&why);
         }
 
         // Stop at the first refusal but KEEP what already went, and say how
@@ -7037,17 +7038,20 @@ impl qobject::DirModel {
         if self.as_mut().refuse_pending_selection() {
             return QString::from("Selection is still being applied; wait and try again.");
         }
-        // Never on the strength of a row index alone: Trash must genuinely
-        // be unavailable here, or this path should not have been reachable.
-        if let Some(why) = self.as_ref().permanent_delete_refusal() {
-            return QString::from(&why);
-        }
         let Some(folder) = self.as_ref().key.as_path().map(|p| p.to_path_buf()) else {
             return QString::from("This place cannot be deleted from.");
         };
         let Some(target) = self.as_ref().path_of_row(row) else {
             return QString::from("That item is already gone.");
         };
+        // Never on the strength of a row index alone: Trash must genuinely
+        // be unavailable for this very item, or this path is unreachable.
+        if let Some(why) = self
+            .as_ref()
+            .permanent_delete_refusal(std::slice::from_ref(&target))
+        {
+            return QString::from(&why);
+        }
 
         match gust_ops::permanent::delete_permanently(&folder, &target) {
             Ok(removed) => {
@@ -7068,6 +7072,13 @@ impl qobject::DirModel {
     /// a different filesystem than the folder's parent), and never offers a
     /// permanent delete for a mounted child or the Trash itself.
     fn delete_route(&self) -> gust_ops::trash::DeleteRoute {
+        self.delete_route_for(self.target_paths())
+    }
+
+    fn delete_route_for(
+        &self,
+        mut targets: Vec<std::path::PathBuf>,
+    ) -> gust_ops::trash::DeleteRoute {
         use gust_ops::trash::DeleteRoute;
         let Some(folder) = self.key.as_path() else {
             return DeleteRoute::Refused("This place cannot be deleted from.".into());
@@ -7075,7 +7086,6 @@ impl qobject::DirModel {
         let Some(trash) = gust_ops::trash::TrashDir::home() else {
             return DeleteRoute::Permanent;
         };
-        let mut targets = self.target_paths();
         if targets.is_empty() {
             // Nothing selected yet (an empty folder's menu): answer for an
             // item that would live directly in this folder.
@@ -7106,10 +7116,13 @@ impl qobject::DirModel {
         )
     }
 
-    /// Why a permanent delete may not run here, or `None` when it may.
-    fn permanent_delete_refusal(&self) -> Option<String> {
+    /// Why a permanent delete of `targets` may not run, or `None` when it may.
+    fn permanent_delete_refusal(&self, targets: &[std::path::PathBuf]) -> Option<String> {
         use gust_ops::trash::DeleteRoute;
-        match self.delete_route() {
+        if targets.is_empty() {
+            return Some("That item is already gone.".into());
+        }
+        match self.delete_route_for(targets.to_vec()) {
             DeleteRoute::Permanent => None,
             DeleteRoute::Trash => Some("Trash is available here — nothing was deleted.".into()),
             DeleteRoute::Refused(why) => Some(why),
