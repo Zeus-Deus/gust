@@ -95,19 +95,6 @@ pub fn trash_capability(path: &Path, trash: &TrashDir) -> Cap {
     }
 }
 
-/// Device of the nearest existing ancestor of `trash`'s root: the filesystem
-/// its directories are, or would be created, on.
-fn trash_dev(trash: &TrashDir) -> Option<u64> {
-    for path in trash.root().ancestors() {
-        match std::fs::metadata(path) {
-            Ok(meta) => return Some(meta.dev()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return None,
-        }
-    }
-    None
-}
-
 /// Is `item` itself on the Trash's filesystem? Its own no-follow device, as
 /// `TrashLocation::trash_path` checks it: a btrfs subvolume root (or a mount
 /// point) has its own device even where its parent matches. A path that does
@@ -159,7 +146,14 @@ impl DeleteRoute {
 pub fn delete_route<P: AsRef<Path>>(paths: &[P], trash: Option<&TrashDir>) -> DeleteRoute {
     match volume::mounts() {
         Ok(mounts) => {
-            let trash_dev = trash.and_then(trash_dev);
+            let trash_dev = match trash.map(|t| volume::nearest_dev(t.root())).transpose() {
+                Ok(device) => device,
+                Err(e) => {
+                    return DeleteRoute::Refused(format!(
+                        "Could not locate a usable Trash ({e}) — nothing was deleted."
+                    ));
+                }
+            };
             delete_route_with(paths, trash, &mounts, resolve_parent_dirs(), |p| {
                 item_capability(p, trash_dev)
             })
@@ -673,7 +667,8 @@ mod tests {
         // An entry with its own device under a matching parent — the shape
         // of a btrfs subvolume root selected from its parent — is judged by
         // its own no-follow device, as trash_path judges it.
-        assert_ne!(item_capability(mount, trash_dev(&trash)), Cap::Yes);
+        let trash_dev = volume::nearest_dev(trash.root()).unwrap();
+        assert_ne!(item_capability(mount, Some(trash_dev)), Cap::Yes);
         assert_eq!(
             delete_route(std::slice::from_ref(&file.0), Some(&trash)),
             DeleteRoute::Permanent,
@@ -901,6 +896,29 @@ mod tests {
         );
         assert_eq!(fs::read(&direct).unwrap(), b"keep");
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn delete_route_refuses_a_linked_trash_destination() {
+        let (root, _) = fixture("linked-data-home");
+        let data = root.join("data");
+        let linked_data = root.join("linked-data");
+        fs::create_dir(&data).unwrap();
+        std::os::unix::fs::symlink(&data, &linked_data).unwrap();
+        let real_trash = TrashDir::at(data.join("Trash"));
+        let linked_trash = TrashDir::at(linked_data.join("Trash"));
+        let file = root.join("work/doc.txt");
+        fs::write(&file, b"keep").unwrap();
+
+        assert_eq!(
+            delete_route(&[&file], Some(&real_trash)),
+            DeleteRoute::Trash
+        );
+        assert!(trash_path(&file, &linked_trash).is_err());
+        let route = delete_route(&[&file], Some(&linked_trash));
+        assert_eq!(fs::read(&file).unwrap(), b"keep");
+        fs::remove_dir_all(&root).unwrap();
+        assert!(matches!(route, DeleteRoute::Refused(_)), "{route:?}");
     }
 
     #[test]

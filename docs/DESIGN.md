@@ -3250,7 +3250,9 @@ pass `TrashLocation::trash_path`'s read-only mount admission. A different
 no-follow device for an item, including a subvolume root, or the absence of
 a configured home Trash can make the batch eligible for Permanent. Unknown
 devices and admission refusals for items on the Trash device refuse the
-whole batch. Those items must also have symlink-free parents.
+whole batch. The route probes the Trash device using the move's no-follow
+ancestor lookup. A configured Trash reached through a symlink refuses the
+batch. Items offered Trash must also have symlink-free parents.
 
 Delete refuses mount points and paths containing or within the home Trash
 or a volume's `.Trash`/`.Trash-$uid`. The checks use both path spellings

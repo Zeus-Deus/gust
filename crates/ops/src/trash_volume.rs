@@ -987,7 +987,7 @@ fn same_local_mount(path: &Path, expected: u64, mounts: &MountInfo) -> io::Resul
     }
     Ok(())
 }
-fn nearest_dev(path: &Path) -> io::Result<u64> {
+pub(super) fn nearest_dev(path: &Path) -> io::Result<u64> {
     for path in path.ancestors() {
         match history_tree::open_dir(path) {
             Ok(d) => return Ok(d.stat_self()?.st_dev),
