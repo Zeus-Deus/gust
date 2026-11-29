@@ -232,6 +232,7 @@ fn delete_route_with<P: AsRef<Path>>(
         trash_roots.push(t.root().to_path_buf());
         trash_roots.push(resolve(t.root()));
     }
+    let mut aliased = None;
     for p in paths.iter().map(AsRef::as_ref) {
         let name = p
             .file_name()
@@ -245,6 +246,9 @@ fn delete_route_with<P: AsRef<Path>>(
                 return DeleteRoute::Refused(why);
             }
         }
+        if real != p && aliased.is_none() {
+            aliased = Some(name);
+        }
     }
     let Some(trash) = trash else {
         return DeleteRoute::Permanent;
@@ -253,6 +257,14 @@ fn delete_route_with<P: AsRef<Path>>(
     // `trash_path` will be given.
     if paths.iter().any(|p| device(p.as_ref()) != Cap::Yes) {
         return DeleteRoute::Permanent;
+    }
+    // `trash_path` opens every parent folder without following symlinks, so
+    // an item reached through a linked folder cannot be moved to the Trash.
+    // Say so up front rather than promise a move that will refuse.
+    if let Some(name) = aliased {
+        return DeleteRoute::Refused(format!(
+            "{name} is in a folder opened through a link — open the folder itself to move it to the Trash; nothing was deleted."
+        ));
     }
     // Equal devices are not enough: the move also requires every item's own
     // mount to be the Trash's. An item inside a same-device bind mount is
@@ -711,6 +723,27 @@ mod tests {
             delete_route(&[&alias], Some(&trash)),
             DeleteRoute::Refused(_)
         ));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn delete_route_and_trash_path_agree_through_a_linked_folder() {
+        // Same filesystem as the Trash, but reached through a symlinked
+        // folder: trash_path refuses it, so the route must not promise it.
+        let (root, trash) = fixture("linked");
+        fs::create_dir_all(root.join("work/real")).unwrap();
+        fs::write(root.join("work/real/doc.txt"), b"keep").unwrap();
+        std::os::unix::fs::symlink(root.join("work/real"), root.join("work/link")).unwrap();
+        let direct = root.join("work/real/doc.txt");
+        let linked = root.join("work/link/doc.txt");
+        assert_eq!(delete_route(&[&direct], Some(&trash)), DeleteRoute::Trash);
+        assert!(trash_path(&linked, &trash).is_err(), "the move refuses");
+        let route = delete_route(&[&linked], Some(&trash));
+        assert!(
+            matches!(&route, DeleteRoute::Refused(why) if why.contains("link")),
+            "{route:?}"
+        );
+        assert_eq!(fs::read(&direct).unwrap(), b"keep");
         fs::remove_dir_all(&root).ok();
     }
 

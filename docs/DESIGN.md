@@ -3254,7 +3254,9 @@ its volume's `.Trash`/`.Trash-$uid`, or whose mount cannot be identified —
 judged on both the lexical path and the path with parent-directory symlinks
 resolved, and whether or not a home Trash exists — is neither trashed nor
 offered a permanent delete (Trash contents leave only
-through Empty Trash). The permanent-delete guards re-decide for exactly the
+through Empty Trash). An item that would otherwise be trashed but is reached
+through a linked folder is Refused too: `trash_path` opens parents without
+following symlinks. The permanent-delete guards re-decide for exactly the
 paths they are about to remove. The dialog's title, button and accepted action all come from that
 one decision; if availability changed meanwhile, the model's guard refuses — a
 Trash prompt never becomes a permanent delete.
