@@ -94,6 +94,29 @@ pub fn trash_capability(path: &Path, trash: &TrashDir) -> Cap {
     }
 }
 
+/// Trash capability for a whole batch: `Yes` only when every path can go to
+/// `trash`, otherwise the first path's refusal.
+///
+/// The delete confirmation must be decided from the exact items `trash_path`
+/// will be given. Probing the folder instead answers for the folder's parent,
+/// which is another filesystem when the folder is a mount point or btrfs
+/// subvolume — the dialog then promises Trash and the move refuses.
+pub fn trash_capability_all<P: AsRef<Path>>(paths: &[P], trash: &TrashDir) -> Cap {
+    if paths.is_empty() {
+        return Cap::Unknown;
+    }
+    // Capability depends only on each item's folder; a large selection
+    // usually shares one, so it is checked once.
+    let mut seen = std::collections::HashSet::new();
+    paths
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|p| seen.insert(p.parent()))
+        .map(|p| trash_capability(p, trash))
+        .find(|cap| *cap != Cap::Yes)
+        .unwrap_or(Cap::Yes)
+}
+
 fn percent_encode(bytes: &[u8]) -> String {
     let mut s = String::new();
     for &b in bytes {
@@ -347,6 +370,51 @@ mod tests {
                 fs::read(&f).unwrap(),
                 b"precious",
                 "refused trash must never delete the file"
+            );
+        }
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn batch_capability_answers_for_the_items_not_the_folder() {
+        // A file directly inside a mount point: its folder is on another
+        // filesystem than the folder's parent. Asking about the folder (as the
+        // delete dialog used to) says Yes; trashing the file then refuses.
+        let mount = Path::new("/tmp");
+        let file = mount.join(format!("gust-batch-cap-{}", std::process::id()));
+        // A trash that does not exist yet is probed at its nearest existing
+        // ancestor, here `/` — the mount point's parent filesystem.
+        let trash = TrashDir::at("/gust-no-such-dir/Trash");
+        if dev_of(mount) == dev_of(Path::new("/")) {
+            return; // /tmp is not a separate mount here; nothing to prove.
+        }
+        fs::write(&file, b"keep").unwrap();
+
+        assert_eq!(trash_capability(mount, &trash), Cap::Yes, "folder probe");
+        let cap = trash_capability_all(std::slice::from_ref(&file), &trash);
+        assert_ne!(cap, Cap::Yes, "the item itself cannot be trashed");
+        assert_eq!(
+            trash_path(&file, &trash).unwrap_err().kind(),
+            io::ErrorKind::Unsupported,
+            "and trash_path agrees with the batch answer"
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"keep");
+        fs::remove_file(&file).ok();
+    }
+
+    #[test]
+    fn batch_capability_needs_every_item() {
+        let (root, trash) = fixture("batch");
+        let a = root.join("work/a");
+        fs::write(&a, b"a").unwrap();
+        assert_eq!(trash_capability_all(&[&a], &trash), Cap::Yes);
+        assert_eq!(trash_capability_all::<&Path>(&[], &trash), Cap::Unknown);
+        let elsewhere = Path::new("/dev/shm/gust-batch-elsewhere");
+        if dev_of(Path::new("/dev/shm")) != dev_of(&root) {
+            assert_ne!(
+                trash_capability_all(&[a.as_path(), elsewhere], &trash),
+                Cap::Yes,
+                "one item off the trash volume makes the batch permanent"
             );
         }
         fs::remove_dir_all(&root).ok();

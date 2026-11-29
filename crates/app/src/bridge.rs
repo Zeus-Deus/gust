@@ -7056,24 +7056,34 @@ impl qobject::DirModel {
         }
     }
 
-    fn delete_action_label(&self) -> QString {
-        let cap = match self.key.as_path() {
-            Some(p) => gust_ops::trash::TrashDir::home()
-                .map(|t| gust_ops::trash::trash_capability(p, &t))
-                .unwrap_or(gust_core::location::Cap::No),
-            None => gust_core::location::Cap::Unknown,
+    /// Can the items Delete would act on go to Trash?
+    ///
+    /// Decided from the same targets `trash_row` will trash, so the dialog
+    /// never promises Trash for an item the move then refuses (a file inside
+    /// a mount point or btrfs subvolume root lives on a different filesystem
+    /// than the folder's parent).
+    fn delete_trash_cap(&self) -> gust_core::location::Cap {
+        let Some(folder) = self.key.as_path() else {
+            return gust_core::location::Cap::Unknown;
         };
-        QString::from(gust_ops::trash::action_label(cap))
+        let Some(trash) = gust_ops::trash::TrashDir::home() else {
+            return gust_core::location::Cap::No;
+        };
+        let mut targets = self.target_paths();
+        if targets.is_empty() {
+            // Nothing selected yet (an empty folder's menu): answer for an
+            // item that would live directly in this folder.
+            targets.push(folder.join("item"));
+        }
+        gust_ops::trash::trash_capability_all(&targets, &trash)
+    }
+
+    fn delete_action_label(&self) -> QString {
+        QString::from(gust_ops::trash::action_label(self.delete_trash_cap()))
     }
 
     fn delete_needs_hard_confirm(&self) -> bool {
-        let cap = match self.key.as_path() {
-            Some(p) => gust_ops::trash::TrashDir::home()
-                .map(|t| gust_ops::trash::trash_capability(p, &t))
-                .unwrap_or(gust_core::location::Cap::No),
-            None => gust_core::location::Cap::Unknown,
-        };
-        gust_ops::trash::is_destructive_without_recovery(cap)
+        gust_ops::trash::is_destructive_without_recovery(self.delete_trash_cap())
     }
 
     /// Exact state for QA assertions — no OCR guesswork.

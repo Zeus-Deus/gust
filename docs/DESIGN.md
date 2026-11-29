@@ -3242,6 +3242,10 @@ state is never a performance substitute.
 Separate commands, separate wording, separate confirmations. Where trash is
 unsupported the action stays unsupported; a permanent delete is offered only
 as a distinctly labelled, confirmed action with Cancel focused by default.
+Which of the two is offered is decided from the exact items the action will
+receive (`trash::trash_capability_all`), never from the folder on screen: a
+folder that is a mount point or subvolume root sits on another filesystem than
+its parent, so the folder cannot answer for its children.
 
 ## 9. Threading
 

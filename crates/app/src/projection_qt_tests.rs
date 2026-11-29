@@ -1668,3 +1668,97 @@ fn typed_destination_tokens_match_actual_navigation(
     }
     model.pin_mut().stop_watch();
 }
+
+/// The delete dialog must be decided from the item Delete acts on. A file
+/// directly inside a mount point (here `/tmp`) is on another filesystem than
+/// the folder's parent (`/`); asking about the folder promised "Move to
+/// Trash" and the move then refused with "trash is not available".
+#[test]
+fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
+    const TEST: &str =
+        "bridge::projection_qt_tests::actual_qt_delete_dialog_matches_trash_for_mount_point_items";
+    const FILE_ENV: &str = "GUST_QT_DELETE_CAP_FILE";
+    let mount = Path::new("/tmp");
+    let dev = |p: &Path| std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(p).unwrap());
+    if let Some(file) = std::env::var_os(FILE_ENV) {
+        let file = PathBuf::from(file);
+        // The parent points XDG_DATA_HOME at a missing directory under `/`,
+        // so the home Trash is probed on the root filesystem: the same one
+        // as /tmp's parent, a different one from /tmp itself.
+        let trash = gust_ops::trash::TrashDir::home().unwrap();
+        assert_eq!(
+            gust_ops::trash::trash_capability(mount, &trash),
+            gust_core::location::Cap::Yes,
+            "the folder-based question this test guards against"
+        );
+        let app = QCoreApplication::new();
+        let app = app.as_ref().unwrap();
+        let mut model = qobject::gust_test_new_model();
+        qobject::gust_test_attach_probe(model.pin_mut());
+        model.pin_mut().navigate_path(mount.to_path_buf());
+        wait(app, &model, |m| {
+            m.settled && !m.sort_pending && !m.filter_pending && m.count > 0
+        });
+        let row = (0..model.count)
+            .find(|&r| model.path_of_row(r).as_deref() == Some(file.as_path()))
+            .expect("fixture file listed");
+        model.pin_mut().set_cursor(row);
+        assert!(model.delete_needs_hard_confirm(), "no Trash for this item");
+        assert_eq!(
+            model.delete_action_label().to_string(),
+            gust_ops::trash::action_label(gust_core::location::Cap::No)
+        );
+        model.pin_mut().stop_watch();
+        return;
+    }
+
+    if dev(mount) == dev(Path::new("/")) {
+        println!("SKIP: /tmp is not a separate mount");
+        return;
+    }
+    let file = mount.join(format!(
+        "gust-delete-cap-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let missing_data = Path::new("/").join(format!("gust-no-such-data-{}", std::process::id()));
+    assert!(!missing_data.exists());
+    std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(&file)
+        .unwrap();
+    struct RemoveFile(PathBuf);
+    impl Drop for RemoveFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let fixture = RemoveFile(file.clone());
+    let sandbox = std::env::temp_dir().join(format!("gust-delete-cap-env-{}", std::process::id()));
+    std::fs::create_dir_all(&sandbox).unwrap();
+    let sandbox = Fixture(sandbox);
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", TEST, "--nocapture"])
+        .env(FILE_ENV, &fixture.0)
+        .env("QT_QPA_PLATFORM", "offscreen")
+        .env("HOME", &sandbox.0)
+        .env("XDG_DATA_HOME", &missing_data)
+        .env("XDG_CONFIG_HOME", sandbox.0.join("config"))
+        .env("XDG_CACHE_HOME", sandbox.0.join("cache"))
+        .env("XDG_STATE_HOME", sandbox.0.join("state"));
+    let output = command.output().unwrap();
+    println!("{}", String::from_utf8_lossy(&output.stdout));
+    assert!(
+        output.status.success(),
+        "isolated Qt delete dialog test failed: {}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(file.exists(), "deciding never touches the item");
+    assert!(!missing_data.exists(), "deciding never creates a Trash");
+}
