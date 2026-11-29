@@ -503,19 +503,8 @@ impl TrashLocation {
             }
         })
     }
-    /// Read-only admission of every path: what `trash_path` checks before
-    /// touching anything. The delete decision uses this so it never promises
-    /// Trash for an item the move would refuse.
-    pub(crate) fn admits_all_with<P: AsRef<Path>>(
-        &self,
-        paths: &[P],
-        mounts: &MountInfo,
-    ) -> io::Result<()> {
-        paths
-            .iter()
-            .try_for_each(|p| self.admit(p.as_ref(), mounts))
-    }
-    fn admit(&self, path: &Path, mount_table: &MountInfo) -> io::Result<()> {
+    /// The read-only mount and path checks shared with ordinary Delete routing.
+    pub(super) fn admit(&self, path: &Path, mount_table: &MountInfo) -> io::Result<()> {
         local_path(path, mount_table)?;
         local_location(self, mount_table)?;
         same_local_mount(
@@ -1949,18 +1938,14 @@ mod tests {
             let plain = Path::new("/home/u/notes.txt");
             let child = Path::new("/home/u/bound");
             let inside = Path::new("/home/u/bound/duet.png");
-            assert!(location.admits_all_with(&[plain], &mounts).is_ok());
+            assert!(location.admit(plain, &mounts).is_ok());
             assert!(
-                location.admits_all_with(&[child], &mounts).is_err(),
+                location.admit(child, &mounts).is_err(),
                 "a mounted child selected from its parent cannot be renamed"
             );
             assert!(
-                location.admits_all_with(&[inside], &mounts).is_err(),
+                location.admit(inside, &mounts).is_err(),
                 "an item inside a same-device bind mount cannot be renamed"
-            );
-            assert!(
-                location.admits_all_with(&[plain, inside], &mounts).is_err(),
-                "one refused item refuses the batch"
             );
         }
     }

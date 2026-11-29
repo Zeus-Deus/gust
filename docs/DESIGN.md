@@ -3245,21 +3245,23 @@ as a distinctly labelled, confirmed action with Cancel focused by default.
 Delete is decided once, from the exact items the action will receive
 (`trash::delete_route`), never from the folder on screen: a folder that is a
 mount point or subvolume root sits on another filesystem than its parent, so
-the folder cannot answer for its children. The route is Trash (every item
-passes `TrashLocation::trash_path`'s read-only mount admission), Permanent
-(Trash genuinely unavailable, judged by each item's own no-follow device as
-the move judges it, so a subvolume root is not promised Trash), or Refused: an
-item that is itself a mounted filesystem, holds or is inside the home Trash or
-its volume's `.Trash`/`.Trash-$uid`, or whose mount cannot be identified —
-judged on both the lexical path and the path with parent-directory symlinks
-resolved, and whether or not a home Trash exists — is neither trashed nor
-offered a permanent delete (Trash contents leave only
-through Empty Trash). An item that would otherwise be trashed but is reached
-through a linked folder is Refused too: `trash_path` opens parents without
-following symlinks. The permanent-delete guards re-decide for exactly the
-paths they are about to remove. The dialog's title, button and accepted action all come from that
-one decision; if availability changed meanwhile, the model's guard refuses — a
-Trash prompt never becomes a permanent delete.
+the folder cannot answer for its children. The route is Trash when all items
+pass `TrashLocation::trash_path`'s read-only mount admission. A different
+no-follow device for an item, including a subvolume root, or the absence of
+a configured home Trash can make the batch eligible for Permanent. Unknown
+devices and admission refusals for items on the Trash device refuse the
+whole batch. Those items must also have symlink-free parents.
+
+Delete refuses mount points and paths containing or within the home Trash
+or a volume's `.Trash`/`.Trash-$uid`. The checks use both path spellings
+when a parent is a symlink. Before offering Permanent, the same bounded
+mountinfo snapshot must show that no selected tree contains a nested mount.
+For bind-mounted views, the kernel device and filesystem-relative mount root
+also identify paths that contain or are inside Trash. An ambiguous mount
+inventory refuses permanent deletion. The model repeats these checks before
+invoking the existing permanent-delete operation. The dialog's title, button
+and accepted action come from one decision, so a Trash prompt can only
+attempt a move to Trash.
 
 ## 9. Threading
 

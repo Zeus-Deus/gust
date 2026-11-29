@@ -18,6 +18,10 @@ pub enum MountTableError {
 pub struct MountRecord {
     pub id: u64,
     pub parent_id: u64,
+    /// Kernel major/minor for the mounted filesystem.
+    pub device: (u64, u64),
+    /// The mounted directory's path within that filesystem.
+    pub root: PathBuf,
     pub mount_point: PathBuf,
     pub fs_type: String,
 }
@@ -62,12 +66,24 @@ impl MountInfo {
             let mut parts = fields(line.strip_suffix(b"\n").unwrap_or(line));
             let id = number(parts.next().ok_or(MountTableError::Invalid)?)?;
             let parent_id = number(parts.next().ok_or(MountTableError::Invalid)?)?;
-            let _device = parts.next().ok_or(MountTableError::Invalid)?;
-            let _root = parts.next().ok_or(MountTableError::Invalid)?;
+            let mut device = parts
+                .next()
+                .ok_or(MountTableError::Invalid)?
+                .split(|b| *b == b':');
+            let major = number(device.next().ok_or(MountTableError::Invalid)?)?;
+            let minor = number(device.next().ok_or(MountTableError::Invalid)?)?;
+            if device.next().is_some() {
+                return Err(MountTableError::Invalid);
+            }
+            let root = PathBuf::from(decode_field(parts.next().ok_or(MountTableError::Invalid)?));
             let mount_point =
                 PathBuf::from(decode_field(parts.next().ok_or(MountTableError::Invalid)?));
             let _options = parts.next().ok_or(MountTableError::Invalid)?;
-            if id == 0 || !valid_path(&mount_point) || !parts.by_ref().any(|f| f == b"-") {
+            if id == 0
+                || !valid_path(&root)
+                || !valid_path(&mount_point)
+                || !parts.by_ref().any(|f| f == b"-")
+            {
                 return Err(MountTableError::Invalid);
             }
             let fs_type = std::str::from_utf8(parts.next().ok_or(MountTableError::Invalid)?)
@@ -81,6 +97,8 @@ impl MountInfo {
             records.push(MountRecord {
                 id,
                 parent_id,
+                device: (major, minor),
+                root,
                 mount_point,
                 fs_type,
             });
