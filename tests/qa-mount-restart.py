@@ -51,7 +51,12 @@ def main():
         path.mkdir(mode=0o700, parents=True)
     private = app_runtime / "systemd/private"
     private.symlink_to(manager)
-    (stubs / "systemd-run").symlink_to(client)
+    # Group only this fixture's transient helper scopes so failure cleanup
+    # can stop their backends without looking up processes by executable name.
+    backend_slice = lab.name + ".slice"
+    launcher = stubs / "systemd-run"
+    launcher.write_text("#!/bin/sh\nexec " + shlex.join([str(client), "--slice=" + backend_slice]) + ' "$@"\n')
+    launcher.chmod(0o700)
     for name in ("lsblk", "tailscale", "systemctl"):
         stub = stubs / name
         stub.write_text("#!/bin/sh\nexit 1\n")
@@ -127,7 +132,7 @@ def main():
         run(["systemctl", "--user", "stop", unit])
 
     with ExitStack() as reap, ExitStack() as cleanup:
-        def mount_command(argv):
+        def mount_command(argv, *, check=True):
             # A FUSE request can remain in the kernel after SIGKILL. Unwind
             # through both fixture unmounts before waiting for a stuck child.
             proc = subprocess.Popen(argv, stdout=subprocess.PIPE)
@@ -139,7 +144,7 @@ def main():
                 raise
             finally:
                 proc.stdout.close()
-            if proc.returncode:
+            if check and proc.returncode:
                 raise subprocess.CalledProcessError(proc.returncode, argv, output)
             return output
 
@@ -169,8 +174,25 @@ def main():
         launch.chmod(0o700)
 
         def unmount_fixture(mount):
-            if mount_id(mount) is not None:
+            original = mount_id(mount)
+            if original is None:
+                return
+            try:
                 mount_command(["fusermount3", "-u", mount])
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                if mount_id(mount) == original:
+                    # Only disposable fixture mounts reach this path. Stopping
+                    # their scopes releases pending FUSE requests. A test-held
+                    # file descriptor can still require a lazy detach.
+                    try:
+                        # The slice may already be gone after a direct launch.
+                        subprocess.run(["systemctl", "--user", "--no-block", "stop", backend_slice], timeout=15)
+                    finally:
+                        if mount_id(mount) == original:
+                            # The exiting backend may finish unmounting first.
+                            # The mount table below decides whether it worked.
+                            mount_command(["fusermount3", "-uz", mount], check=False)
+            assert mount_id(mount) is None, f"fixture mount still registered at {mount}"
 
         for mount in mounts.values():
             cleanup.callback(unmount_fixture, mount)
