@@ -59,7 +59,9 @@ def main():
     # SSHFS speaks SFTP to this local read-only server over its ordinary
     # transport pipes. No network connection or SSH identity is needed.
     ssh = stubs / "ssh"
-    ssh.write_text("#!/bin/sh\nexec " + shlex.join([sftp, "-R", "-d", str(ssh_backend)]) + "\n")
+    launches = lab / "ssh-launches"
+    ssh.write_text('#!/bin/sh\necho start >> "$GUST_OPTIMIZATION_LAB/ssh-launches" || exit 1\nexec '
+                   + shlex.join([sftp, "-R", "-d", str(ssh_backend)]) + "\n")
     ssh.chmod(0o700)
     (home / ".ssh/config").write_text("Host studio\n HostName studio.invalid\n")
     (backend / "sample").write_bytes(b"fixture bytes\n")
@@ -111,6 +113,11 @@ def main():
         x, y = state()[section][name]
         run([lab / "pointer", str(x), str(y), "1280", "900"], env=env)
 
+    def registered(mount):
+        # The generated fixture paths contain no mountinfo escape characters.
+        path = os.fsencode(mount)
+        return any(line.split()[4] == path for line in Path("/proc/self/mountinfo").read_bytes().splitlines())
+
     def stop_window():
         run(["systemctl", "--user", "stop", unit])
 
@@ -137,32 +144,39 @@ def main():
             str(home / "Documents")]) + "\n")
         launch.chmod(0o700)
 
+        def unmount_fixture(mount):
+            if registered(mount):
+                run(["fusermount3", "-u", mount])
+
+        for mount in mounts.values():
+            cleanup.callback(unmount_fixture, mount)
+
         def stop_fixture():
             if subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit]).returncode == 0:
                 stop_window()
-            for mount in mounts.values():
-                if mount.is_mount():
-                    run(["fusermount3", "-u", mount])
         cleanup.callback(stop_fixture)
 
         open_window()
         for route in mounts:
             place_action(route)
-        assert all(mount.is_mount() for mount in mounts.values())
+        assert all(registered(mount) for mount in mounts.values())
+        launches_before_stop = launches.read_bytes()
+        assert launches_before_stop, "SFTP transport never started"
         devices = {route: mount.stat().st_dev for route, mount in mounts.items()}
         stop_window()
         # Fresh bytes prove the SSHFS transport still answers after shutdown.
         (ssh_backend / "after-close").write_bytes(b"sftp fixture\n")
         for route, mount in mounts.items():
-            assert mount.is_mount() and mount.stat().st_dev == devices[route]
+            assert registered(mount) and mount.stat().st_dev == devices[route]
         assert (mounts["ssh:studio"] / "after-close").read_bytes() == b"sftp fixture\n"
+        assert launches.read_bytes() == launches_before_stop, "SSHFS restarted its SFTP transport"
         assert (mounts["cloud:archive"] / "sample").read_bytes() == b"fixture bytes\n"
         open_window()
         wait(lambda: set(state().get("connectedPlaces", [])) == {"archive", "studio"}, "both rows after restart")
         run(["grim", lab / "reopened.png"], env=env)
         for route, mount in mounts.items():
             place_action(route, disconnect=True)
-            assert not mount.is_mount()
+            assert not registered(mount)
         stop_window()
 
         # The app can still mount directly when its session manager is unreachable.
@@ -171,7 +185,7 @@ def main():
         place_action("cloud:archive")
         assert (mounts["cloud:archive"] / "sample").read_bytes() == b"fixture bytes\n"
         place_action("cloud:archive", disconnect=True)
-        assert not mounts["cloud:archive"].is_mount()
+        assert not registered(mounts["cloud:archive"])
     print("PASS: SSHFS and rclone survived service exit, remained readable and disconnected on reopen")
     return 0
 
