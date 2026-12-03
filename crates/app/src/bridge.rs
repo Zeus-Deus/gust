@@ -4789,7 +4789,7 @@ impl qobject::DirModel {
             // different moments; Gust reports the difference rather than
             // hiding it. No credential is passed here — rclone reads its
             // own config.
-            let spawned = std::process::Command::new("rclone")
+            let spawned = gust_remote::mount::mount_command("rclone")
                 .arg("mount")
                 .arg(format!("{name}:"))
                 .arg(&mp)

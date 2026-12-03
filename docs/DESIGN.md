@@ -936,7 +936,10 @@ turned off; a key that later changes is refused as for any SSH host.
 
 Connected places of every kind appear under Remote in the sidebar: click
 to browse, drop files on them (§6.1, a copy across drives), right-click to
-open in a new tab or disconnect.
+open in a new tab or disconnect. Closing the window leaves SSHFS and rclone
+mounts available to other windows and to the next Gust process. When Gust runs
+as a systemd user service, each mount runs in its own user scope so stopping
+the window service leaves the mount alive.
 Grouping never hides an additional mounted-but-lost route: it remains a
 separate sidebar recovery/disconnect target even after another route connects.
 
