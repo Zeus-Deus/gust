@@ -53,7 +53,8 @@ def main():
     private.symlink_to(manager)
     # Group only this fixture's transient helper scopes so failure cleanup
     # can stop their backends without looking up processes by executable name.
-    backend_slice = lab.name + ".slice"
+    # Hyphens in slice names create extra parent slices in the user manager.
+    backend_slice = lab.name.replace("-", "") + ".slice"
     launcher = stubs / "systemd-run"
     launcher.write_text("#!/bin/sh\nexec " + shlex.join([str(client), "--slice=" + backend_slice]) + ' "$@"\n')
     launcher.chmod(0o700)
@@ -173,6 +174,14 @@ def main():
             str(home / "Documents")]) + "\n")
         launch.chmod(0o700)
 
+        def stop_backends(*options):
+            result = subprocess.run(["systemctl", "--user", *options, "stop", backend_slice], timeout=15)
+            if result.returncode != 5:  # systemctl reports an absent unit as EXIT_NOTINSTALLED.
+                result.check_returncode()
+
+        # ExitStack runs this after all mount cleanup, including on success.
+        cleanup.callback(stop_backends)
+
         def unmount_fixture(mount):
             original = mount_id(mount)
             if original is None:
@@ -185,8 +194,7 @@ def main():
                     # their scopes releases pending FUSE requests. A test-held
                     # file descriptor can still require a lazy detach.
                     try:
-                        # The slice may already be gone after a direct launch.
-                        subprocess.run(["systemctl", "--user", "--no-block", "stop", backend_slice], timeout=15)
+                        stop_backends("--no-block")
                     finally:
                         if mount_id(mount) == original:
                             # The exiting backend may finish unmounting first.
