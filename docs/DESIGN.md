@@ -3756,11 +3756,27 @@ Namespace mounts still block deletion of the mount point or permanent
 deletion of a containing tree. Only records with filesystem-relative root
 paths can supply Trash aliases or authorize a permanent deletion on that mount.
 
-Trash selection compares shared mount IDs as well as devices: home preference
-is eligible only when source, root, files and info resolve to one visible local
-mount. An unsupported home mount is skipped before home I/O; unrelated admitted
-local-volume candidates remain usable. A candidate with a separately mounted
-root or child refuses before information publication.
+Trash selection compares the visible mount ID and the no-follow device of the
+source. On Btrfs a nested subvolume can change the device within a single mount.
+The descriptor walk stops the search at the visible mount and verifies Btrfs
+subvolume roots at device transitions. Home Trash remains preferred when it is
+rename-compatible. Otherwise the candidates are rooted at the source's nested
+subvolume or the visible mount point. Delete protects the subvolume root and its
+Trash directories. Trash inventory and permanent deletion cannot descend into
+a different subvolume. An unsupported home mount is skipped before home I/O.
+Candidates with a separately mounted root or child refuse before information
+publication.
+
+Mountinfo does not list nested subvolumes. Discovery enumerates their bounded
+kernel root references from visible Btrfs directory descriptors. The kernel's
+unprivileged lookup returns accessible paths relative to each held directory,
+including a bind mount of an ordinary directory. Gust confirms each result is
+still a visible Btrfs subvolume in that mount before checking its Trash layout.
+Discovery uses neither a recursive directory scan nor a saved path registry.
+Paths remain byte-exact, including when a subvolume is renamed.
+Only ordinary writable nested subvolumes supply implicit Trash locations.
+Snapshot-derived and received roots may carry a copied Trash, so discovery and
+automatic selection skip their implicit Trash rather than adopting those copies.
 
 Existing owned legacy Trash directories with read/search access for others but
 no group/other write access remain discoverable without chmod. Listing reports

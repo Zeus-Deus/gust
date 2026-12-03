@@ -1,4 +1,6 @@
 //! Descriptor-bound per-volume Trash and identity receipts.
+#[path = "trash_btrfs.rs"]
+mod btrfs;
 #[path = "trash_empty.rs"]
 mod empty;
 #[path = "trash_lineage.rs"]
@@ -14,14 +16,14 @@ pub use empty::{
 };
 use gust_core::{
     lister::CancelToken,
-    mount_table::{MountInfo, MountTableError, MAX_MOUNTINFO_BYTES},
+    mount_table::{MountInfo, MountRecord, MountTableError, MAX_MOUNTINFO_BYTES},
 };
 use rustix::{
     fd::{AsFd, BorrowedFd},
     fs::{Access, AtFlags, Mode, OFlags},
 };
 use std::{
-    collections::{hash_map::Entry, BTreeMap, HashMap},
+    collections::{hash_map::Entry, BTreeMap, HashMap, HashSet},
     ffi::{OsStr, OsString},
     fs::File,
     io::{self, Read, Write},
@@ -512,6 +514,15 @@ impl TrashLocation {
             mount_table.resolve(path).map_err(mount_error)?.id,
             mount_table,
         )?;
+        if self
+            .topdir
+            .as_ref()
+            .is_some_and(|top| !path.starts_with(top) || path == top)
+        {
+            return Err(invalid(
+                "The item is outside the Trash's volume or is its root",
+            ));
+        }
         if path.starts_with(self.trash.root()) || self.trash.root().starts_with(path) {
             return Err(invalid(
                 "A Trash directory or its ancestor cannot be trashed",
@@ -536,15 +547,25 @@ impl TrashLocation {
         if remaining_entries == 0 {
             return Err(too_large());
         }
-        self.admit(path, &mounts()?)?;
+        let mounts = mounts()?;
+        self.admit(path, &mounts)?;
         let (source, source_name) = anchor::resolve_parent(path)?;
+        let stat = source.stat_child(&source_name)?;
         let changed = || invalid("The item changed after Trash was requested");
-        if let Some(expected) = expected {
-            if !expected.matches(&FileIdentity::from_stat(&source.stat_child(&source_name)?)) {
-                return Err(changed());
-            }
+        if expected.is_some_and(|expected| !expected.matches(&FileIdentity::from_stat(&stat))) {
+            return Err(changed());
         }
-        let tree = history_tree::snapshot_at(&source, &source_name, path, cancel)?;
+        let mount = mounts.resolve(path).map_err(mount_error)?;
+        let top = source_top(path, &source, stat.st_dev, mount)?;
+        if self
+            .topdir
+            .as_ref()
+            .is_some_and(|bound| bound == &top && bound != &mount.mount_point)
+        {
+            btrfs::check_live_root(&top, mount.id)?;
+        }
+        let tree =
+            history_tree::snapshot_at_on_device(&source, &source_name, path, stat.st_dev, cancel)?;
         if tree.len() > remaining_entries {
             return Err(too_large());
         }
@@ -779,6 +800,12 @@ impl TrashLocation {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
+        if nearest_dev(parent_path)? != receipt.data.dev {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Restore would cross filesystems",
+            ));
+        }
         let created_parents = initial_parent.is_none();
         // Prepare intent before creating missing original parents or moving data.
         let (vault, vault_path) = recovery_vault(&info, &self.trash.info)?;
@@ -1178,9 +1205,11 @@ pub(super) fn select_location_with_home(
     mounts: &MountInfo,
 ) -> io::Result<TrashLocation> {
     local_path(path, mounts)?;
-    let source_mount = mounts.resolve(path).map_err(mount_error)?.id;
+    let mount = mounts.resolve(path).map_err(mount_error)?;
     let (parent, name) = anchor::resolve_parent(path)?;
     let dev = parent.stat_child(&name)?.st_dev;
+    let top = source_top(path, &parent, dev, mount)?;
+    let source_mount = mount.id;
     if let Some(home) = home {
         let home_location = TrashLocation {
             trash: home.clone(),
@@ -1194,11 +1223,10 @@ pub(super) fn select_location_with_home(
             return Ok(home_location);
         }
     }
-    let top = mounts
-        .resolve(path)
-        .map_err(mount_error)?
-        .mount_point
-        .clone();
+    let nested = top != mount.mount_point;
+    if nested {
+        btrfs::check_live_root(&top, source_mount)?;
+    }
     for location in candidates(&top, mounts) {
         if same_local_mount(location.trash.root(), source_mount, mounts).is_ok()
             && local_location(&location, mounts).is_ok()
@@ -1208,19 +1236,52 @@ pub(super) fn select_location_with_home(
             return Ok(location);
         }
     }
+    if nested {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "No safe writable Trash is available in this Btrfs subvolume",
+        ));
+    }
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "No safe same-volume Trash location is available",
     ))
 }
+
+fn source_top(
+    path: &Path,
+    parent: &DirHandle,
+    dev: u64,
+    mount: &MountRecord,
+) -> io::Result<PathBuf> {
+    if path == mount.mount_point || parent.stat_self()?.st_dev != dev {
+        return Err(invalid(
+            "Mount points and filesystem roots cannot be moved to Trash",
+        ));
+    }
+    let top = if mount.fs_type == "btrfs" {
+        btrfs::rename_top(parent, mount)?
+    } else {
+        mount.mount_point.clone()
+    };
+    let private = format!(".Trash-{}", rustix::process::geteuid().as_raw());
+    if path.starts_with(top.join(".Trash")) || path.starts_with(top.join(private)) {
+        return Err(invalid(
+            "The item is in the volume's Trash. Use the Trash panel to restore it",
+        ));
+    }
+    Ok(top)
+}
+
 fn inventory_roots(mounts: &MountInfo) -> io::Result<Vec<PathBuf>> {
-    Ok(mounts
-        .visible_mounts()
-        .map_err(mount_error)?
-        .into_iter()
-        .filter(|m| local_fstype(&m.fs_type))
-        .map(|m| m.mount_point.clone())
-        .collect())
+    let visible = mounts.visible_mounts().map_err(mount_error)?;
+    let mut roots: Vec<_> = visible
+        .iter()
+        .filter(|mount| local_fstype(&mount.fs_type))
+        .map(|mount| mount.mount_point.clone())
+        .collect();
+    roots.extend(btrfs::nested_roots(mounts, &visible));
+    Ok(roots)
 }
 /// Existing locations only; listing never creates directories on mounted media.
 pub fn locations(home: &TrashDir) -> io::Result<Vec<TrashLocation>> {
@@ -1238,24 +1299,33 @@ fn locations_with_home(
     mounts: &MountInfo,
 ) -> io::Result<Vec<TrashLocation>> {
     let mut out = Vec::new();
-    // Refuse an incomplete inventory before touching any candidate directory.
+    let mut identities = HashSet::new();
+    let mut existing = |location: TrashLocation| {
+        let Ok((files, _)) = location.handles_mode(false, true) else {
+            return;
+        };
+        let Ok(stat) = files.stat_self() else {
+            return;
+        };
+        if identities.insert((stat.st_dev, stat.st_ino)) {
+            out.push(location);
+        }
+    };
+    // Refuse an incomplete mount inventory before touching any candidate directory.
     let roots = inventory_roots(mounts)?;
     if let Some(home) = home {
         let location = TrashLocation {
             trash: home.clone(),
             topdir: None,
         };
-        if local_location(&location, mounts).is_ok() && location.handles_mode(false, true).is_ok() {
-            out.push(location);
+        if local_location(&location, mounts).is_ok() {
+            existing(location);
         }
     }
     for top in roots {
         for location in candidates(&top, mounts) {
-            if local_location(&location, mounts).is_ok()
-                && location.handles_mode(false, true).is_ok()
-                && !out.contains(&location)
-            {
-                out.push(location);
+            if local_location(&location, mounts).is_ok() {
+                existing(location);
             }
         }
     }

@@ -74,13 +74,27 @@ fn permanent(
                 format!("{} {message}", total.summary())
             });
         }
-        match gust_ops::permanent::delete_permanently(folder, path) {
+        // Mountinfo alone does not expose a nested Btrfs subvolume. Its
+        // permanent-delete worker checks every descendant's device before acting.
+        let removed = if gust_core::stall::fstype_for(path).as_deref() == Some("btrfs") {
+            gust_ops::permanent::delete_permanently_with_progress(
+                folder,
+                path,
+                Some(gust_ops::journal::RecordedIdentity::from(expected)),
+                &CancelToken::new(),
+                |_| {},
+            )
+            .map_err(|error| error.to_string())
+        } else {
+            gust_ops::permanent::delete_permanently(folder, path).map_err(|error| error.message())
+        };
+        match removed {
             Ok(removed) => {
                 total.files += removed.files;
                 total.dirs += removed.dirs;
             }
-            Err(error) if total.total() == 0 => return Err(error.message()),
-            Err(error) => return Err(format!("{} {}", total.summary(), error.message())),
+            Err(error) if total.total() == 0 => return Err(error),
+            Err(error) => return Err(format!("{} {error}", total.summary())),
         }
     }
     Ok(total.summary())
