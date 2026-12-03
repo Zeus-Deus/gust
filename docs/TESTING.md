@@ -243,10 +243,12 @@ python3 tests/qa-mount-restart.py --binary target/debug/gust
 ```
 
 This private labwc test needs a running systemd user manager, unprivileged FUSE,
-rclone, grim and the Wayland pointer build tools. It opens a local rclone
-fixture through Gust, stops the window service, reads the original mount, then
-reopens Gust and disconnects it from the Connect panel. A second connection
-exercises the direct launch when the fixture cannot reach its user manager.
+SSHFS, OpenSSH’s sftp-server, rclone, grim and the Wayland pointer build tools.
+It connects SSHFS to a local read-only SFTP server and rclone to a separate
+fixture directory. After stopping the window service, it reads both original
+mounts, including a file newly created on the SFTP server. It reopens Gust and
+disconnects both from the Connect panel. A subsequent rclone connection checks
+the direct launch when the fixture cannot reach its user manager.
 Pass `--systemd-run /path/to/client` to exercise another client version against
 the same manager. Screenshots and logs are in the temporary directory printed
 at startup.

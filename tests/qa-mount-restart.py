@@ -31,19 +31,22 @@ def main():
     parser.add_argument("--systemd-run", type=Path, help="test a different systemd-run client")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
-    tools = ("systemd-run", "systemctl", "rclone", "fusermount3", "labwc", "grim",
+    tools = ("systemd-run", "systemctl", "rclone", "sshfs", "fusermount3", "labwc", "grim",
              "dbus-daemon", "wlr-randr", "wayland-scanner", "cc")
+    sftp = next((path for path in ("/usr/lib/ssh/sftp-server", "/usr/lib/openssh/sftp-server",
+                                   "/usr/libexec/sftp-server") if os.access(path, os.X_OK)), None)
     manager = Path(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent")) / "systemd/private"
-    if (any(not shutil.which(tool) for tool in tools) or not manager.is_socket()
+    if (any(not shutil.which(tool) for tool in tools) or not sftp or not manager.is_socket()
             or not os.access("/dev/fuse", os.R_OK | os.W_OK)):
-        print("SKIP: requires a user manager, FUSE, rclone and the private labwc test tools")
+        print("SKIP: requires a user manager, FUSE, SSHFS, sftp-server, rclone and the private labwc test tools")
         return 77
     client = args.systemd_run.resolve(strict=True) if args.systemd_run else shutil.which("systemd-run")
     lab = Path(tempfile.mkdtemp(prefix="gust-mount-restart-", dir="/tmp"))
     print(f"Native test output: {lab}", flush=True)
     home, runtime, app_runtime = lab / "home", lab / "r", lab / 'run-${HOME}'
     config, stubs, backend = lab / "compositor", lab / "bin", lab / "backend"
-    for path in (home / ".config/rclone", home / "Documents", runtime, app_runtime / "systemd",
+    ssh_backend = lab / "sftp"
+    for path in (ssh_backend, home / ".ssh", home / ".config/rclone", home / "Documents", runtime, app_runtime / "systemd",
                  config / "labwc", stubs, backend):
         path.mkdir(mode=0o700, parents=True)
     private = app_runtime / "systemd/private"
@@ -53,6 +56,12 @@ def main():
         stub = stubs / name
         stub.write_text("#!/bin/sh\nexit 1\n")
         stub.chmod(0o700)
+    # SSHFS speaks SFTP to this local read-only server over its ordinary
+    # transport pipes. No network connection or SSH identity is needed.
+    ssh = stubs / "ssh"
+    ssh.write_text("#!/bin/sh\nexec " + shlex.join([sftp, "-R", "-d", str(ssh_backend)]) + "\n")
+    ssh.chmod(0o700)
+    (home / ".ssh/config").write_text("Host studio\n HostName studio.invalid\n")
     (backend / "sample").write_bytes(b"fixture bytes\n")
     (home / ".config/rclone/rclone.conf").write_text(f"[archive]\ntype = alias\nremote = {backend}\n")
     (config / "labwc/rc.xml").write_text(
@@ -73,7 +82,7 @@ def main():
                WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1", WLR_LIBINPUT_NO_DEVICES="1",
                QT_QPA_PLATFORM="wayland", QT_QUICK_BACKEND="software", GIO_USE_VFS="local", GVFS_DISABLE_FUSE="1")
     receipt = lab / "state.json"
-    mount = app_runtime / "gust/cloud/archive"
+    mounts = {"cloud:archive": app_runtime / "gust/cloud/archive", "ssh:studio": app_runtime / "gust/places/studio"}
     unit = lab.name + ".service"
 
     def state():
@@ -87,15 +96,15 @@ def main():
         run([client, "--user", "--quiet", "--collect", "--unit", unit, "--", lab / "launch"])
         wait(lambda: state().get("places", {}).get("cloud"), "cloud discovery in new window")
 
-    def cloud_action(disconnect=False):
+    def place_action(route, disconnect=False):
         # Discovery can finish before the maximized window or the closing
         # Connect overlay has presented its final sidebar coordinates.
         time.sleep(0.8)
         if not state()["connectOpen"]:
             click("placePoints", "connect")
-        click("connectPoints", "cloud:archive:off" if disconnect else "cloud:archive")
-        wanted = [] if disconnect else ["archive"]
-        wait(lambda: state().get("connectedPlaces") == wanted, "sidebar connection state")
+        click("connectPoints", route + ":off" if disconnect else route)
+        name = route.split(":")[1]
+        wait(lambda: (name in state()["connectedPlaces"]) == (not disconnect), f"sidebar state for {name}")
 
     def click(section, name):
         wait(lambda: name in state().get(section, {}), f"visible {name}")
@@ -131,32 +140,39 @@ def main():
         def stop_fixture():
             if subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit]).returncode == 0:
                 stop_window()
-            if mount.is_mount():
-                run(["fusermount3", "-u", mount])
+            for mount in mounts.values():
+                if mount.is_mount():
+                    run(["fusermount3", "-u", mount])
         cleanup.callback(stop_fixture)
 
         open_window()
-        cloud_action()
-        assert mount.is_mount()
-        device = mount.stat().st_dev
+        for route in mounts:
+            place_action(route)
+        assert all(mount.is_mount() for mount in mounts.values())
+        devices = {route: mount.stat().st_dev for route, mount in mounts.items()}
         stop_window()
-        assert mount.is_mount() and mount.stat().st_dev == device
-        assert (mount / "sample").read_bytes() == b"fixture bytes\n"
+        # Fresh bytes prove the SSHFS transport still answers after shutdown.
+        (ssh_backend / "after-close").write_bytes(b"sftp fixture\n")
+        for route, mount in mounts.items():
+            assert mount.is_mount() and mount.stat().st_dev == devices[route]
+        assert (mounts["ssh:studio"] / "after-close").read_bytes() == b"sftp fixture\n"
+        assert (mounts["cloud:archive"] / "sample").read_bytes() == b"fixture bytes\n"
         open_window()
-        wait(lambda: state().get("connectedPlaces") == ["archive"], "connected row after restart")
+        wait(lambda: set(state().get("connectedPlaces", [])) == {"archive", "studio"}, "both rows after restart")
         run(["grim", lab / "reopened.png"], env=env)
-        cloud_action(disconnect=True)
-        assert not mount.is_mount()
+        for route, mount in mounts.items():
+            place_action(route, disconnect=True)
+            assert not mount.is_mount()
         stop_window()
 
         # The app can still mount directly when its session manager is unreachable.
         private.unlink()
         open_window()
-        cloud_action()
-        assert (mount / "sample").read_bytes() == b"fixture bytes\n"
-        cloud_action(disconnect=True)
-        assert not mount.is_mount()
-    print("PASS: original mount survived service exit, reopened, disconnected and direct fallback worked")
+        place_action("cloud:archive")
+        assert (mounts["cloud:archive"] / "sample").read_bytes() == b"fixture bytes\n"
+        place_action("cloud:archive", disconnect=True)
+        assert not mounts["cloud:archive"].is_mount()
+    print("PASS: SSHFS and rclone survived service exit, remained readable and disconnected on reopen")
     return 0
 
 
