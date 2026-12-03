@@ -83,11 +83,14 @@ Item {
         function sel_count() { note("sel_count"); return selected }
         function bulk_names(c) { note("bulk_names"); return "a\nb\nc" }
         property string deleteRoute: "trash"
-        function delete_plan() {
+        function request_delete_plan() {
             note("delete_plan")
-            return JSON.stringify({ route: deleteRoute, reason: deleteRoute === "refused" ? "x is a mounted filesystem" : "",
-                                    label: deleteRoute === "permanent" ? "Delete permanently…" : "Move to Trash" })
+            win.showDeletePlan(JSON.stringify({ route: deleteRoute, reason: deleteRoute === "refused" ? "x is a mounted filesystem" : "",
+                                               count: selected, target: "x",
+                                               label: deleteRoute === "permanent" ? "Delete permanently…" : "Move to Trash" }))
+            return ""
         }
+        function cancel_delete_plan() {}
         function target_name() { note("target_name"); return "x" }
         function request_delete_total() { note("request_delete_total") }
         function entry_name(r) { note("entry_name"); return "x" }
@@ -105,8 +108,7 @@ Item {
         id: win
         property var dirModel: model
         property string alertText: ""
-        property int pendingTrashRow: -1
-        property bool pendingTrashHard: false
+        property var deleteModel: null
         property string deleteBody: ""
         property var dumps: []
         property var runs: []
@@ -139,6 +141,7 @@ Item {
                                                "activate_selection", "activate", "owner_text"]
 
         function init() {
+            win.deleteModel = null
             model.selection_pending = false
             model.calls = []
             confirm.opened = []
@@ -190,16 +193,15 @@ Item {
             win.askTrash()
             compare(confirm.opened, ["Delete permanently?"])
             compare(confirm.lastAction, "Delete permanently…")
-            verify(win.pendingTrashHard)
+            compare(win.deleteModel, model)
             compare(model.calls.filter(c => c === "delete_plan").length, 1, "probed once")
             model.deleteRoute = "refused"
-            win.pendingTrashRow = -1
+            win.cancelDeletePlan()
             win.askTrash()
             compare(confirm.opened.length, 1, "no dialog for a refused delete")
             compare(win.alertText, "x is a mounted filesystem")
-            compare(win.pendingTrashRow, -1, "nothing is armed for acceptance")
+            compare(win.deleteModel, null, "nothing is armed for acceptance")
             model.deleteRoute = "trash"
-            win.pendingTrashHard = false
         }
 
         function test_menu_labels_count_the_landed_selection() {

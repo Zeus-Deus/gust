@@ -1784,8 +1784,12 @@ child and pays nothing.
 `stall::fstype_from_mountinfo(path, table_bytes)` API. No flat-table fallback,
 candidate open, stat or canonicalization is used. `MountInfo::parse` accepts at
 most 4 MiB / 65,536 records; explicit Limit/Invalid/Ambiguous/NoMount errors never
-publish a truncated inventory. `MountRecord` exposes id, parent_id, raw
-mount_point and fs_type; `resolve` returns the visible record and
+publish a truncated inventory. `MountRecord` exposes id, parent_id, device,
+raw mount_point, fs_type and an optional filesystem-relative root path. The
+kernel reports `nsfs` object roots as `<namespace>:[<inode>]`. Such records
+have no root path and still participate in the mount topology. Mount points
+must always be absolute, and other non-path root fields are invalid.
+`resolve` returns the visible record and
 `visible_mounts` supplies the read-only inventory. Parent IDs select a unique
 same-path non-root overmount leaf, including autofs covered by a local mount. A
 stack at the starting `/` is globally Ambiguous for both resolution and
@@ -3242,17 +3246,14 @@ state is never a performance substitute.
 Separate commands, separate wording, separate confirmations. Where trash is
 unsupported the action stays unsupported; a permanent delete is offered only
 as a distinctly labelled, confirmed action with Cancel focused by default.
-Trash eligibility is decided from the exact items the action will receive
-(`trash::delete_route`). A folder that is a mount point or subvolume root can
-sit on another filesystem than its parent. The route is Trash when all items
-pass `TrashLocation::trash_path`'s read-only mount admission. A different
-no-follow device for an item or the absence of a configured home Trash makes
-the batch a candidate for Permanent. The model offers Permanent only where
-the previous folder-based check also allowed it. Otherwise the model refuses
-Delete. Unknown devices and admission refusals for items on the Trash device
-refuse the whole batch. The route probes the Trash device using the move's
-no-follow ancestor lookup. A configured Trash reached through a symlink
-refuses the batch. Before offering Trash, the shared read-only location check
+Trash eligibility is decided from the exact items the action will receive.
+A worker plans a rename-compatible Trash for each item, preferring home
+Trash on its own mount and otherwise selecting the item's volume Trash. The
+confirmation binds the byte paths and the source identities for the admitted
+Trash batch. If a batch has both trashable items and items without a safe
+Trash, it refuses. Permanent remains available only where the legacy item
+and folder checks also allowed it and no item has an eligible Trash. Before
+offering Trash, the shared read-only location check
 validates the existing root, `files`, and `info` directories and checks write
 and search access at the existing parent of each missing directory. Items
 offered Trash must have symlink-free source parents with write and search
@@ -3268,8 +3269,11 @@ For bind-mounted views, the kernel device and filesystem-relative mount root
 also identify paths that contain or are inside Trash. An ambiguous mount
 inventory refuses permanent deletion. The model repeats these checks before
 invoking the existing permanent-delete operation. The dialog's title, button
-and accepted action come from one decision, so a Trash prompt can only
-attempt a move to Trash.
+and accepted action come from one decision. On acceptance a Trash plan checks
+the bound identities before moving data and only attempts Trash. The model
+keeps the successful receipts from the last batch for Ctrl+Z, including after
+a partial failure. The Trash panel lists available local volume and home
+locations and uses byte-preserving, model-owned row identities for Restore.
 
 ## 9. Threading
 
@@ -3748,6 +3752,9 @@ remain available outside an ambiguous subtree. Discovery establishes visible
 local roots before any candidate access and separately checks the shared,
 private, files and info paths before opening them. Snapshot checks do not
 promise atomic exclusion of concurrent mount changes or syscall deadlines.
+Namespace mounts still block deletion of the mount point or permanent
+deletion of a containing tree. Only records with filesystem-relative root
+paths can supply Trash aliases or authorize a permanent deletion on that mount.
 
 Trash selection compares shared mount IDs as well as devices: home preference
 is eligible only when source, root, files and info resolve to one visible local

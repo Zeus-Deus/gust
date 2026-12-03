@@ -42,6 +42,21 @@ fn wait(
         std::thread::sleep(Duration::from_millis(1));
     }
 }
+fn request_delete_plan(
+    app: &QCoreApplication,
+    model: &mut cxx::UniquePtr<qobject::DirModel>,
+) -> serde_json::Value {
+    let received = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let output = received.clone();
+    let _connection = model.pin_mut().on_delete_plan_ready(move |_, plan| {
+        *output.lock().unwrap() = Some(serde_json::from_str(&plan.to_string()).unwrap());
+    });
+    assert_eq!(model.pin_mut().request_delete_plan().to_string(), "");
+    wait(app, model, |_| received.lock().unwrap().is_some());
+    let plan = received.lock().unwrap().take().unwrap();
+    plan
+}
+
 fn smb_consent_survives_same_folder_reload_and_is_discarded_on_navigation(
     app: &QCoreApplication,
     fixture: &Fixture,
@@ -853,7 +868,11 @@ fn search_operation_defers_refresh(
         if rename {
             m.pin_mut().rename_row(0, &QString::from("renamed.txt"))
         } else {
-            m.pin_mut().trash_row(0)
+            let plan = request_delete_plan(app, m);
+            assert_eq!(plan["route"], "trash", "{plan}");
+            let result = m.pin_mut().confirm_delete_plan();
+            wait(app, m, |m| !m.trash_busy);
+            result
         }
         .to_string()
     };
@@ -866,7 +885,7 @@ fn search_operation_defers_refresh(
         renamed.clone()
     } else {
         assert_eq!(model.last_trashed_batch.len(), 1);
-        let item = &model.last_trashed_batch[0].0;
+        let item = &model.last_trashed_batch[0].0.item;
         assert_eq!(item.original, original);
         assert!(item.info_file.starts_with(&trash.info));
         trash.files.join(&item.trashed_name)
@@ -880,7 +899,9 @@ fn search_operation_defers_refresh(
             .rename_row(0, &QString::from("must-not-exist.txt"))
             .to_string()
     } else {
-        model.pin_mut().trash_row(0).to_string()
+        let plan = request_delete_plan(app, &mut model);
+        assert_eq!(plan["route"], "refused", "{plan}");
+        plan["reason"].as_str().unwrap().to_string()
     };
     if rename {
         assert_eq!(refusal, "That item is no longer there.");
@@ -899,6 +920,7 @@ fn search_operation_defers_refresh(
 
     // Undo during the same search also defers refresh and preserves identity.
     assert_eq!(model.pin_mut().undo_last().to_string(), "");
+    wait(app, &model, |m| !m.trash_busy);
     assert_deferred(&model);
     assert_owned_operation_file(&original, identity, bytes);
     assert!(!moved.exists());
@@ -1669,12 +1691,8 @@ fn typed_destination_tokens_match_actual_navigation(
     model.pin_mut().stop_watch();
 }
 
-/// The delete dialog must be decided from the item Delete acts on. A file
-/// directly inside a mount point (`/dev/shm` or `/tmp`) is on another
-/// filesystem than the folder's parent; asking about the folder promised
-/// "Move to Trash" and the move then refused with "trash is not available".
-/// The file and mount point both refuse Delete. Further inside the mount,
-/// where the old dialog already offered permanent deletion, it remains available.
+/// The delete dialog plans from selected items, including those directly
+/// inside a separate mount. The mount point itself remains protected.
 #[test]
 fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
     const TEST: &str =
@@ -1710,40 +1728,25 @@ fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
             .find(|&r| model.path_of_row(r).as_deref() == Some(file.as_path()))
             .expect("fixture file listed");
         model.pin_mut().set_cursor(row);
-        let plan = |m: &qobject::DirModel| -> serde_json::Value {
-            serde_json::from_str(&m.delete_plan().to_string()).unwrap()
-        };
-        let refused = plan(&model);
-        assert_eq!(refused["route"], "refused", "{refused}");
-        assert!(!model.delete_needs_hard_confirm());
-        let reason = refused["reason"].as_str().unwrap();
-        assert!(reason.contains("cannot be moved to the Trash"), "{reason}");
-        assert_eq!(
-            model.pin_mut().delete_row_permanently(row).to_string(),
-            reason
-        );
-        assert_eq!(
-            model
-                .pin_mut()
-                .delete_selection_permanently(row)
-                .to_string(),
-            reason
-        );
+        let plan = request_delete_plan(app, &mut model);
+        assert_eq!(plan["route"], "trash", "{plan}");
+        assert_eq!(plan["label"], "Move to Trash");
+        assert_eq!(plan["count"], 1);
+        model.pin_mut().cancel_delete_plan();
+        assert!(model
+            .pin_mut()
+            .confirm_delete_plan()
+            .to_string()
+            .contains("no Delete confirmation"));
         assert!(file.exists());
 
-        // The old folder probe allowed Permanent further inside the mount.
-        // That route still receives the hard confirmation.
         model.pin_mut().navigate_path(file.with_extension("dir"));
         wait(app, &model, |m| {
             m.settled && !m.sort_pending && !m.filter_pending && m.count == 1
         });
         model.pin_mut().set_cursor(0);
-        assert_eq!(plan(&model)["route"], "permanent");
-        assert!(model.delete_needs_hard_confirm());
-        assert_eq!(
-            model.delete_action_label().to_string(),
-            gust_ops::trash::action_label(gust_core::location::Cap::No)
-        );
+        let plan = request_delete_plan(app, &mut model);
+        assert_eq!(plan["route"], "trash", "{plan}");
 
         // The mount point itself, selected from its parent: Trash refuses
         // it, and a permanent delete would walk into the mounted filesystem.
@@ -1755,32 +1758,20 @@ fn actual_qt_delete_dialog_matches_trash_for_mount_point_items() {
             .find(|&r| model.path_of_row(r).as_deref() == Some(mount.as_path()))
             .expect("mount point listed in its parent");
         model.pin_mut().set_cursor(row);
-        let refused = plan(&model);
+        assert!(model
+            .pin_mut()
+            .confirm_delete_plan()
+            .to_string()
+            .contains("selection changed"));
+        let refused = request_delete_plan(app, &mut model);
         assert_eq!(refused["route"], "refused", "{refused}");
-        assert!(!model.delete_needs_hard_confirm());
-        let reason = refused["reason"].as_str().unwrap().to_string();
+        let reason = refused["reason"].as_str().unwrap();
         assert!(reason.contains("mounted filesystem"), "{reason}");
-
-        // The guards below are asked to delete the mount point. Even if they
-        // regressed, `permanent::check` refuses HOME, which the parent set
-        // to this mount: nothing in it can be removed by this test.
-        assert_eq!(std::env::var_os("HOME").as_deref(), Some(mount.as_os_str()));
-        assert!(gust_ops::permanent::check(mount.parent().unwrap(), &mount).is_err());
-        assert_eq!(
-            model
-                .pin_mut()
-                .delete_selection_permanently(row)
-                .to_string(),
-            reason
-        );
-        // The guard judges the row it would delete, not wherever the cursor
-        // is now.
-        let other = (0..model.count).find(|&r| r != row).unwrap();
-        model.pin_mut().set_cursor(other);
-        assert_eq!(
-            model.pin_mut().delete_row_permanently(row).to_string(),
-            reason
-        );
+        assert!(model
+            .pin_mut()
+            .confirm_delete_plan()
+            .to_string()
+            .contains("no Delete confirmation"));
         assert!(file.exists());
         model.pin_mut().stop_watch();
         return;

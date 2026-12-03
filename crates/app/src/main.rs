@@ -18,6 +18,7 @@ mod qa_state;
 mod row_cache;
 mod sort_state;
 mod thumbnails;
+mod trash_work;
 mod watch_service;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};

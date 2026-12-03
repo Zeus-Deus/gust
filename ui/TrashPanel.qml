@@ -11,6 +11,8 @@ Item {
     z: 60
 
     property bool open: false
+    property bool loading: false
+    property bool restoring: false
     property var items: []
     property string error: ""
     property int current: 0
@@ -19,8 +21,14 @@ Item {
     signal showFolder(string path)
     signal closed()
 
-    function show(json) {
+    function applyList(json, message) {
         try { root.items = JSON.parse(json) } catch (e) { root.items = [] }
+        root.current = Math.max(0, Math.min(root.current, root.items.length - 1))
+        root.error = message
+        root.loading = false
+    }
+    function show() {
+        root.items = []
         root.error = ""
         root.current = 0
         root.open = true
@@ -39,10 +47,10 @@ Item {
         focus: root.open
         Keys.onPressed: (event) => {
             if (event.key === Qt.Key_Escape) { root.hide(); event.accepted = true }
-            else if (event.key === Qt.Key_Down) { root.current = Math.min(root.items.length - 1, root.current + 1); event.accepted = true }
+            else if (event.key === Qt.Key_Down) { root.current = Math.max(0, Math.min(root.items.length - 1, root.current + 1)); event.accepted = true }
             else if (event.key === Qt.Key_Up) { root.current = Math.max(0, root.current - 1); event.accepted = true }
-            else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && root.items.length > 0) {
-                root.restoreRequested(root.items[root.current].name); event.accepted = true
+            else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !root.loading && !root.restoring && root.items.length > 0) {
+                root.restoreRequested(root.items[root.current].token); event.accepted = true
             }
         }
     }
@@ -85,7 +93,9 @@ Item {
             }
             Text {
                 textFormat: Text.PlainText
-                text: root.items.length === 0 ? qsTr("The Trash is empty")
+                text: root.loading ? qsTr("Loading Trash…")
+                      : root.restoring ? qsTr("Restoring…")
+                      : root.items.length === 0 && root.error === "" ? qsTr("The Trash is empty")
                       : root.items.length === 1 ? qsTr("1 item") : qsTr("%1 items").arg(root.items.length)
                 color: Tokens.foregroundDim
                 font.family: Tokens.fontFamily
@@ -185,11 +195,12 @@ Item {
                                 id: bm
                                 anchors.fill: parent
                                 hoverEnabled: true
+                                enabled: !root.loading && !root.restoring && (modelData[0] === "restore" || !!row.modelData.folder)
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     root.current = row.index
-                                    if (modelData[0] === "restore") root.restoreRequested(row.modelData.name)
-                                    else root.showFolder(row.modelData.from)
+                                    if (modelData[0] === "restore") root.restoreRequested(row.modelData.token)
+                                    else root.showFolder(row.modelData.folder)
                                 }
                             }
                             Accessible.role: Accessible.Button

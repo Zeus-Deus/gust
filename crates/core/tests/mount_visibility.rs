@@ -323,6 +323,49 @@ fn malformed_or_incomplete_topology_fails_closed() {
 }
 
 #[test]
+fn namespace_mounts_remain_visible_without_a_filesystem_root_path() {
+    let bytes = b"1 0 0:1 / / rw - ext4 source rw\n\
+                  2 1 0:7 net:[4026533447] /run/docker/netns/test rw - nsfs nsfs rw\n\
+                  3 1 0:9 /Projects /home/user/Projects rw - btrfs bulk rw\n";
+    let mounts = MountInfo::parse(bytes).unwrap();
+    let namespace = mounts.resolve(Path::new("/run/docker/netns/test")).unwrap();
+    assert_eq!(namespace.fs_type, "nsfs");
+    assert_eq!(namespace.root, None);
+    assert!(mounts.visible_mounts().unwrap().contains(&namespace));
+
+    let project = mounts
+        .resolve(Path::new("/home/user/Projects/folder"))
+        .unwrap();
+    assert_eq!(project.root.as_deref(), Some(Path::new("/Projects")));
+    assert_eq!(project.fs_type, "btrfs");
+}
+
+#[test]
+fn namespace_root_syntax_does_not_relax_path_validation() {
+    for (root, point, fs) in [
+        ("net:[42]", "/bound", "ext4"),
+        ("net:[42]", "relative", "nsfs"),
+        ("net:[42]", "/a/../bound", "nsfs"),
+        ("net:[x]", "/bound", "nsfs"),
+        ("net:[]", "/bound", "nsfs"),
+        ("net:[42]/extra", "/bound", "nsfs"),
+        ("../net:[42]", "/bound", "nsfs"),
+        ("/root/../escape", "/bound", "ext4"),
+    ] {
+        let bytes = format!(
+            "1 0 0:1 / / rw - ext4 source rw\n2 1 0:7 {root} {point} rw - {fs} source rw\n"
+        );
+        assert!(
+            matches!(
+                MountInfo::parse(bytes.as_bytes()),
+                Err(MountTableError::Invalid)
+            ),
+            "{root} {point} {fs}"
+        );
+    }
+}
+
+#[test]
 fn bounds_report_limits_instead_of_partial_inventory() {
     assert!(matches!(
         MountInfo::parse(&vec![b' '; MAX_MOUNTINFO_BYTES + 1]),

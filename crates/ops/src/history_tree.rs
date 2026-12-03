@@ -8,6 +8,8 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
+
+pub(crate) const MAX_ENTRIES: usize = 200_000;
 pub(crate) fn open_dir(path: &Path) -> io::Result<DirHandle> {
     if path == Path::new("/") {
         DirHandle::open_root()
@@ -51,7 +53,7 @@ pub(crate) fn snapshot_at(
     ) -> io::Result<()> {
         check(cancel)?;
         *metadata = metadata.saturating_add(path.as_os_str().as_bytes().len() + 128);
-        if depth > 64 || out.len() >= 200_000 || *metadata > 32 * 1024 * 1024 {
+        if depth > 64 || out.len() >= MAX_ENTRIES || *metadata > 32 * 1024 * 1024 {
             return Err(io::Error::other(
                 "Identity inventory exceeds resource limits",
             ));

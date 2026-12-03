@@ -14,13 +14,14 @@ mod volume;
 pub(crate) use volume::lineage::Binding as TrashLineageBinding;
 pub(crate) use volume::{authenticated_info, verify_info_original};
 pub use volume::{
-    locations, select_location, LegacyTrashNeedsRepair, RestoredReceipt, TrashLocation,
-    TrashPartial, TrashReceipt,
+    existing_locations, locations, select_location, LegacyTrashNeedsRepair, RestoredReceipt,
+    TrashLocation, TrashPartial, TrashReceipt,
 };
 
-use crate::anchor::resolve_parent;
+use crate::anchor::{resolve_parent, FileIdentity};
+use gust_core::lister::CancelToken;
 use gust_core::location::Cap;
-use gust_core::mount_table::MountInfo;
+use gust_core::mount_table::{MountInfo, MountRecord};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -136,6 +137,136 @@ impl DeleteRoute {
     }
 }
 
+pub enum DeletePlan {
+    Trash(Vec<PlannedTrash>),
+    Permanent(Vec<FileIdentity>),
+    Refused(String),
+}
+
+/// A read-only admission of one exact source to its chosen Trash location.
+pub struct PlannedTrash {
+    path: PathBuf,
+    location: TrashLocation,
+    source: FileIdentity,
+    trash_roots: std::sync::Arc<[PathBuf]>,
+}
+
+impl PlannedTrash {
+    /// Keep a batch's total retained inventory within the per-tree bound.
+    pub const MAX_BATCH_ENTRIES: usize = crate::history_tree::MAX_ENTRIES;
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn execute(
+        self,
+        remaining_entries: usize,
+        cancel: &CancelToken,
+    ) -> io::Result<TrashReceipt> {
+        let mounts = volume::mounts()?;
+        if let DeleteRoute::Refused(why) = permanent_route(
+            &[(self.path.clone(), self.path.display().to_string())],
+            &self.trash_roots,
+            &mounts,
+        ) {
+            return Err(io::Error::other(why));
+        }
+        self.location
+            .trash_path_matching(&self.path, Some(self.source), remaining_entries, cancel)
+    }
+}
+
+/// Plan the normal Delete command without creating Trash directories or moving
+/// data. Permanent fallback retains the legacy scope and never includes an
+/// item that has a usable Trash.
+pub fn plan_delete(paths: &[PathBuf], folder: &Path, home: Option<&TrashDir>) -> DeletePlan {
+    match plan_delete_checked(paths, folder, home) {
+        Ok(plan) => plan,
+        Err(why) => DeletePlan::Refused(why),
+    }
+}
+
+fn plan_delete_checked(
+    paths: &[PathBuf],
+    folder: &Path,
+    home: Option<&TrashDir>,
+) -> Result<DeletePlan, String> {
+    if paths.is_empty() {
+        return Err("Nothing is selected.".into());
+    }
+    let mounts = volume::mounts().map_err(|e| {
+        format!("Could not tell which filesystem this is on ({e}) — nothing was deleted.")
+    })?;
+    let mut resolve = resolve_parent_dirs();
+    let trash_roots = std::sync::Arc::<[PathBuf]>::from(protected_trash_roots(home, &mut resolve)?);
+    let mut resolved = Vec::with_capacity(paths.len());
+    for path in paths {
+        resolved.push(checked_target(path, &trash_roots, &mounts, &mut resolve)?);
+    }
+    if let DeleteRoute::Refused(why) = permanent_route(&resolved, &trash_roots, &mounts) {
+        return Err(why);
+    }
+
+    let mut admitted = Vec::with_capacity(paths.len());
+    let mut unavailable = None;
+    for (path, (real, name)) in paths.iter().zip(resolved) {
+        match volume::select_location_with_home(&real, home, &mounts) {
+            Ok(location) => {
+                if path != &real {
+                    return Err(linked_source(&name));
+                }
+                location
+                    .admit(path, &mounts)
+                    .map_err(|e| trash_refusal(&name, &e))?;
+                let source = FileIdentity::of_path(path).map_err(|e| trash_refusal(&name, &e))?;
+                admitted.push(PlannedTrash {
+                    path: path.clone(),
+                    location,
+                    source,
+                    trash_roots: trash_roots.clone(),
+                });
+            }
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                unavailable.get_or_insert_with(|| trash_refusal(&name, &e));
+            }
+            Err(e) => return Err(trash_refusal(&name, &e)),
+        }
+    }
+    if let Some(why) = unavailable {
+        if !admitted.is_empty() {
+            return Err(why);
+        }
+        let route = delete_route(paths, home);
+        if route == DeleteRoute::Permanent
+            && home
+                .is_none_or(|home| is_destructive_without_recovery(trash_capability(folder, home)))
+        {
+            let identities = paths
+                .iter()
+                .map(|path| FileIdentity::of_path(path))
+                .collect::<io::Result<Vec<_>>>()
+                .map_err(|error| {
+                    format!("Could not verify the selected items ({error}) — nothing was deleted.")
+                })?;
+            return Ok(DeletePlan::Permanent(identities));
+        }
+        return Err(why);
+    }
+    volume::writable_source_parents(paths).map_err(|e| {
+        format!("Could not move the selected items to the Trash ({e}) — nothing was deleted.")
+    })?;
+    Ok(DeletePlan::Trash(admitted))
+}
+
+fn trash_refusal(name: &str, error: &io::Error) -> String {
+    format!("{name} cannot be moved to the Trash ({error}) — nothing was deleted.")
+}
+
+fn linked_source(name: &str) -> String {
+    format!("{name} is in a folder opened through a link — open the folder itself to move it to the Trash; nothing was deleted.")
+}
+
 /// Decide Delete for the exact items it will act on.
 ///
 /// Never from the folder on screen: `trash_capability` answers for a path's
@@ -238,6 +369,39 @@ fn protected(p: &Path, name: &str, trash_roots: &[PathBuf], mounts: &MountInfo) 
         .then(|| format!("{name} holds the Trash — use Empty Trash instead; nothing was deleted."))
 }
 
+fn protected_trash_roots(
+    trash: Option<&TrashDir>,
+    resolve: &mut impl FnMut(&Path) -> Option<PathBuf>,
+) -> Result<Vec<PathBuf>, String> {
+    let Some(trash) = trash else {
+        return Ok(Vec::new());
+    };
+    let real = resolve(trash.root()).ok_or("Could not locate the Trash — nothing was deleted.")?;
+    Ok(vec![trash.root().to_path_buf(), real])
+}
+
+fn checked_target(
+    path: &Path,
+    trash_roots: &[PathBuf],
+    mounts: &MountInfo,
+    resolve: &mut impl FnMut(&Path) -> Option<PathBuf>,
+) -> Result<(PathBuf, String), String> {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    // Both spellings protect the actual mount and Trash when browsing a link.
+    let real = resolve(path).ok_or_else(|| {
+        format!("Could not resolve the folder containing {name} — nothing was deleted.")
+    })?;
+    for spelling in [path, &real] {
+        if let Some(why) = protected(spelling, &name, trash_roots, mounts) {
+            return Err(why);
+        }
+    }
+    Ok((real, name))
+}
+
 fn delete_route_with<P: AsRef<Path>>(
     paths: &[P],
     trash: Option<&TrashDir>,
@@ -252,47 +416,25 @@ fn delete_route_with<P: AsRef<Path>>(
         trash: trash.clone(),
         topdir: None,
     });
-    let trash_roots = if let Some(t) = trash {
-        let Some(real) = resolve(t.root()) else {
-            return DeleteRoute::Refused(
-                "Could not locate the Trash — nothing was deleted.".into(),
-            );
-        };
-        vec![t.root().to_path_buf(), real]
-    } else {
-        Vec::new()
+    let trash_roots = match protected_trash_roots(trash, &mut resolve) {
+        Ok(roots) => roots,
+        Err(why) => return DeleteRoute::Refused(why),
     };
     let mut permanent = location.is_none();
     let mut resolved = Vec::with_capacity(paths.len());
     for p in paths.iter().map(AsRef::as_ref) {
-        let name = p
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| p.display().to_string());
-        // Both spellings: a folder opened through a directory symlink must
-        // not hide the mount or Trash it really is in.
-        let Some(real) = resolve(p) else {
-            return DeleteRoute::Refused(format!(
-                "Could not resolve the folder containing {name} — nothing was deleted."
-            ));
+        let (real, name) = match checked_target(p, &trash_roots, mounts, &mut resolve) {
+            Ok(target) => target,
+            Err(why) => return DeleteRoute::Refused(why),
         };
-        for spelling in [p, real.as_path()] {
-            if let Some(why) = protected(spelling, &name, &trash_roots, mounts) {
-                return DeleteRoute::Refused(why);
-            }
-        }
         if let Some(location) = &location {
             match device(p) {
                 Cap::Yes => {
                     if real != p {
-                        return DeleteRoute::Refused(format!(
-                            "{name} is in a folder opened through a link — open the folder itself to move it to the Trash; nothing was deleted."
-                        ));
+                        return DeleteRoute::Refused(linked_source(&name));
                     }
                     if let Err(e) = location.admit(p, mounts) {
-                        return DeleteRoute::Refused(format!(
-                            "{name} cannot be moved to the Trash ({e}) — nothing was deleted."
-                        ));
+                        return DeleteRoute::Refused(trash_refusal(&name, &e));
                     }
                 }
                 Cap::No => permanent = true,
@@ -326,20 +468,28 @@ fn permanent_route(
     let volume_dirs = [".Trash", private.as_str()];
     let mut protected_roots = Vec::new();
     for m in &visible {
-        for dir in volume_dirs {
-            protected_roots.push((m.device, m.root.join(dir)));
+        if let Some(root) = &m.root {
+            for dir in volume_dirs {
+                protected_roots.push((m.device, root.join(dir)));
+            }
         }
     }
     for trash_root in trash_roots {
-        let Ok(m) = mounts.resolve(trash_root) else {
+        let Ok(MountRecord {
+            root: Some(root),
+            mount_point,
+            device,
+            ..
+        }) = mounts.resolve(trash_root)
+        else {
             return DeleteRoute::Refused(
                 "Could not locate the Trash — nothing was deleted.".into(),
             );
         };
         let relative = trash_root
-            .strip_prefix(&m.mount_point)
+            .strip_prefix(mount_point)
             .expect("resolved mount");
-        protected_roots.push((m.device, m.root.join(relative)));
+        protected_roots.push((*device, root.join(relative)));
     }
     for (path, name) in paths {
         // The legacy recursive remover would walk into one of these mounts.
@@ -348,22 +498,28 @@ fn permanent_route(
                 "{name} contains a mounted filesystem — unmount it instead; nothing was deleted."
             ));
         }
-        let Ok(m) = mounts.resolve(path) else {
+        let Ok(MountRecord {
+            root: Some(root),
+            mount_point,
+            device,
+            ..
+        }) = mounts.resolve(path)
+        else {
             return DeleteRoute::Refused(format!(
-                "Could not tell which filesystem {name} is on — nothing was deleted."
+                "Could not verify the filesystem path for {name} — nothing was deleted."
             ));
         };
-        let relative = path.strip_prefix(&m.mount_point).expect("resolved mount");
-        let underlying = m.root.join(relative);
+        let relative = path.strip_prefix(mount_point).expect("resolved mount");
+        let underlying = root.join(relative);
         // Compare paths in the filesystem, so bind mounts cannot hide Trash.
         // A Trash component in the mount root also covers a bind whose
         // original mount is no longer visible.
-        if m.root
+        if root
             .components()
             .any(|c| volume_dirs.iter().any(|&d| c.as_os_str() == d))
             || protected_roots
                 .iter()
-                .any(|(device, root)| *device == m.device && overlaps(&underlying, root))
+                .any(|(trash_dev, root)| trash_dev == device && overlaps(&underlying, root))
         {
             return DeleteRoute::Refused(format!(
                 "{name} holds the Trash — use Empty Trash instead; nothing was deleted."
@@ -465,6 +621,8 @@ pub struct TrashEntry {
     pub original: PathBuf,
     /// `YYYY-MM-DDThh:mm:ss`, as the record says.
     pub deleted: String,
+    data_id: FileIdentity,
+    info_id: FileIdentity,
 }
 
 /// Existing restorable records, newest first. Compatibility callers retain
@@ -554,6 +712,35 @@ mod tests {
         assert_eq!(fs::read(&f).unwrap(), b"important");
         assert!(!item.info_file.exists(), "info cleaned up after restore");
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn planned_trash_refuses_a_replaced_selection_without_creating_trash() {
+        let (root, trash) = fixture("changed-plan");
+        let folder = root.join("work");
+        let path = folder.join("item");
+        fs::write(&path, b"original").unwrap();
+        let DeletePlan::Trash(mut plan) =
+            plan_delete(std::slice::from_ref(&path), &folder, Some(&trash))
+        else {
+            panic!("the fixture has a same-volume Trash");
+        };
+        assert!(!trash.root().exists());
+        let original = folder.join("original");
+        fs::rename(&path, &original).unwrap();
+        fs::write(&path, b"replacement").unwrap();
+        let error = plan
+            .pop()
+            .unwrap()
+            .execute(PlannedTrash::MAX_BATCH_ENTRIES, &CancelToken::new())
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("changed after Trash was requested"));
+        assert!(!trash.root().exists());
+        assert_eq!(fs::read(path).unwrap(), b"replacement");
+        assert_eq!(fs::read(original).unwrap(), b"original");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -864,6 +1051,36 @@ mod tests {
         assert!(matches!(
             route(&[different, Path::new("/work/alias/item")]),
             DeleteRoute::Refused(why) if why.contains("cannot be moved to the Trash")
+        ));
+    }
+
+    #[test]
+    fn namespace_mounts_allow_unrelated_trash_and_block_recursive_deletion() {
+        let mounts = volume::parse_mounts(
+            b"1 0 0:1 / / rw - ext4 source rw\n\
+              2 1 0:2 /Projects /projects rw - btrfs bulk rw\n\
+              3 2 0:7 net:[4026533447] /projects/runtime/netns rw - nsfs nsfs rw\n",
+        )
+        .unwrap();
+        let trash = TrashDir::at("/projects/.Trash-1000");
+        let route = |path: &str, cap| {
+            delete_route_with(&[Path::new(path)], Some(&trash), &mounts, unchanged, |_| {
+                cap
+            })
+        };
+        assert_eq!(route("/projects/notes", Cap::Yes), DeleteRoute::Trash);
+        assert_eq!(route("/projects/notes", Cap::No), DeleteRoute::Permanent);
+        assert!(matches!(
+            route("/projects/runtime", Cap::No),
+            DeleteRoute::Refused(why) if why.contains("contains a mounted filesystem")
+        ));
+        assert!(matches!(
+            route("/projects/runtime/netns", Cap::No),
+            DeleteRoute::Refused(why) if why.contains("is a mounted filesystem")
+        ));
+        assert!(matches!(
+            route("/projects/runtime/netns/item", Cap::No),
+            DeleteRoute::Refused(why) if why.contains("Could not verify the filesystem path")
         ));
     }
 

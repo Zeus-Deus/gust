@@ -60,6 +60,7 @@ TestCase {
         property bool stopping: false
         property bool archive: false
         property bool sharing_busy: false
+        property bool trash_busy: false
         // A permissions change: no cancel, held until its outcome and undo
         // have been handled (DirModel::permissions_running).
         property bool perms: false
@@ -74,13 +75,15 @@ TestCase {
         // Delete: what the model answers NOW, and which action actually ran.
         property bool hardNow: false
         property var deletes: []
-        function trash_row(row) {
-            deletes = deletes.concat(["trash"])
-            return hardNow ? "trash is not available for this location" : ""
-        }
-        function delete_selection_permanently(row) {
-            deletes = deletes.concat(["permanent"])
-            return hardNow ? "" : "Trash is available here — nothing was deleted."
+        property string confirmed: ""
+        function cancel_delete_plan() { confirmed = "" }
+        function confirm_delete_plan() {
+            const route = confirmed
+            confirmed = ""
+            deletes = deletes.concat([route])
+            if (route === "trash" && hardNow) return "trash is not available for this location"
+            if (route === "permanent" && !hardNow) return "Trash is available here — nothing was deleted."
+            return ""
         }
         function undo_label() { return "Undo: restore a" }
         function work_on_place(kind, name) {
@@ -196,8 +199,7 @@ TestCase {
         property var tabViews: []
         property int pendingCloseTab: -1
         property string pendingCloudOff: ""
-        property int pendingTrashRow: -1
-        property bool pendingTrashHard: false
+        property var deleteModel: null
         property var pendingRunModel: null
         property int pendingRunToken: 0
         property var models: [modelA, modelB, modelC]
@@ -290,7 +292,7 @@ TestCase {
         win.activeTab = 0
         win.closing = false; win.closeNow = false; win.quitCalls = 0
         win.alertText = ""; win.dumps = []; win.listFocuses = 0
-        win.pendingTrashRow = -1; win.pendingTrashHard = false
+        win.deleteModel = null
         win.prefsClosing = false; win.prefsCloseTarget = ""; win.prefsCloseError = ""; win.prefsCloseAttempt = ""
         win.prefsQuitRequested = false; win.prefsLossAccepted = ""; win.prefsLossAsked = ""
         win.adminMode = false; win.prefsStarted = true; win.viewMode = "rows"; win.defaultShowHidden = false
@@ -321,8 +323,8 @@ TestCase {
 
     // askTrash records the action its dialog offered; accepting performs it.
     function openDeletePrompt(hard) {
-        win.pendingTrashRow = 0
-        win.pendingTrashHard = hard
+        win.deleteModel = modelA
+        modelA.confirmed = hard ? "permanent" : "trash"
         confirm.purpose = "trash"
         confirm.visible = true
     }
@@ -333,8 +335,8 @@ TestCase {
         modelA.hardNow = true
         win.confirmAccepted()
         compare(modelA.deletes, ["trash"], "only the offered Trash ran")
-        verify(hints.message.indexOf("Could not move to Trash") === 0, hints.message)
-        compare(win.pendingTrashRow, -1)
+        compare(win.alertText, "trash is not available for this location")
+        compare(win.deleteModel, null)
     }
 
     function test_permanent_prompt_runs_the_guarded_permanent_delete() {
@@ -344,13 +346,13 @@ TestCase {
         win.confirmAccepted()
         compare(modelA.deletes, ["permanent"], "the offered action, which the model refuses")
         compare(win.alertText, "Trash is available here — nothing was deleted.")
-        compare(win.pendingTrashHard, false)
+        compare(win.deleteModel, null)
     }
 
     function test_cancel_forgets_the_offered_delete() {
         openDeletePrompt(true)
         win.confirmRejected()
-        compare(win.pendingTrashHard, false)
+        compare(win.deleteModel, null)
         compare(modelA.deletes, [])
     }
 

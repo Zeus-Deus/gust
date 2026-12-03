@@ -37,7 +37,7 @@ THEME_SOURCE = '''    property ThemeTokens tokens: ThemeTokens {
     }'''
 
 MAIN_FUNCTIONS = ["selectionSettling", "askBulkRename", "askBulkPattern", "askRename", "askOwner",
-                  "askTrash", "openContextMenu", "popupContextMenu", "chooserAccept", "activateRow"]
+                  "askTrash", "cancelDeletePlan", "showDeletePlan", "openContextMenu", "popupContextMenu", "chooserAccept", "activateRow"]
 TARGET_FUNCTIONS = ["navigateTarget", "rowTarget", "hereTarget", "rowGone", "openPathInPane", "newTab",
                     "openRowInBackgroundTab", "armSplitTab", "noteSplitTabMoved", "splitPane", "sendToOtherPane",
                     "lastSegment", "firstTabOf", "paneModel", "paneViewMode", "paneTabs", "tabModelAt"]

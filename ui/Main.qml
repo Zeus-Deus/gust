@@ -61,6 +61,22 @@ Window {
             // Mounts and connections finish on a worker; every tab reports
             // here, so a result still lands if the user switched tabs.
             onPlace_done: (op, name, message) => win.placeDone(op, name, message, tabModel)
+            onDelete_plan_ready: (plan) => {
+                if (win.deleteModel === tabModel) win.showDeletePlan(plan)
+            }
+            onDelete_done: (permanent, error) => win.finishDelete(tabModel, permanent, error)
+            onTrash_undo_done: (error) => win.finishUndo("Undo: restore", error)
+            onTrash_list_ready: (items, message) => {
+                if (win.trashPanelModel === tabModel) trashPanel.applyList(items, message)
+            }
+            onTrash_restore_done: (label, message) => {
+                if (message === "") hints.message = qsTr("Restored %1").arg(label)
+                if (win.trashPanelModel === tabModel) {
+                    if (message === "") win.refreshTrashPanel()
+                    else trashPanel.error = message
+                } else if (message !== "") win.alertText = message
+                win.qaDump("trash-restore")
+            }
             onShare_open_requested: (name) => win.askOpenShare(tabModel, name)
             onLaunch_done: (success, message) => {
                 if (success) hints.message = message
@@ -134,7 +150,7 @@ Window {
         const out = []
         for (let i = 0; i < tabList.count; i++) {
             const m = tabs.objectAt(i)
-            if (m && (m.job_running() || m.archive_running() || m.permissions_running() || m.sharing_busy))
+            if (m && (m.job_running() || m.archive_running() || m.permissions_running() || m.trash_busy || m.sharing_busy))
                 out.push(m)
         }
         return out
@@ -169,6 +185,7 @@ Window {
         const running = busy.filter(m => m.job_running() || m.sharing_busy)
         const archiving = busy.some(m => m.archive_running())
         const permissions = busy.some(m => m.permissions_running())
+        const trashing = busy.some(m => m.trash_busy)
         confirm.purpose = "close"
         if (busy.some(m => m.sharing_busy)) {
             confirm.open(qsTr("File sharing is still running"),
@@ -179,7 +196,10 @@ Window {
         }
         if (running.length === 0) {
             // Neither can be stopped part-way: say so, and only wait.
-            if (archiving && permissions)
+            if (trashing)
+                confirm.open(qsTr("File operations are still running"),
+                    qsTr("Gust closes when the operations finish."), qsTr("Close when finished"), false)
+            else if (archiving && permissions)
                 confirm.open(qsTr("Archive work and a permissions change are still running"),
                     qsTr("They can't stop part-way. Gust closes when they're done."),
                     qsTr("Close when finished"),
@@ -205,6 +225,7 @@ Window {
             ? qsTr(" Archive work finishes first.") : "")
             + (permissions
             ? qsTr(" A permissions change cannot be stopped; Gust waits for it.") : "")
+            + (trashing ? qsTr(" Gust also waits for the Trash operation.") : "")
         confirm.open(
             running.length > 1 ? qsTr("Transfers are still running") : qsTr("A transfer is still running"),
             detail + qsTr("Closing asks it to stop; the current item may leave temporary files.") + archive,
@@ -1337,7 +1358,7 @@ Window {
     function placeWorkBlocker(kind, name) {
         // A stopping transfer is named first: it is the one the user may
         // already be waiting on.
-        const rank = ["", "archive", "permissions", "transfer", "stopping"]
+        const rank = ["", "archive", "trash", "permissions", "transfer", "stopping"]
         let found = ""
         for (let i = 0; i < tabList.count; i++) {
             const m = tabs.objectAt(i)
@@ -1350,6 +1371,8 @@ Window {
             return qsTr("A transfer on %1 is still running").arg(name)
         if (found === "permissions")
             return qsTr("Permissions on %1 are still being changed").arg(name)
+        if (found === "trash")
+            return qsTr("A Trash or Delete operation on %1 is still running").arg(name)
         if (found === "archive")
             return qsTr("Archive work on %1 is still running").arg(name)
         return ""
@@ -1544,7 +1567,7 @@ Window {
     function isSplitScratch(i) {
         const m = win.tabModelAt(i)
         return !!m && m === win.splitMadeModel
-            && !m.job_running() && !m.archive_running() && !m.sharing_busy
+            && !m.job_running() && !m.archive_running() && !m.sharing_busy && !m.trash_busy
             && m.undo_label() === ""
             && closeTabAfterCancel.models.indexOf(m) < 0
     }
@@ -1718,6 +1741,11 @@ Window {
         hints.message = ""
         // A menu waiting for another tab's selection never opens over this one.
         if (win.menuIntent && win.menuIntent.model !== dirModel) win.menuIntent = null
+        if (win.deleteModel && win.deleteModel !== dirModel) {
+            win.cancelDeletePlan()
+            if (confirm.visible && confirm.purpose === "trash") confirm.close()
+        }
+        if (win.trashPanelModel && win.trashPanelModel !== dirModel) trashPanel.hide()
         win.syncFilterBar()
     }
 
@@ -1880,7 +1908,7 @@ Window {
             win.qaDump("tab-close-waiting")
             return
         }
-        if (m && (m.job_running() || m.archive_running() || m.permissions_running() || m.sharing_busy)) {
+        if (m && (m.job_running() || m.archive_running() || m.permissions_running() || m.trash_busy || m.sharing_busy)) {
             // Work belongs to the tab that started it. Closing it asks
             // first, exactly as closing the window does.
             win.pendingCloseTab = i
@@ -1893,6 +1921,10 @@ Window {
                 confirm.open(qsTr("A transfer is still running"),
                              qsTr("Closing asks it to stop; the current item may leave temporary files."),
                              qsTr("Stop and close"), true)
+            else if (m.trash_busy)
+                confirm.open(qsTr("File operations are still running"),
+                             qsTr("The tab closes when the operations finish."),
+                             qsTr("Close when finished"), false)
             else if (m.permissions_running() && !m.archive_running())
                 confirm.open(qsTr("Permissions are still being changed"),
                              qsTr("It can't stop part-way. The tab closes when it's done."),
@@ -2520,7 +2552,12 @@ Window {
         }
         else if (a === "quicklook") win.toggleQuickLook()
         else if (a === "settings") win.openSettings()
-        else if (a === "trash-view") { trashPanel.show(dirModel.trash_list()); win.qaDump("trash-open") }
+        else if (a === "trash-view") {
+            win.trashPanelModel = dirModel
+            trashPanel.show()
+            win.refreshTrashPanel()
+            win.qaDump("trash-open")
+        }
         else if (a === "recent") { recentPanel.show(dirModel.recent_list()); win.qaDump("recent-open-panel") }
         else if (a === "connect") { win.refreshPlaces(); connectPanel.show(); win.qaDump("connect-open") }
         else if (a === "tag-menu") {
@@ -2845,7 +2882,7 @@ Window {
         list.push({ label: qsTr("Compress"), hint: "", action: "compress" })
         if (!many && dirModel.row_is_archive(row)) list.push({ label: qsTr("Extract here"), hint: "", action: "extract" })
         list.push(sep)
-        list.push({ label: dirModel.delete_action_label(), hint: "Delete", action: "trash", danger: true })
+        list.push({ label: qsTr("Delete…"), hint: "Delete", action: "trash", danger: true })
         return list
     }
 
@@ -2941,6 +2978,11 @@ Window {
     function doUndo() {
         const label = dirModel.undo_label()
         const err = dirModel.undo_last()
+        if (err === "" && dirModel.trash_busy) return
+        win.finishUndo(label, err)
+    }
+
+    function finishUndo(label, err) {
         if (err === "") {
             win.alertText = ""
             hints.message = label === "Undo: remove the link" ? qsTr("Removed the link")
@@ -3011,11 +3053,8 @@ Window {
         win.openContextMenu(row, p.x, p.y, true)
     }
 
-    property int pendingTrashRow: -1
-    // Which action the open Delete dialog offered. Accepting performs that
-    // action, never a fresh answer: if Trash became unavailable while the
-    // dialog was open, "Move to Trash" must refuse, not delete permanently.
-    property bool pendingTrashHard: false
+    property var deleteModel: null
+    property var trashPanelModel: null
 
     // --- operations --------------------------------------------------
     function askRename() {
@@ -3241,7 +3280,8 @@ Window {
     Connections {
         target: dirModel
         function onDelete_totalChanged() {
-            if (!confirm.visible || (confirm.purpose !== "trash") || dirModel.delete_total === "") return
+            if (!confirm.visible || confirm.purpose !== "trash" || win.deleteModel !== dirModel
+                    || dirModel.delete_total === "") return
             if (win.deleteBody === "") win.deleteBody = confirm.body.split("\n\n")[0]
             confirm.body = win.deleteBody + "\n\n" + dirModel.delete_total
             // Dump after the dialog has laid out the new text, so the
@@ -3251,45 +3291,53 @@ Window {
     }
 
     function askTrash() {
-        confirm.purpose = "trash"
-        if (dirModel.count === 0) return
-        // The dialog names what it will remove; never the previous selection.
-        if (win.selectionSettling()) return
-        // One decision builds the whole dialog: title, button, focus and the
-        // action accepting performs. Probing again could disagree.
-        const plan = JSON.parse(dirModel.delete_plan())
+        if (win.deleteModel || confirm.visible || dirModel.count === 0 || win.selectionSettling()) return
+        win.deleteModel = dirModel
+        const error = dirModel.request_delete_plan()
+        if (error !== "") {
+            win.cancelDeletePlan()
+            win.alertText = error
+            win.qaDump("delete-refused")
+        }
+    }
+
+    function cancelDeletePlan() {
+        if (win.deleteModel) win.deleteModel.cancel_delete_plan()
+        win.deleteModel = null
+    }
+
+    function showDeletePlan(raw) {
+        const plan = JSON.parse(raw)
+        if (win.deleteModel !== dirModel || confirm.visible) {
+            win.cancelDeletePlan()
+            return
+        }
         if (plan.route === "refused") {
-            // A mounted filesystem or the Trash itself: neither Trash nor a
-            // permanent delete may touch it from here.
+            win.cancelDeletePlan()
             win.alertText = plan.reason
             win.qaDump("delete-refused")
             return
         }
         const hard = plan.route === "permanent"
-        pendingTrashRow = dirModel.cursor
-        pendingTrashHard = hard
-
-        // The confirmation must describe what will ACTUALLY happen. Trash and
-        // permanent delete both act on the whole selection, so naming a single
-        // file while four are selected is a lie that destroys three more than
-        // the user agreed to.
-        const n = dirModel.sel_count()
-        const subject = n > 1
-            ? n + " selected items"
-            : "\"" + dirModel.target_name() + "\""
-
-        // What is really inside, measured on a worker; the dialog's body
-        // gains the total when it arrives (see onDelete_totalChanged).
+        const subject = plan.count > 1 ? qsTr("%1 selected items").arg(plan.count) : "\"" + plan.target + "\""
         win.deleteBody = ""
         dirModel.request_delete_total()
-        // The body carries a placeholder line that the total later fills,
-        // so the buttons do not jump under the pointer when it arrives.
-        confirm.open(
-            hard ? "Delete permanently?" : "Move to Trash?",
+        confirm.purpose = "trash"
+        confirm.open(hard ? "Delete permanently?" : "Move to Trash?",
             (hard ? subject + " — no Trash here. This CANNOT be undone." : subject)
-              + "\n\n" + qsTr("Counting…"),
-            plan.label,
-            hard)
+                + "\n\n" + qsTr("Counting…"), plan.label, hard)
+    }
+
+    function finishDelete(model, permanent, error) {
+        if (error !== "") win.alertText = error
+        else if (!permanent) hints.message = model.undo_label() + "  (Ctrl+Z)"
+        win.qaDump(permanent ? "delete-permanent" : "trashed")
+    }
+
+    function refreshTrashPanel() {
+        trashPanel.loading = true
+        const error = win.trashPanelModel.request_trash_list()
+        if (error !== "") trashPanel.applyList("[]", error)
     }
 
     // --- layout ------------------------------------------------------------
@@ -4806,18 +4854,21 @@ Window {
 
     TrashPanel {
         id: trashPanel
-        onRestoreRequested: (name) => {
-            const err = dirModel.trash_restore(name)
-            trashPanel.error = err
-            if (err === "") {
-                hints.message = qsTr("Restored ") + name
-                trashPanel.items = JSON.parse(dirModel.trash_list())
-                trashPanel.current = Math.min(trashPanel.current, trashPanel.items.length - 1)
-            }
-            win.qaDump("trash-restore")
+        restoring: win.trashPanelModel ? !!win.trashPanelModel.trash_busy : false
+        onRestoreRequested: (token) => {
+            if (win.trashPanelModel) trashPanel.error = win.trashPanelModel.trash_restore(token)
         }
-        onShowFolder: (path) => { trashPanel.hide(); dirModel.navigate(path) }
-        onClosed: { win.focusList(); win.qaDump("trash-closed") }
+        onShowFolder: (token) => {
+            const model = win.trashPanelModel
+            trashPanel.hide()
+            if (model) model.navigate_token(token)
+        }
+        onClosed: {
+            win.trashPanelModel = null
+            win.focusList()
+            win.qaDump("trash-closed")
+        }
+        onLoadingChanged: win.qaDump("trash-list")
     }
 
     KeyMapPanel {
@@ -5119,29 +5170,12 @@ Window {
                 Qt.quit()
                 return
             }
-            if (win.pendingTrashRow < 0) return
-            if (win.pendingTrashHard) {
-                // Trash is genuinely unavailable here, and the dialog said
-                // so in those words with Cancel focused. There is no undo.
-                // The model re-checks and refuses if Trash is available now.
-                win.pendingTrashHard = false
-                const perr = dirModel.delete_selection_permanently(win.pendingTrashRow)
-                win.pendingTrashRow = -1
-                // A refusal is an ALERT, not a status line: status describes
-                // the last action and the reload that follows overwrites it,
-                // which is how this silently did nothing before.
-                if (perr !== "") win.alertText = perr
-                win.qaDump("delete-permanent")
-                return
-            }
-            // The dialog offered Trash. If Trash has gone since, trash_row
-            // refuses with the reason; it never deletes instead.
-            const err = dirModel.trash_row(win.pendingTrashRow)
-            win.pendingTrashRow = -1
-            hints.message = err === ""
-                ? dirModel.undo_label() + "  (Ctrl+Z)"
-                : "Could not move to Trash: " + err
-            win.qaDump("trashed")
+            const model = win.deleteModel
+            win.deleteModel = null
+            if (!model || model !== dirModel) return
+            const error = model.confirm_delete_plan()
+            if (error !== "") win.alertText = error
+            win.qaDump("delete-confirmed")
         }
         onRejected: {
             if (confirm.purpose === "share-open") {
@@ -5221,8 +5255,7 @@ Window {
                 return
             }
             hints.message = "Cancelled — nothing was changed"
-            win.pendingTrashRow = -1
-            win.pendingTrashHard = false
+            win.cancelDeletePlan()
             win.focusList()
         }
     }
@@ -5636,7 +5669,7 @@ Window {
             for (let i = 0; i < models.length; i++) {
                 const m = models[i]
                 if (!m.job_running() && !m.archive_running()
-                        && !m.permissions_running() && !m.sharing_busy)
+                        && !m.permissions_running() && !m.sharing_busy && !m.trash_busy)
                     done.push(m)
                 else
                     pending.push(m)

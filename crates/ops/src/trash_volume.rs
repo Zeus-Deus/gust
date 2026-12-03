@@ -520,13 +520,40 @@ impl TrashLocation {
         Ok(())
     }
     pub fn trash_path(&self, path: &Path, cancel: &CancelToken) -> io::Result<TrashReceipt> {
+        self.trash_path_matching(path, None, history_tree::MAX_ENTRIES, cancel)
+    }
+    pub(super) fn trash_path_matching(
+        &self,
+        path: &Path,
+        expected: Option<FileIdentity>,
+        remaining_entries: usize,
+        cancel: &CancelToken,
+    ) -> io::Result<TrashReceipt> {
         check(cancel)?;
+        let too_large = || {
+            invalid("The Trash batch is too large to keep undoable. Move smaller batches to Trash.")
+        };
+        if remaining_entries == 0 {
+            return Err(too_large());
+        }
         self.admit(path, &mounts()?)?;
         let (source, source_name) = anchor::resolve_parent(path)?;
+        let changed = || invalid("The item changed after Trash was requested");
+        if let Some(expected) = expected {
+            if !expected.matches(&FileIdentity::from_stat(&source.stat_child(&source_name)?)) {
+                return Err(changed());
+            }
+        }
         let tree = history_tree::snapshot_at(&source, &source_name, path, cancel)?;
+        if tree.len() > remaining_entries {
+            return Err(too_large());
+        }
         let data = *tree
             .get(path)
             .ok_or_else(|| invalid("Missing Trash identity"))?;
+        if expected.is_some_and(|expected| !expected.matches(&data)) {
+            return Err(changed());
+        }
         let original = if let Some(top) = &self.topdir {
             let relative = path
                 .strip_prefix(top)
@@ -729,6 +756,7 @@ impl TrashLocation {
         if self != &receipt.canonical {
             return Err(invalid("Receipt belongs to another Trash"));
         }
+        self.admit(&receipt.original, &mounts()?)?;
         receipt.verify(cancel)?;
         let (files, info) = self.handles(false)?;
         same_dir(&files, receipt.files_dir)?;
@@ -902,6 +930,8 @@ impl TrashLocation {
                 trashed_name: name.to_os_string(),
                 original,
                 deleted,
+                data_id: FileIdentity::from_stat(&stat),
+                info_id,
             });
             if out.len() > 200_000 {
                 return Err(invalid("Trash listing exceeds entry limit"));
@@ -913,6 +943,22 @@ impl TrashLocation {
                 .then_with(|| a.trashed_name.cmp(&b.trashed_name))
         });
         Ok(out)
+    }
+
+    /// Restore the slot represented by an earlier listing. A reused slot is
+    /// never mistaken for the item the user chose.
+    pub fn restore_listed(&self, entry: &TrashEntry, cancel: &CancelToken) -> io::Result<()> {
+        self.admit(&entry.original, &mounts()?)?;
+        let receipt = self.receipt_named(&entry.trashed_name, cancel)?;
+        if receipt.item.original != entry.original
+            || receipt.info != entry.info_id
+            || receipt.data != entry.data_id
+        {
+            return Err(invalid(
+                "The Trash item changed; reopen Trash and try again",
+            ));
+        }
+        self.restore(&receipt, cancel).map(|_| ())
     }
 }
 fn mount_error(error: MountTableError) -> io::Error {
@@ -1124,20 +1170,29 @@ fn select_location_with(
     home: &TrashDir,
     mounts: &MountInfo,
 ) -> io::Result<TrashLocation> {
+    select_location_with_home(path, Some(home), mounts)
+}
+pub(super) fn select_location_with_home(
+    path: &Path,
+    home: Option<&TrashDir>,
+    mounts: &MountInfo,
+) -> io::Result<TrashLocation> {
     local_path(path, mounts)?;
     let source_mount = mounts.resolve(path).map_err(mount_error)?.id;
     let (parent, name) = anchor::resolve_parent(path)?;
     let dev = parent.stat_child(&name)?.st_dev;
-    let home_location = TrashLocation {
-        trash: home.clone(),
-        topdir: None,
-    };
-    if same_local_mount(home.root(), source_mount, mounts).is_ok()
-        && local_location(&home_location, mounts).is_ok()
-        && nearest_dev(home.root())? == dev
-    {
-        usable(&home_location, dev)?;
-        return Ok(home_location);
+    if let Some(home) = home {
+        let home_location = TrashLocation {
+            trash: home.clone(),
+            topdir: None,
+        };
+        if same_local_mount(home.root(), source_mount, mounts).is_ok()
+            && local_location(&home_location, mounts).is_ok()
+            && nearest_dev(home.root())? == dev
+        {
+            usable(&home_location, dev)?;
+            return Ok(home_location);
+        }
     }
     let top = mounts
         .resolve(path)
@@ -1147,6 +1202,7 @@ fn select_location_with(
     for location in candidates(&top, mounts) {
         if same_local_mount(location.trash.root(), source_mount, mounts).is_ok()
             && local_location(&location, mounts).is_ok()
+            && nearest_dev(location.trash.root()).is_ok_and(|trash_dev| trash_dev == dev)
             && usable(&location, dev).is_ok()
         {
             return Ok(location);
@@ -1168,20 +1224,30 @@ fn inventory_roots(mounts: &MountInfo) -> io::Result<Vec<PathBuf>> {
 }
 /// Existing locations only; listing never creates directories on mounted media.
 pub fn locations(home: &TrashDir) -> io::Result<Vec<TrashLocation>> {
-    locations_with(home, &mounts()?)
+    existing_locations(Some(home))
 }
+pub fn existing_locations(home: Option<&TrashDir>) -> io::Result<Vec<TrashLocation>> {
+    locations_with_home(home, &mounts()?)
+}
+#[cfg(test)]
 fn locations_with(home: &TrashDir, mounts: &MountInfo) -> io::Result<Vec<TrashLocation>> {
+    locations_with_home(Some(home), mounts)
+}
+fn locations_with_home(
+    home: Option<&TrashDir>,
+    mounts: &MountInfo,
+) -> io::Result<Vec<TrashLocation>> {
     let mut out = Vec::new();
-    let home_location = TrashLocation {
-        trash: home.clone(),
-        topdir: None,
-    };
     // Refuse an incomplete inventory before touching any candidate directory.
     let roots = inventory_roots(mounts)?;
-    if local_location(&home_location, mounts).is_ok()
-        && home_location.handles_mode(false, true).is_ok()
-    {
-        out.push(home_location);
+    if let Some(home) = home {
+        let location = TrashLocation {
+            trash: home.clone(),
+            topdir: None,
+        };
+        if local_location(&location, mounts).is_ok() && location.handles_mode(false, true).is_ok() {
+            out.push(location);
+        }
     }
     for top in roots {
         for location in candidates(&top, mounts) {
@@ -1933,6 +1999,26 @@ mod tests {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn stale_trash_listing_refuses_a_reused_slot() {
+        let (root, location, path) = fixture();
+        let cancel = CancelToken::new();
+        let first = location.trash_path(&path, &cancel).unwrap();
+        let stale = location.list().unwrap().remove(0);
+        location.restore(&first, &cancel).unwrap();
+        fs::rename(&path, root.join("original")).unwrap();
+        fs::write(&path, b"replacement").unwrap();
+        let second = location.trash_path(&path, &cancel).unwrap();
+        assert_eq!(first.item.trashed_name, second.item.trashed_name);
+        let error = location.restore_listed(&stale, &cancel).unwrap_err();
+        assert!(error.to_string().contains("Trash item changed"));
+        assert!(!path.exists());
+        let current = location.list().unwrap().remove(0);
+        location.restore_listed(&current, &cancel).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"replacement");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn equal_devices_on_distinct_mounts_choose_source_volume_trash() {
         let (root, home, file) = fixture();

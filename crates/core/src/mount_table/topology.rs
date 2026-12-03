@@ -20,8 +20,8 @@ pub struct MountRecord {
     pub parent_id: u64,
     /// Kernel major/minor for the mounted filesystem.
     pub device: (u64, u64),
-    /// The mounted directory's path within that filesystem.
-    pub root: PathBuf,
+    /// Path within the filesystem, absent for kernel namespace objects.
+    pub root: Option<PathBuf>,
     pub mount_point: PathBuf,
     pub fs_type: String,
 }
@@ -52,6 +52,28 @@ fn valid_path(path: &Path) -> bool {
         && !path.components().any(|c| c == Component::ParentDir)
 }
 
+fn mount_root(field: &[u8], fs_type: &str) -> Result<Option<PathBuf>, MountTableError> {
+    let path = PathBuf::from(decode_field(field));
+    if valid_path(&path) {
+        return Ok(Some(path));
+    }
+    if fs_type == "nsfs" {
+        // Linux nsfs_show_path emits a namespace name and inode in place of a path.
+        let name = std::str::from_utf8(field).map_err(|_| MountTableError::Invalid)?;
+        if let Some((kind, inode)) = name.split_once(":[") {
+            if !kind.is_empty()
+                && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                && inode
+                    .strip_suffix(']')
+                    .is_some_and(|inode| number(inode.as_bytes()).is_ok())
+            {
+                return Ok(None);
+            }
+        }
+    }
+    Err(MountTableError::Invalid)
+}
+
 impl MountInfo {
     pub fn parse(bytes: &[u8]) -> Result<Self, MountTableError> {
         if bytes.len() > MAX_MOUNTINFO_BYTES {
@@ -75,20 +97,17 @@ impl MountInfo {
             if device.next().is_some() {
                 return Err(MountTableError::Invalid);
             }
-            let root = PathBuf::from(decode_field(parts.next().ok_or(MountTableError::Invalid)?));
+            let root_field = parts.next().ok_or(MountTableError::Invalid)?;
             let mount_point =
                 PathBuf::from(decode_field(parts.next().ok_or(MountTableError::Invalid)?));
             let _options = parts.next().ok_or(MountTableError::Invalid)?;
-            if id == 0
-                || !valid_path(&root)
-                || !valid_path(&mount_point)
-                || !parts.by_ref().any(|f| f == b"-")
-            {
+            if id == 0 || !valid_path(&mount_point) || !parts.by_ref().any(|f| f == b"-") {
                 return Err(MountTableError::Invalid);
             }
             let fs_type = std::str::from_utf8(parts.next().ok_or(MountTableError::Invalid)?)
                 .map_err(|_| MountTableError::Invalid)?
                 .to_owned();
+            let root = mount_root(root_field, &fs_type)?;
             let _source = parts.next().ok_or(MountTableError::Invalid)?;
             let _super_options = parts.next().ok_or(MountTableError::Invalid)?;
             if parts.next().is_some() || by_id.insert(id, records.len()).is_some() {

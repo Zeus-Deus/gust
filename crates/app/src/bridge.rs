@@ -84,6 +84,7 @@ pub mod qobject {
         #[qproperty(QString, columns_side)]
         #[qproperty(QString, peek_visual)]
         #[qproperty(QString, delete_total)]
+        #[qproperty(bool, trash_busy)]
         /// True while a scoped find is running or its results are shown.
         #[qproperty(bool, finding)]
         #[qproperty(QString, find_needle, cxx_name = "findNeedle")]
@@ -232,12 +233,14 @@ pub mod qobject {
         /// Go to a file's folder with the cursor on it.
         #[qinvokable]
         fn reveal(self: Pin<&mut DirModel>, path: &QString);
-        /// The Trash: JSON list of name, original path and deletion date.
         #[qinvokable]
-        fn trash_list(self: &DirModel) -> QString;
-        /// Put a Trash item back where it came from. "" or why not.
+        fn request_trash_list(self: Pin<&mut DirModel>) -> QString;
+        #[qsignal]
+        fn trash_list_ready(self: Pin<&mut DirModel>, items: QString, message: QString);
         #[qinvokable]
-        fn trash_restore(self: Pin<&mut DirModel>, name: &QString) -> QString;
+        fn trash_restore(self: Pin<&mut DirModel>, token: &QString) -> QString;
+        #[qsignal]
+        fn trash_restore_done(self: Pin<&mut DirModel>, label: QString, message: QString);
         /// Columns view: fill `columns_side` for the cursor row, on a worker.
         #[qinvokable]
         fn request_columns(self: Pin<&mut DirModel>);
@@ -393,36 +396,25 @@ pub mod qobject {
         fn entry_token(self: &DirModel, row: i32) -> QString;
         #[qinvokable]
         fn is_dir(self: &DirModel, row: i32) -> bool;
-        /// Label for the delete action at this location — "Move to Trash" or
-        /// "Delete permanently…". Never the same string.
+        /// Prepare the exact current targets for the Delete confirmation.
         #[qinvokable]
-        fn delete_action_label(self: &DirModel) -> QString;
+        fn request_delete_plan(self: Pin<&mut DirModel>) -> QString;
+        #[qsignal]
+        fn delete_plan_ready(self: Pin<&mut DirModel>, plan: QString);
         #[qinvokable]
-        fn delete_needs_hard_confirm(self: &DirModel) -> bool;
-        /// The one decision a Delete dialog is built from, as JSON:
-        /// `{"route":"trash"|"permanent"|"refused","label":…,"reason":…}`.
+        fn cancel_delete_plan(self: Pin<&mut DirModel>);
         #[qinvokable]
-        fn delete_plan(self: &DirModel) -> QString;
+        fn confirm_delete_plan(self: Pin<&mut DirModel>) -> QString;
+        #[qsignal]
+        fn delete_done(self: Pin<&mut DirModel>, permanent: bool, error: QString);
         /// Machine-readable state for the QA harness. Asserting on this is
         /// exact, unlike OCR of a screenshot.
         #[qinvokable]
         fn state_json(self: &DirModel) -> QString;
-        /// Move the entry at `row` to Trash. Returns "" on success or a
-        /// human-readable reason. Never falls back to deletion.
-        #[qinvokable]
-        fn trash_row(self: Pin<&mut DirModel>, row: i32) -> QString;
-        /// Delete a row permanently. There is no undo, so this is only
-        /// reachable behind a confirmation that says so and focuses Cancel.
-        /// Returns "" on success or the reason it was refused.
-        #[qinvokable]
-        fn delete_row_permanently(self: Pin<&mut DirModel>, row: i32) -> QString;
-        /// Delete every selected item permanently, or the row when nothing
-        /// is selected. Returns "" on success or the reason it stopped.
-        #[qinvokable]
-        fn delete_selection_permanently(self: Pin<&mut DirModel>, row: i32) -> QString;
-        /// Undo the last trash operation. Returns "" on success or a reason.
         #[qinvokable]
         fn undo_last(self: Pin<&mut DirModel>) -> QString;
+        #[qsignal]
+        fn trash_undo_done(self: Pin<&mut DirModel>, error: QString);
         /// Description of what undo would do, or "" when nothing is undoable.
         #[qinvokable]
         fn undo_label(self: &DirModel) -> QString;
@@ -1196,6 +1188,12 @@ pub struct DirModelRust {
     peek_player: Option<gust_thumbs::audio::Player>,
     delete_total: QString,
     delete_gen: u64,
+    delete_request_gen: u64,
+    delete_request: Option<crate::trash_work::DeleteRequest>,
+    trash_busy: bool,
+    trash_paths: Vec<PathBuf>,
+    trash_list_gen: u64,
+    trash_rows: Vec<crate::trash_work::ListedTrash>,
     location: QString,
     location_display: QString,
     tab_disclosure_path: QString,
@@ -1238,8 +1236,8 @@ pub struct DirModelRust {
     forward: Vec<LocationKey>,
     /// Buffers type-ahead keystrokes so "Pro" searches for "Pro".
     type_ahead: gust_core::search::TypeAhead,
-    /// The last trashed item plus its display label, for a one-step undo.
-    last_trashed_batch: Vec<(gust_ops::trash::TrashedItem, String)>,
+    /// Exact receipts and labels from the last successful Trash batch.
+    last_trashed_batch: crate::trash_work::UndoBatch,
     /// Every (from, to) of the last bulk rename, so one Ctrl+Z puts them
     /// all back — one user action, one undo entry (DESIGN §6.16).
     last_bulk_rename: Vec<(std::path::PathBuf, std::path::PathBuf)>,
@@ -1636,6 +1634,12 @@ impl DirModelRust {
             peek_player: None,
             delete_total: QString::from(""),
             delete_gen: 0,
+            delete_request_gen: 0,
+            delete_request: None,
+            trash_busy: false,
+            trash_paths: Vec::new(),
+            trash_list_gen: 0,
+            trash_rows: Vec::new(),
             sort_field: QString::from("name"),
             sort_ascending: true,
             local_sort: Default::default(),
@@ -2743,8 +2747,7 @@ impl qobject::DirModel {
         self.as_mut().rust_mut().delete_gen = gen;
         self.as_mut().set_delete_total(QString::default());
         let targets = self.as_ref().target_paths();
-        if targets.is_empty() || targets.iter().any(|p| gust_core::stall::needs_probe(p)) {
-            // Never walk a network place just to phrase a dialog.
+        if targets.is_empty() {
             return;
         }
         let Some(thread) = self.as_ref().qt_thread_handle() else {
@@ -2753,6 +2756,10 @@ impl qobject::DirModel {
         std::thread::Builder::new()
             .name("gust-delete-total".into())
             .spawn(move || {
+                // Never walk a network place just to phrase a dialog.
+                if targets.iter().any(|p| gust_core::stall::needs_probe(p)) {
+                    return;
+                }
                 let cancel = CancelToken::new();
                 let (mut folders, mut files, mut bytes, mut complete) = (0u64, 0u64, 0u64, true);
                 for p in &targets {
@@ -2852,53 +2859,88 @@ impl qobject::DirModel {
         self.navigate(&QString::from(dir.to_string_lossy().as_ref()));
     }
 
-    fn trash_list(&self) -> QString {
-        let Some(t) = gust_ops::trash::TrashDir::home() else {
-            return QString::from("[]");
+    fn request_trash_list(mut self: Pin<&mut Self>) -> QString {
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return QString::from("Could not open Trash just now.");
         };
-        let items: Vec<String> = gust_ops::trash::list(&t)
-            .into_iter()
-            .take(2000)
-            .map(|e| {
-                let when = e.deleted.replace('T', " ");
-                format!(
-                    "{{\"name\":{},\"shown\":{},\"from\":{},\"when\":{}}}",
-                    Self::json_str(&e.trashed_name.to_string_lossy()),
-                    Self::json_str(
-                        &e.original
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default()
-                    ),
-                    Self::json_str(
-                        &e.original
-                            .parent()
-                            .map(|p| p.to_string_lossy().into_owned())
-                            .unwrap_or_default()
-                    ),
-                    Self::json_str(when.get(..16).unwrap_or(&when))
-                )
-            })
-            .collect();
-        QString::from(&format!("[{}]", items.join(",")))
+        let generation = self.as_ref().trash_list_gen.wrapping_add(1);
+        self.as_mut().rust_mut().trash_list_gen = generation;
+        self.as_mut().rust_mut().trash_rows.clear();
+        let started = std::thread::Builder::new()
+            .name("gust-list-trash".into())
+            .spawn(move || {
+                let (rows, message) = crate::trash_work::list();
+                let json: Vec<_> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| row.json(format!("{generation}:{index}")))
+                    .collect();
+                let _ = thread.queue(move |mut model| {
+                    if model.as_ref().trash_list_gen == generation {
+                        model.as_mut().rust_mut().trash_rows = rows;
+                        model.as_mut().trash_list_ready(
+                            QString::from(&serde_json::Value::Array(json).to_string()),
+                            QString::from(&message),
+                        );
+                    }
+                });
+            });
+        if started.is_err() {
+            return QString::from("Could not open Trash just now.");
+        }
+        QString::default()
     }
 
-    fn trash_restore(mut self: Pin<&mut Self>, name: &QString) -> QString {
-        let Some(t) = gust_ops::trash::TrashDir::home() else {
-            return QString::from("no Trash folder");
-        };
-        let n = std::ffi::OsString::from(name.to_string());
-        match gust_ops::trash::restore_named(&t, &n) {
-            Ok(()) => {
-                // The folder on screen may be where it went back to.
-                self.as_mut().reload();
-                QString::default()
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                QString::from("Something with that name is there now; nothing was overwritten.")
-            }
-            Err(e) => QString::from(&e.to_string()),
+    fn trash_restore(mut self: Pin<&mut Self>, token: &QString) -> QString {
+        if self.as_ref().trash_busy {
+            return QString::from("A Trash operation is still running.");
         }
+        let token = token.to_string();
+        let listed = token.split_once(':').and_then(|(generation, index)| {
+            if generation.parse::<u64>().ok()? != self.as_ref().trash_list_gen {
+                return None;
+            }
+            self.as_ref()
+                .trash_rows
+                .get(index.parse::<usize>().ok()?)
+                .cloned()
+        });
+        let (Some(listed), Some(thread)) = (listed, self.as_ref().qt_thread_handle()) else {
+            return QString::from("The Trash item is unavailable; reopen Trash and try again.");
+        };
+        let paths = vec![
+            listed.entry.original.clone(),
+            listed.location.trash.root().to_path_buf(),
+        ];
+        let started = std::thread::Builder::new()
+            .name("gust-restore-trash".into())
+            .spawn(move || {
+                let label = crate::trash_work::label(&listed.entry.original);
+                let message = match listed
+                    .location
+                    .restore_listed(&listed.entry, &CancelToken::new())
+                {
+                    Ok(()) => String::new(),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        "Something with that name is there now; nothing was overwritten.".into()
+                    }
+                    Err(error) => error.to_string(),
+                };
+                let _ = thread.queue(move |mut model| {
+                    model.as_mut().end_trash_work();
+                    if message.is_empty() {
+                        model.as_mut().reload();
+                    }
+                    model
+                        .as_mut()
+                        .trash_restore_done(QString::from(&label), QString::from(&message));
+                });
+            });
+        if started.is_err() {
+            return QString::from("Could not restore the Trash item just now.");
+        }
+        self.as_mut().begin_trash_work(paths);
+        QString::default()
     }
 
     fn request_columns(mut self: Pin<&mut Self>) {
@@ -6977,169 +7019,142 @@ impl qobject::DirModel {
             .unwrap_or(false)
     }
 
-    /// Delete everything the confirmation described.
-    ///
-    /// Trash acts on the whole selection, so permanent delete must too —
-    /// otherwise confirming "4 selected items" removes one and leaves three,
-    /// which is the opposite of the promise the dialog just made.
-    fn delete_selection_permanently(mut self: Pin<&mut Self>, row: i32) -> QString {
+    fn request_delete_plan(mut self: Pin<&mut Self>) -> QString {
+        if self.as_ref().trash_busy {
+            return QString::from("A Trash or Delete operation is still running.");
+        }
         if self.as_mut().refuse_pending_selection() {
             return QString::from("Selection is still being applied; wait and try again.");
         }
-        let Some(folder) = self.as_ref().key.as_path().map(|p| p.to_path_buf()) else {
+        let (Some(folder), Some(thread)) = (
+            self.as_ref().key.as_path().map(Path::to_path_buf),
+            self.as_ref().qt_thread_handle(),
+        ) else {
             return QString::from("This place cannot be deleted from.");
         };
-
-        self.as_mut().set_cursor_if_no_selection(row);
-        let targets = self.as_ref().target_paths();
-        if targets.is_empty() {
-            return QString::from("That item is already gone.");
+        let paths = self.as_ref().target_paths();
+        if paths.is_empty() {
+            return QString::from("Nothing is selected.");
         }
-        // Checked for exactly the paths about to be deleted.
-        if let Some(why) = self.as_ref().permanent_delete_refusal(&targets) {
-            return QString::from(&why);
+        self.as_mut().cancel_delete_plan();
+        let serial = self.as_ref().delete_request_gen;
+        let generation = self.as_ref().generation;
+        let started = std::thread::Builder::new()
+            .name("gust-plan-delete".into())
+            .spawn(move || {
+                use gust_ops::trash::{self, DeletePlan, DeleteRoute, TrashDir};
+                let plan = trash::plan_delete(&paths, &folder, TrashDir::home().as_ref());
+                let _ = thread.queue(move |mut model| {
+                    if model.as_ref().delete_request_gen != serial {
+                        return;
+                    }
+                    let plan = if model.as_ref().generation != generation
+                        || model.as_ref().target_paths() != paths
+                    {
+                        DeletePlan::Refused("The selection changed; try Delete again.".into())
+                    } else {
+                        plan
+                    };
+                    let (route, label, reason) = match &plan {
+                        DeletePlan::Trash(_) => ("trash", DeleteRoute::Trash.label(), ""),
+                        DeletePlan::Permanent(_) => {
+                            ("permanent", DeleteRoute::Permanent.label(), "")
+                        }
+                        DeletePlan::Refused(why) => ("refused", "", why.as_str()),
+                    };
+                    let payload = serde_json::json!({"route":route,"label":label,"reason":reason,
+                    "count":paths.len(),"target":crate::trash_work::label(&paths[0])});
+                    if route != "refused" {
+                        model.as_mut().rust_mut().delete_request =
+                            Some(crate::trash_work::DeleteRequest {
+                                folder,
+                                paths,
+                                plan,
+                            });
+                    }
+                    model
+                        .as_mut()
+                        .delete_plan_ready(QString::from(&payload.to_string()));
+                });
+            });
+        if started.is_err() {
+            return QString::from("Could not plan Delete just now.");
         }
-
-        // Stop at the first refusal but KEEP what already went, and say how
-        // far it got: silently continuing past a refusal would delete things
-        // the guard just rejected.
-        let mut total = gust_ops::permanent::Removed::default();
-        let mut refusal: Option<String> = None;
-        for t in &targets {
-            match gust_ops::permanent::delete_permanently(&folder, t) {
-                Ok(r) => {
-                    total.files += r.files;
-                    total.dirs += r.dirs;
-                }
-                Err(e) => {
-                    refusal = Some(e.message());
-                    break;
-                }
-            }
-        }
-
-        self.as_mut()
-            .submit_selection(crate::projection::Gesture::Clear);
-        self.as_mut().reload();
-
-        match refusal {
-            Some(why) if total.total() == 0 => QString::from(why),
-            Some(why) => QString::from(format!("{} {why}", total.summary())),
-            None => {
-                let msg = total.summary();
-                self.as_mut().set_status(QString::from(msg));
-                QString::from("")
-            }
-        }
+        QString::default()
     }
 
-    /// Delete permanently. The one operation with no journal entry.
-    fn delete_row_permanently(mut self: Pin<&mut Self>, row: i32) -> QString {
-        if self.as_mut().refuse_pending_selection() {
-            return QString::from("Selection is still being applied; wait and try again.");
+    fn cancel_delete_plan(mut self: Pin<&mut Self>) {
+        let mut model = self.as_mut().rust_mut();
+        model.delete_request_gen = model.delete_request_gen.wrapping_add(1);
+        model.delete_request = None;
+    }
+
+    fn confirm_delete_plan(mut self: Pin<&mut Self>) -> QString {
+        use gust_ops::trash::DeletePlan;
+        if self.as_ref().trash_busy {
+            return QString::from("A Trash or Delete operation is still running.");
         }
-        let Some(folder) = self.as_ref().key.as_path().map(|p| p.to_path_buf()) else {
-            return QString::from("This place cannot be deleted from.");
+        let Some(request) = self.as_mut().rust_mut().delete_request.take() else {
+            return QString::from("There is no Delete confirmation to apply.");
         };
-        let Some(target) = self.as_ref().path_of_row(row) else {
-            return QString::from("That item is already gone.");
-        };
-        // Never on the strength of a row index alone: Trash must genuinely
-        // be unavailable for this very item, or this path is unreachable.
-        if let Some(why) = self
-            .as_ref()
-            .permanent_delete_refusal(std::slice::from_ref(&target))
+        if self.as_ref().key.as_path() != Some(request.folder.as_path())
+            || self.as_ref().requested_key != self.as_ref().key
+            || self.as_ref().target_paths() != request.paths
         {
-            return QString::from(&why);
+            return QString::from("The selection changed; try Delete again.");
         }
-
-        match gust_ops::permanent::delete_permanently(&folder, &target) {
-            Ok(removed) => {
-                let msg = removed.summary();
-                self.as_mut().reload();
-                self.as_mut().set_status(QString::from(msg));
-                QString::from("")
-            }
-            Err(e) => QString::from(e.message()),
-        }
-    }
-
-    /// What Delete may do with the items it would act on.
-    ///
-    /// Decided from the same targets `trash_row` and the permanent delete
-    /// use, so the dialog never promises Trash for an item the move then
-    /// refuses (a file inside a mount point or btrfs subvolume root lives on
-    /// a different filesystem than the folder's parent), and never offers a
-    /// permanent delete for a mounted child or the Trash itself.
-    fn delete_route(&self) -> gust_ops::trash::DeleteRoute {
-        self.delete_route_for(self.target_paths())
-    }
-
-    fn delete_route_for(
-        &self,
-        mut targets: Vec<std::path::PathBuf>,
-    ) -> gust_ops::trash::DeleteRoute {
-        use gust_ops::trash::{self, DeleteRoute};
-        let Some(folder) = self.key.as_path() else {
-            return DeleteRoute::Refused("This place cannot be deleted from.".into());
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return QString::from("Could not start Delete just now.");
         };
-        if targets.is_empty() {
-            // Nothing selected yet (an empty folder's menu): answer for an
-            // item that would live directly in this folder.
-            targets.push(folder.join("item"));
+        let permanent = matches!(request.plan, DeletePlan::Permanent(_));
+        let paths = request.paths.clone();
+        let generation = self.as_ref().generation;
+        let started = std::thread::Builder::new()
+            .name("gust-delete".into())
+            .spawn(move || {
+                let (receipts, result) = crate::trash_work::execute(request);
+                let _ = thread.queue(move |mut model| {
+                    if !receipts.is_empty() {
+                        let mut state = model.as_mut().rust_mut();
+                        state.last_trashed_batch = receipts;
+                        state.last_job = None;
+                        state.last_link = None;
+                        state.last_modes.clear();
+                        state.last_bulk_rename.clear();
+                        state.last_extra = UndoExtra::None;
+                    }
+                    if model.as_ref().generation == generation {
+                        model
+                            .as_mut()
+                            .submit_selection(crate::projection::Gesture::Clear);
+                        model.as_mut().reload();
+                        if let Ok(status) = &result {
+                            if !status.is_empty() {
+                                model.as_mut().set_status(QString::from(status));
+                            }
+                        }
+                    }
+                    model.as_mut().end_trash_work();
+                    model
+                        .as_mut()
+                        .delete_done(permanent, QString::from(&result.err().unwrap_or_default()));
+                });
+            });
+        if started.is_err() {
+            return QString::from("Could not start Delete just now.");
         }
-        // Without a home Trash the protections still apply; only Trash
-        // itself becomes unavailable.
-        let home_trash = trash::TrashDir::home();
-        let route = trash::delete_route(&targets, home_trash.as_ref());
-        // The item probe can rule out Trash in places where the old folder
-        // probe offered it. Keep those places off the legacy permanent path.
-        if route == DeleteRoute::Permanent
-            && home_trash.as_ref().is_some_and(|home| {
-                !trash::is_destructive_without_recovery(trash::trash_capability(folder, home))
-            })
-        {
-            return DeleteRoute::Refused(
-                "These items cannot be moved to the Trash from this location — nothing was deleted."
-                    .into(),
-            );
-        }
-        route
+        self.as_mut().begin_trash_work(paths);
+        QString::default()
     }
 
-    fn delete_action_label(&self) -> QString {
-        QString::from(self.delete_route().label())
+    fn begin_trash_work(mut self: Pin<&mut Self>, paths: Vec<PathBuf>) {
+        self.as_mut().rust_mut().trash_paths = paths;
+        self.as_mut().set_trash_busy(true);
     }
 
-    fn delete_needs_hard_confirm(&self) -> bool {
-        self.delete_route() == gust_ops::trash::DeleteRoute::Permanent
-    }
-
-    fn delete_plan(&self) -> QString {
-        use gust_ops::trash::DeleteRoute;
-        let route = self.delete_route();
-        let (name, reason) = match &route {
-            DeleteRoute::Trash => ("trash", ""),
-            DeleteRoute::Permanent => ("permanent", ""),
-            DeleteRoute::Refused(why) => ("refused", why.as_str()),
-        };
-        QString::from(
-            &serde_json::json!({"route": name, "label": route.label(), "reason": reason})
-                .to_string(),
-        )
-    }
-
-    /// Why a permanent delete of `targets` may not run, or `None` when it may.
-    fn permanent_delete_refusal(&self, targets: &[std::path::PathBuf]) -> Option<String> {
-        use gust_ops::trash::DeleteRoute;
-        if targets.is_empty() {
-            return Some("That item is already gone.".into());
-        }
-        match self.delete_route_for(targets.to_vec()) {
-            DeleteRoute::Permanent => None,
-            DeleteRoute::Trash => Some("Trash is available here — nothing was deleted.".into()),
-            DeleteRoute::Refused(why) => Some(why),
-        }
+    fn end_trash_work(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().trash_paths.clear();
+        self.as_mut().set_trash_busy(false);
     }
 
     /// Exact state for QA assertions — no OCR guesswork.
@@ -7170,66 +7185,10 @@ impl qobject::DirModel {
             "generation":self.generation,"visible":names,"projection":self.projection_json()}).to_string())
     }
 
-    /// Move one entry to Trash, recording it so undo can restore it.
-    ///
-    /// Refuses (with a reason) when trash is unsupported for the location —
-    /// a permanent delete is never silently substituted.
-    fn trash_row(mut self: Pin<&mut Self>, row: i32) -> QString {
-        if self.as_mut().refuse_pending_selection() {
-            return QString::from("Selection is still being applied; wait and try again.");
-        }
-        self.as_mut().set_cursor_if_no_selection(row);
-        let paths = self.as_ref().target_paths();
-        if paths.is_empty() {
-            return QString::from("nothing to move to Trash");
-        }
-        let Some(trash) = gust_ops::trash::TrashDir::home() else {
-            return QString::from("no trash directory available");
-        };
-
-        // Trash each target, stopping at the first failure but KEEPING what
-        // already succeeded — and recording it, so undo restores all of it.
-        let mut done: Vec<(gust_ops::trash::TrashedItem, String)> = Vec::new();
-        let mut failure: Option<String> = None;
-        for p in &paths {
-            let label = display_file_name(p);
-            match gust_ops::trash::trash_path(p, &trash) {
-                Ok(item) => done.push((
-                    item,
-                    gust_core::location::escape_for_display(std::ffi::OsStr::new(&label)),
-                )),
-                Err(e) => {
-                    failure = Some(format!("{label}: {e}"));
-                    break;
-                }
-            }
-        }
-
-        let moved = done.len();
-        if moved > 0 {
-            let mut r = self.as_mut().rust_mut();
-            r.last_trashed_batch = done;
-            // One level of undo: the newest action owns it.
-            r.last_job = None;
-            r.last_link = None;
-            r.last_modes.clear();
-            r.last_extra = UndoExtra::None;
-        }
-        self.as_mut()
-            .submit_selection(crate::projection::Gesture::Clear);
-        self.as_mut().reload();
-
-        match failure {
-            // Partial work is reported, never silently swallowed.
-            Some(why) if moved > 0 => {
-                QString::from(&format!("Moved {moved}, then stopped — {why}"))
-            }
-            Some(why) => QString::from(&why),
-            None => QString::default(),
-        }
-    }
-
     fn undo_last(mut self: Pin<&mut Self>) -> QString {
+        if self.as_ref().trash_busy {
+            return QString::from("A Trash or Delete operation is still running.");
+        }
         let extra = std::mem::take(&mut self.as_mut().rust_mut().last_extra);
         match extra {
             UndoExtra::None => {}
@@ -7403,42 +7362,45 @@ impl qobject::DirModel {
         }
 
         let batch = self.as_ref().last_trashed_batch.clone();
-        if batch.is_empty() {
+        let Some((first, _)) = batch.first() else {
             return QString::from("nothing to undo");
-        }
-        let Some(trash) = gust_ops::trash::TrashDir::home() else {
-            return QString::from("no trash directory available");
         };
-
-        // Restore every item. A refusal for one must not abandon the rest,
-        // and must not be hidden.
-        let mut restored = 0usize;
-        let mut refusals: Vec<String> = Vec::new();
-        let mut keep: Vec<(gust_ops::trash::TrashedItem, String)> = Vec::new();
-        for (item, label) in batch {
-            match gust_ops::trash::restore(&item, &trash) {
-                Ok(()) => restored += 1,
-                Err(e) => {
-                    refusals.push(format!("{label}: {e}"));
-                    keep.push((item, label));
-                }
-            }
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return QString::from("Could not start Undo just now.");
+        };
+        let first = first.clone();
+        let paths = batch
+            .iter()
+            .flat_map(|(receipt, _)| {
+                [
+                    receipt.item.original.clone(),
+                    receipt.location.trash.root().to_path_buf(),
+                ]
+            })
+            .collect();
+        let started = std::thread::Builder::new()
+            .name("gust-undo-trash".into())
+            .spawn(move || {
+                let (keep, message) = crate::trash_work::undo(batch);
+                let _ = thread.queue(move |mut model| {
+                    if model
+                        .as_ref()
+                        .last_trashed_batch
+                        .first()
+                        .is_some_and(|(receipt, _)| std::sync::Arc::ptr_eq(receipt, &first))
+                    {
+                        model.as_mut().rust_mut().last_trashed_batch = keep;
+                    }
+                    model.as_mut().reload();
+                    model.as_mut().end_trash_work();
+                    model.as_mut().trash_undo_done(QString::from(&message));
+                });
+            });
+        if started.is_err() {
+            return QString::from("Could not start Undo just now.");
         }
-        // Anything still in the trash stays undoable.
-        self.as_mut().rust_mut().last_trashed_batch = keep;
-        self.as_mut().reload();
-
-        if refusals.is_empty() {
-            QString::default()
-        } else if restored > 0 {
-            QString::from(&format!(
-                "Restored {restored}; {} could not be restored: {}",
-                refusals.len(),
-                refusals.join("; ")
-            ))
-        } else {
-            QString::from(&refusals.join("; "))
-        }
+        self.as_mut().begin_trash_work(paths);
+        QString::default()
     }
 
     /// Reverse a completed copy/move, re-verifying before anything is removed.
@@ -8681,6 +8643,9 @@ impl qobject::DirModel {
                     "transfer"
                 });
             }
+        }
+        if crate::place_work::touches(&self.trash_paths, &mount) {
+            return QString::from("trash");
         }
         if self.archive_work.touches(&mount) {
             return QString::from("archive");
