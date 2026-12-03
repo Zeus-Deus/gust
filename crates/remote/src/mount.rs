@@ -48,24 +48,50 @@ fn which(tool: &str) -> Option<PathBuf> {
 /// Build the long-lived mount command on its worker. A desktop launcher may
 /// run Gust as a user service whose cgroup is stopped when the window exits.
 /// A sibling scope keeps the mount alive until an explicit unmount or logout.
-pub fn mount_command(program: &str) -> Command {
+pub fn mount_command(program: &str, ctx: &CallContext<'_>) -> Command {
     let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-    if in_user_service(&cgroup, rustix::process::getuid().as_raw()) {
-        let mut command = Command::new("systemd-run");
-        command.args([
+    if !in_user_service(&cgroup, rustix::process::getuid().as_raw()) {
+        return Command::new(program);
+    }
+
+    // Exercise the session manager with an inert payload before choosing a
+    // launcher. Once a real backend has started, retrying could mount twice.
+    let scope = || {
+        let mut cmd = Command::new("systemd-run");
+        cmd.args([
             "--user",
             "--scope",
             "--quiet",
-            "--collect",
-            "--expand-environment=no",
             "--description=Gust remote mount",
-            "--",
-            program,
         ]);
-        command
-    } else {
-        Command::new(program)
+        cmd
+    };
+    let help = crate::command::capture_stdout(
+        scope()
+            .args(["--", "systemd-run", "--help"])
+            .env("LC_ALL", "C"),
+        ctx.timeout.min(Duration::from_secs(2)),
+        64 * 1024,
+        Some(ctx.cancel),
+    );
+    let Ok(help) = help else {
+        return Command::new(program);
+    };
+    if !help.status.success() {
+        return Command::new(program);
     }
+    let mut command = scope();
+    // Before v254, scopes always passed literal arguments. Later clients
+    // advertise the switch, and recent versions expand dollars by default.
+    if help
+        .stdout
+        .split(|b| b.is_ascii_whitespace())
+        .any(|word| word.starts_with(b"--expand-environment="))
+    {
+        command.arg("--expand-environment=no");
+    }
+    command.args(["--", program]);
+    command
 }
 
 fn in_user_service(cgroup: &str, uid: u32) -> bool {
@@ -568,13 +594,18 @@ fn mount_prepared(
     ctx: &CallContext<'_>,
 ) -> Result<(), MountError> {
     let started = Instant::now();
-    let mut command = mount_command("sshfs");
+    let mut command = mount_command("sshfs", ctx);
+    let startup = CallContext {
+        cancel: ctx.cancel,
+        timeout: ctx.timeout.saturating_sub(started.elapsed()),
+    };
+    startup.check().map_err(helper_error)?;
     command.args(sshfs_args(
         spec,
         mount_point,
-        ctx.timeout.as_secs().clamp(1, u32::MAX as u64) as u32,
+        startup.timeout.as_secs().clamp(1, u32::MAX as u64) as u32,
     ));
-    let out = helper::run_daemon_startup(command, ctx).map_err(helper_error)?;
+    let out = helper::run_daemon_startup(command, &startup).map_err(helper_error)?;
     if !out.status.success() {
         let first = classify(&String::from_utf8_lossy(&out.stderr));
         if matches!(first, MountError::Other(_)) {

@@ -15,6 +15,6 @@
   "optional": {"tailscale": "tailscale", "dcraw_emu": "libraw", "exiftool": "perl-image-exiftool", "libreoffice": "libreoffice-fresh"},
   "session": {
     "hyprctl": "Hyprland desktop integration", "systemctl": "user session activation",
-    "systemd-run": "systemd 254+ user scopes for mounts started from a user service"
+    "systemd-run": "systemd user scopes for mounts started from a user service"
   }
 }
