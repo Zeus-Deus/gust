@@ -123,13 +123,29 @@ def main():
                     return int(fields[0])
         return None
 
-    def read_mount_file(path):
-        return run(["cat", "--", path], stdout=subprocess.PIPE).stdout
-
     def stop_window():
         run(["systemctl", "--user", "stop", unit])
 
-    with ExitStack() as cleanup:
+    with ExitStack() as reap, ExitStack() as cleanup:
+        def mount_command(argv):
+            # A FUSE request can remain in the kernel after SIGKILL. Unwind
+            # through both fixture unmounts before waiting for a stuck child.
+            proc = subprocess.Popen(argv, stdout=subprocess.PIPE)
+            try:
+                output, _ = proc.communicate(timeout=15)
+            except BaseException:
+                reap.callback(proc.wait, timeout=2)
+                proc.kill()
+                raise
+            finally:
+                proc.stdout.close()
+            if proc.returncode:
+                raise subprocess.CalledProcessError(proc.returncode, argv, output)
+            return output
+
+        def read_mount_file(path):
+            return mount_command(["cat", "--", path])
+
         def spawn(argv, **kwargs):
             proc = subprocess.Popen(argv, env=env, **kwargs)
             cleanup.callback(proc.wait, timeout=10)
@@ -154,13 +170,13 @@ def main():
 
         def unmount_fixture(mount):
             if mount_id(mount) is not None:
-                run(["fusermount3", "-u", mount])
+                mount_command(["fusermount3", "-u", mount])
 
         for mount in mounts.values():
             cleanup.callback(unmount_fixture, mount)
 
         def stop_fixture():
-            if subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit]).returncode == 0:
+            if subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit], timeout=15).returncode == 0:
                 stop_window()
         cleanup.callback(stop_fixture)
 
