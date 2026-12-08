@@ -69,6 +69,9 @@ Item {
         try { return JSON.parse(s) } catch (e) { return null }
     }
 
+    readonly property var textLines: root.visual && root.visual.lines !== undefined
+        ? root.visual.lines : root.info && !root.visual ? (root.info.lines || []) : []
+
     // --- running as a program -------------------------------------------
     /// "run", "allow" or "" — DirModel.program_state for the row shown.
     property string program: ""
@@ -236,7 +239,7 @@ Item {
         anchors.centerIn: parent
         // A file with nothing to preview gets a compact card that fits its
         // facts; only text, images, pages, archives and sound get the big
-        // panel. Decided from the name up front, so it never jumps.
+        // panel. Unknown files can gain a preview when the worker replies.
         readonly property bool hasPreview: root.info !== null
             && ((root.info.lines && root.info.lines.length > 0)
                 || root.info.visualExpected === true || root.visual !== null)
@@ -767,8 +770,7 @@ Item {
                     id: textFlick
                     WheelScroll { view: textFlick }
                     anchors.fill: parent
-                    visible: root.info && root.info.lines
-                             && root.info.lines.length > 0 && !root.visual
+                    visible: root.textLines.length > 0
                     clip: true
                     contentHeight: peekText.implicitHeight
                     contentWidth: width
@@ -779,8 +781,7 @@ Item {
                         width: parent.width
                         // Already sanitised in Rust: control characters were
                         // replaced before this string existed.
-                        text: root.info && root.info.lines
-                              ? root.info.lines.join("\n") : ""
+                        text: { return root.textLines.join("\n") }
                         color: Tokens.foreground
                         font.family: Tokens.fontFamily
                         font.pixelSize: Tokens.fontSmall
@@ -795,7 +796,7 @@ Item {
                 id: qlTrunc
                 visible: text !== ""
                 width: parent.width
-                text: root.info && root.info.truncated
+                text: (root.info && root.info.truncated) || (root.visual && root.visual.lines !== undefined && root.visual.truncated)
                       ? qsTr("Showing the beginning of the file")
                       : ""
                 color: Tokens.foregroundDim
