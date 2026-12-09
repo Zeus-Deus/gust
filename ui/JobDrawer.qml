@@ -29,24 +29,22 @@ Rectangle {
     readonly property bool itemProgress: active && (!!job.item_progress || job.bytes_total <= 0)
 
     property var stopHint: null
+    readonly property bool stopHintInCard: !!stopHint && stopHint.strip.displayText !== stopHint.text
 
     function showStopHint(owner, strip, text) {
-        strip.message = text
         stopHint = { owner, strip, text }
-        if (strip.displayText === text)
-            stopHintTimeout.restart()
-        else
-            clearStopHint()
+        strip.message = text
+        stopHintTimeout.restart()
     }
 
     function clearStopHint() {
         if (!stopHint) return
         const hint = stopHint
-        stopHint = null
         stopHintTimeout.stop()
-        // A hidden hint must never leave the transfer armed.
+        // Disarm before removing the prompt from either surface.
         if (hint.owner)
             hint.owner.job_stop_shortcut(false)
+        stopHint = null
         if (hint.strip.message === hint.text)
             hint.strip.message = ""
     }
@@ -54,8 +52,8 @@ Rectangle {
     onModelChanged: clearStopHint()
     Connections {
         target: root.stopHint ? root.stopHint.strip : null
-        function onDisplayTextChanged() {
-            if (root.stopHint && root.stopHint.strip.displayText !== root.stopHint.text)
+        function onMessageChanged() {
+            if (root.stopHint && root.stopHint.strip.message !== root.stopHint.text)
                 root.clearStopHint()
         }
     }
@@ -80,7 +78,10 @@ Rectangle {
     }
 
     visible: height > 0
-    Behavior on height { NumberAnimation { duration: Tokens.animFast } }
+    Behavior on height {
+        enabled: !root.stopHintInCard
+        NumberAnimation { duration: Tokens.animFast }
+    }
 
     color: Tokens.menuBackground
     border.color: Tokens.border
@@ -129,7 +130,7 @@ Rectangle {
 
     // One line of facts and a bar. The height follows the content, so a
     // larger font or spacing scale can never clip the detail line.
-    height: active ? body.implicitHeight + Tokens.spaceMd * 2 : 0
+    height: active || stopHintInCard ? body.implicitHeight + Tokens.spaceMd * 2 : 0
 
     Column {
         id: body
@@ -320,6 +321,18 @@ Rectangle {
                 }
                 Behavior on width { NumberAnimation { duration: Tokens.animFast } }
             }
+        }
+
+        Text {
+            textFormat: Text.PlainText
+            objectName: "jobStopHint"
+            visible: root.stopHintInCard
+            width: parent.width
+            text: root.stopHint ? root.stopHint.text : ""
+            wrapMode: Text.Wrap
+            color: Tokens.foreground
+            font.family: Tokens.fontFamily
+            font.pixelSize: Tokens.fontSmall
         }
     }
 }

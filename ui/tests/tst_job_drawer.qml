@@ -11,6 +11,12 @@ TestCase {
     when: windowShown
 
     JobDrawer { id: drawer; width: 900 }
+    HintStrip { id: strip }
+    QtObject {
+        id: owner
+        property bool armed: false
+        function job_stop_shortcut(arm) { armed = arm }
+    }
 
     function snapshot(extra) {
         return Object.assign({id: "j", state: "Running", done: 0, total: 1, bytes_done: 1048576,
@@ -49,6 +55,30 @@ TestCase {
                                  + Number(150000).toLocaleString(Qt.locale(), "f", 0) + " items")
             tryVerify(() => fill.visible && Math.abs(fill.width / fill.parent.width - 12345 / 150000) < 0.001)
         }
+    }
+
+    function test_stop_hint_stays_armed_when_the_strip_shows_an_alert() {
+        const hint = "Press Esc again to stop copying"
+        const fallback = findChild(drawer, "jobStopHint")
+        drawer.job = snapshot({})
+        strip.alert = "Settings not saved"
+        owner.armed = true
+        drawer.showStopHint(owner, strip, hint)
+        compare(strip.displayText, strip.alert)
+        verify(fallback.visible)
+        compare(fallback.text, hint)
+        tryVerify(() => fallback.mapToItem(drawer, 0, fallback.height).y <= drawer.height)
+        verify(owner.armed)
+
+        strip.alert = ""
+        compare(strip.displayText, hint)
+        verify(!fallback.visible)
+        verify(owner.armed)
+
+        strip.message = "Another action completed"
+        verify(!owner.armed)
+        verify(!fallback.visible)
+        compare(strip.displayText, "Another action completed")
     }
 
     function test_writes_at_full_bytes_show_flush_without_progress_or_eta() {

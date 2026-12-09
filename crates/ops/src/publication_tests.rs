@@ -9,6 +9,7 @@ thread_local! {
     pub(crate) static WRITE_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     static AFTER_WRITE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static DISCARD_ERROR: std::cell::Cell<Option<rustix::io::Errno>> = const { std::cell::Cell::new(None) };
+    pub(crate) static FAIL_BATCH_STAGE_STAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static USE_LINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BEFORE_PUBLICATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
@@ -760,6 +761,43 @@ fn publication_recursive_batch_preserves_a_writer_after_staging() {
     assert_eq!(fs::read(f.0.join("source/child")).unwrap(), b"SOURCE");
     assert!(matches!(outcome, Err(OpError::Conflict(_))), "{outcome:?}");
     assert_eq!(fs::read_dir(f.0.join("destination")).unwrap().count(), 1);
+}
+
+#[test]
+fn failed_batch_stage_stat_cleans_up_or_retains_the_claim() {
+    for unlink_fails in [false, true] {
+        let f = Fixture::new("batch-stage-stat");
+        crate::staging::fault::state_home(&f.0.join("state"));
+        let (sd, sn, dd, dn) = f.handles();
+        let mut mount = crate::anchor::CopyMount::read(
+            dd.as_fd(),
+            crate::anchor::mount_id(dd.as_fd()).unwrap(),
+        )
+        .unwrap();
+        let source = open_regular_source(&sd, &sn, &dd, &dn, ConflictPolicy::Ask, None)
+            .unwrap()
+            .unwrap();
+        let mut copy = BatchCopy::new(source, Rc::new(dd), dn, |_| false);
+        let claims = crate::staging::ClaimBatch::open().unwrap();
+        copy.reserve(&claims).unwrap();
+        let stage = copy.stage_path.clone();
+        let claim = copy.claim.clone().unwrap();
+        FAIL_BATCH_STAGE_STAT.with(|v| v.set(true));
+        if unlink_fails {
+            DISCARD_ERROR.with(|v| v.set(Some(rustix::io::Errno::ACCESS)));
+        }
+
+        assert!(matches!(
+            copy.prepare(&claims, &mut mount, &CancelToken::new()),
+            Err(OpError::Io(err)) if err.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error())
+        ));
+        drop(copy);
+
+        assert_eq!(stage.exists(), unlink_fails);
+        assert_eq!(claim.exists(), unlink_fails);
+        assert!(!f.0.join("destination").exists());
+        assert_eq!(fs::read(f.0.join("source")).unwrap(), b"SOURCE");
+    }
 }
 
 struct Fixture(PathBuf);

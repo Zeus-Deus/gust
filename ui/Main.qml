@@ -4838,7 +4838,7 @@ Window {
                             const hint = action === "move" ? qsTr("Press Esc again to stop moving")
                                                            : qsTr("Press Esc again to stop copying")
                             jobDrawer.showStopHint(dirModel, hints, hint)
-                            win.qaDump("job-stop-hint")
+                            win.qaDump(jobDrawer.stopHintInCard ? "job-stop-hint-in-card" : "job-stop-hint")
                         }
                     }
                     event.accepted = true; return

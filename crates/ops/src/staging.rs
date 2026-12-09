@@ -588,6 +588,74 @@ pub fn load_all() -> Vec<StagingClaim> {
     out
 }
 
+fn claim_update_pid(name: &std::ffi::OsStr) -> Option<rustix::process::Pid> {
+    let (stem, update) = name.to_str()?.strip_suffix(".tmp")?.split_once('.')?;
+    let (owner, hash) = stem.split_once('-')?;
+    let (pid, sequence) = update.split_once('-')?;
+    if owner != pid
+        || hash.len() != 16
+        || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+        || sequence.parse::<u64>().is_err()
+    {
+        return None;
+    }
+    let pid: i32 = pid.parse().ok()?;
+    (pid > 0)
+        .then(|| rustix::process::Pid::from_raw(pid))
+        .flatten()
+}
+
+/// Updates are unpublished scratch files. The corresponding .claim remains
+/// the recovery record, even when the update was still being written.
+pub(crate) fn prune_claim_updates(boot: &str) -> usize {
+    use rustix::fs::{FlockOperation, Mode, OFlags};
+    use std::os::unix::fs::MetadataExt;
+
+    let Ok(entries) = fs::read_dir(claims_dir()) else {
+        return 0;
+    };
+    let mut pruned = 0;
+    for entry in entries.flatten() {
+        let Some(pid) = claim_update_pid(&entry.file_name()) else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(fd) = rustix::fs::open(
+            &path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        ) else {
+            continue;
+        };
+        let file = fs::File::from(fd);
+        let Ok(before) = file.metadata() else {
+            continue;
+        };
+        if !before.is_file() {
+            continue;
+        }
+        let dead = rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH);
+        let previous_boot = !dead
+            && crate::anchor::read_bounded(&file, 64 * 1024)
+                .and_then(|bytes| decode_claim(std::str::from_utf8(&bytes).ok()?, path.clone()))
+                .is_some_and(|c| c.pid == pid.as_raw_pid() as u32 && c.previous_boot(boot));
+        if !dead && !previous_boot {
+            continue;
+        }
+        // Serialize concurrent startup prunes of this inode. Once another
+        // sweep has removed it, the same name could belong to a live writer.
+        if rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive).is_ok()
+            && fs::symlink_metadata(&path).is_ok_and(|now| {
+                now.is_file() && now.dev() == before.dev() && now.ino() == before.ino()
+            })
+            && fs::remove_file(&path).is_ok()
+        {
+            pruned += 1;
+        }
+    }
+    pruned
+}
+
 /// Staging files this process is writing right now. A claim owned by this
 /// process whose path is NOT here belongs to a copy that already failed —
 /// typically one whose cleanup could not reach a remote that had gone —
@@ -826,6 +894,43 @@ mod previous_boot_tests {
         assert_eq!(prune_dead_claims(), 2);
         assert!(!cf.exists());
         assert!(!unconfirmed.exists());
+    }
+
+    #[test]
+    fn startup_prunes_dead_and_previous_boot_claim_updates_only() {
+        let root = Fixture::new();
+        fault::state_home(&root.path().join("state"));
+        let stage = root.path().join(".gust-staging-example");
+        let claim = claim(&stage).unwrap();
+        let text = fs::read_to_string(&claim).unwrap();
+        let record = decode_claim(&text, claim.clone()).unwrap();
+        let pid = std::process::id();
+        let live = claim.with_extension(format!("{pid}-0.tmp"));
+        let old = claim.with_extension(format!("{pid}-1.tmp"));
+        let torn_live = claim.with_extension(format!("{pid}-2.tmp"));
+        let dead_pid = i32::MAX;
+        let torn_dead = claims_dir().join(format!("{dead_pid}-0000000000000000.{dead_pid}-0.tmp"));
+        let unrelated = claims_dir().join(format!("unrelated.{dead_pid}-0.tmp"));
+
+        fs::write(&live, &text).unwrap();
+        write_record(
+            &mut fs::File::create(&old).unwrap(),
+            &StagingClaim {
+                boot_id: EARLIER_BOOT.into(),
+                ..record
+            },
+        )
+        .unwrap();
+        for path in [&torn_live, &torn_dead, &unrelated] {
+            fs::write(path, "version=2\n").unwrap();
+        }
+
+        assert_eq!(prune_dead_claims(), 2);
+        assert!(!old.exists() && !torn_dead.exists());
+        for kept in [&claim, &live, &torn_live, &unrelated] {
+            assert!(kept.exists(), "{kept:?}");
+        }
+        assert_eq!(fs::read_to_string(claim).unwrap(), text);
     }
 
     #[test]
