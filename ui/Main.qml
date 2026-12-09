@@ -3426,9 +3426,9 @@ Window {
         confirm.purpose = "empty-trash"
         const count = scope.items === 1 ? qsTr("1 item") : qsTr("%1 items").arg(scope.items)
         let body = qsTr("Permanently delete %1 from Trash? This cannot be undone.").arg(count)
-        if (scope.retained > 0) {
-            body += "\n\n" + (scope.retained === 1 ? qsTr("1 entry will be kept.")
-                : qsTr("%1 entries will be kept.").arg(scope.retained))
+        if (scope.uncheckedItems > 0) {
+            body += "\n\n" + (scope.uncheckedItems === 1 ? qsTr("1 item could not be checked and will be kept.")
+                : qsTr("%1 items could not be checked and will be kept.").arg(scope.uncheckedItems))
         }
         confirm.open(qsTr("Empty Trash permanently?"), body, qsTr("Empty Trash"), true)
     }

@@ -64,6 +64,10 @@ def exercise(binary, out):
     )
     roots, items = seed_trash(home)
     verify_fixture(out, home, roots)
+    restore_vault = roots[0] / "info" / ".gust-restore-5301-fixture"
+    restore_vault.mkdir(mode=0o700)
+    restore_intent = restore_vault / "intent.json"
+    restore_intent.write_text('{"version":1,"data_identity":{"dev":56}}\n')
     before = {item: item.read_bytes() for item in items}
     (config / "labwc/rc.xml").write_text(
         '<labwc_config><theme><maximizedDecoration>none</maximizedDecoration>'
@@ -235,7 +239,7 @@ exit 1""",
         unchecked_info = roots[0] / "info" / "unchecked.trashinfo"
         unchecked_info.write_text("invalid Trash information\n")
         click(empty_button)
-        buttons = confirm(body + "\n\n3 entries will be kept.")
+        buttons = confirm(body + "\n\n1 item could not be checked and will be kept.")
         click(buttons["confirm"])
         wait(lambda: state().get("emptyTrashState") == "" and "Emptied 2 items" in state().get("emptyTrashResult", ""),
              "confirmed Empty Trash completes")
@@ -243,8 +247,10 @@ exit 1""",
         assert unpaired.read_text() == "retained fixture\n"
         assert unchecked.read_text() == "unchecked fixture\n"
         assert unchecked_info.read_text() == "invalid Trash information\n"
-        assert "1 item could not be checked and was kept." in state()["emptyTrashResult"]
-        wait(lambda: state().get("trashItems") == [], "empty list refresh")
+        assert state()["emptyTrashResult"] == "Emptied 2 items. 1 item could not be checked and was kept."
+        assert restore_intent.read_text() == '{"version":1,"data_identity":{"dev":56}}\n'
+        wait(lambda: state().get("trashItems") == [] and state().get("trashStatus") == "",
+             "empty list refresh shows the result without an empty status")
         shot("empty-trash-done")
         print("PASS empty_trash_confirmation_and_cancel", flush=True)
     finally:

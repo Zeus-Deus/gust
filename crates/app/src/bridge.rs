@@ -2943,6 +2943,14 @@ impl qobject::DirModel {
         }
     }
 
+    fn empty_trash_success_message(outcome: gust_ops::trash::EmptyTrashOutcome) -> String {
+        format!(
+            "Emptied {}.{}",
+            count_items(outcome.items_completed),
+            Self::unchecked_trash_items(outcome.unchecked_items)
+        )
+    }
+
     fn request_empty_trash(mut self: Pin<&mut Self>) -> QString {
         use gust_ops::trash::{existing_locations, prepare_empty, TrashDir};
         if self.as_ref().trash_busy || self.as_ref().job.is_some() {
@@ -2976,7 +2984,7 @@ impl qobject::DirModel {
                         }
                         model.as_mut().rust_mut().trash_paths = paths;
                         model.as_mut().rust_mut().empty_trash_plan = Some(plan);
-                        let json = serde_json::json!({"items": summary.items, "entries": summary.data_entries, "retained": summary.retained_entries});
+                        let json = serde_json::json!({"items": summary.items, "uncheckedItems": summary.unchecked_items});
                         model.as_mut().empty_trash_ready(QString::from(&json.to_string()));
                     }
                     Err(error) => {
@@ -3074,13 +3082,9 @@ impl qobject::DirModel {
                     };
                     let record_error = journal.record(&marker).err();
                     match result {
-                        Ok(outcome) if record_error.is_none() => Ok(format!(
-                            "Emptied {}. Retained {} existing entries and {} recovery records.{}",
-                            count_items(outcome.items_completed),
-                            outcome.retained_entries,
-                            outcome.information_retained,
-                            Self::unchecked_trash_items(outcome.unchecked_items)
-                        )),
+                        Ok(outcome) if record_error.is_none() => {
+                            Ok(Self::empty_trash_success_message(outcome))
+                        }
                         Ok(outcome) => Err(format!(
                             "Emptied {}, but could not save the final history record.",
                             count_items(outcome.items_completed)
@@ -10955,6 +10959,41 @@ fn delete_total_sentence(folders: u64, files: u64, bytes: u64, complete: bool) -
         ),
     };
     format!("{head} · {}", human_size(bytes))
+}
+
+#[cfg(test)]
+mod empty_trash_message_tests {
+    use super::qobject::DirModel;
+    use gust_ops::trash::EmptyTrashOutcome;
+
+    #[test]
+    fn success_reports_completed_and_unchecked_items_only() {
+        let outcome = EmptyTrashOutcome {
+            items_completed: 3,
+            retained_entries: 1,
+            information_retained: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            DirModel::empty_trash_success_message(outcome),
+            "Emptied 3 items."
+        );
+        assert_eq!(
+            DirModel::empty_trash_success_message(EmptyTrashOutcome {
+                items_completed: 1,
+                unchecked_items: 1,
+                ..outcome
+            }),
+            "Emptied 1 item. 1 item could not be checked and was kept."
+        );
+        assert_eq!(
+            DirModel::empty_trash_success_message(EmptyTrashOutcome {
+                unchecked_items: 2,
+                ..outcome
+            }),
+            "Emptied 3 items. 2 items could not be checked and were kept."
+        );
+    }
 }
 
 #[cfg(test)]
