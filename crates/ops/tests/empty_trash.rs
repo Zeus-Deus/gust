@@ -357,6 +357,21 @@ fn discard_never_opens_original_restore_parent() {
     );
 }
 #[test]
+fn empty_trash_preparation_retires_a_completed_restore_record() {
+    let f = Fixture::new();
+    let l = f.location();
+    let original = f.file("restored");
+    let trashed = l.trash_path(&original, &cancel()).unwrap();
+    drop(l.restore(&trashed, &cancel()).unwrap());
+    assert_eq!(fs::read_dir(&l.trash.info).unwrap().count(), 1);
+
+    let plan = trash::prepare_empty(std::slice::from_ref(&l), &cancel()).unwrap();
+    assert_eq!(plan.summary().items, 0);
+    assert_eq!(plan.summary().retained_entries, 0);
+    assert_eq!(fs::read_dir(&l.trash.info).unwrap().count(), 0);
+    assert_eq!(fs::read(&original).unwrap(), b"owned synthetic bytes");
+}
+#[test]
 fn empty_trash_keeps_unverifiable_pairs_and_interrupted_restore_evidence() {
     let f = Fixture::new();
     let l = f.location();

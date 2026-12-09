@@ -3794,7 +3794,7 @@ as those parent creations have no inverse receipt. A durable private intent
 precedes parent creation/data movement and remains for inspection. I/O errors
 once intent or metadata has been published carry downcastable `TrashPartial`
 locations; callers never infer no effect from generic Err. Pending artifacts
-are never automatically replayed or recursively removed.
+are never automatically replayed or recursively removed. Trash listing and Empty Trash preparation may retire a proven-complete restore vault after verifying the current original and both absent Trash names. A held receipt locks its vault, and typed History durably marks the vault before recording a step that needs the retained Info inode.
 
 `History::record_trash(label, receipts)` and `record_restored(label, receipts)`
 admit only exact receipt inventories, information bytes and private bindings.

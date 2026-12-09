@@ -1,6 +1,9 @@
 //! Descriptor-bound per-volume Trash and identity receipts.
 #[path = "trash_btrfs.rs"]
 mod btrfs;
+#[path = "trash_volume_restore_cleanup.rs"]
+mod restore_cleanup;
+use restore_cleanup::RestoreIntent;
 #[path = "trash_empty.rs"]
 mod empty;
 #[path = "trash_lineage.rs"]
@@ -31,6 +34,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrashLocation {
@@ -62,6 +66,7 @@ pub struct RestoredReceipt {
     pub(crate) trash: TrashReceipt,
     retained_info: PathBuf,
     retained_dir: FileIdentity,
+    vault: Arc<DirHandle>,
     restored_parent: FileIdentity,
     created_parents: bool,
 }
@@ -904,10 +909,10 @@ impl TrashLocation {
             vault_path.clone(),
         ];
         let result = (|| -> io::Result<RestoredReceipt> {
-            let intent = serde_json::to_vec(&serde_json::json!({"version":1,
-                "original":original.as_os_str().as_bytes(),"data":source_path.as_os_str().as_bytes(),
-                "info":info_path.as_os_str().as_bytes(),"data_identity":crate::journal::RecordedIdentity::from(receipt.data),
-                "info_identity":crate::journal::RecordedIdentity::from(receipt.info)}))?;
+            let filesystem = FilesystemIdentity::read(files.as_fd()).ok().flatten();
+            let intent =
+                RestoreIntent::new(original, &source_path, &info_path, receipt, filesystem);
+            let intent = serde_json::to_vec(&intent)?;
             let mut file = File::from(rustix::fs::openat(
                 vault.as_fd(),
                 "intent.json",
@@ -974,16 +979,18 @@ impl TrashLocation {
                 trash: receipt.clone(),
                 retained_info,
                 retained_dir: FileIdentity::from_stat(&vault.stat_self()?),
+                vault: Arc::new(vault),
                 restored_parent: FileIdentity::from_stat(&target.stat_self()?),
                 created_parents,
             };
-            restored.verify(&CancelToken::new())?;
+            restored.verify_completed(&CancelToken::new())?;
             Ok(restored)
         })();
         result.map_err(|e| partial(e, evidence))
     }
     pub fn list(&self) -> io::Result<Vec<TrashEntry>> {
         let (files, info) = self.handles(false)?;
+        self.clean_completed_restores(&files, &info, &CancelToken::new());
         let mut out = Vec::new();
         let mut seen = 0usize;
         let mut metadata = 0usize;
@@ -1682,6 +1689,10 @@ fn recovery_vault(info: &DirHandle, info_path: &Path) -> io::Result<(DirHandle, 
                 let opened = (|| -> io::Result<DirHandle> {
                     let dir = info.open_child_dir(OsStr::new(&name))?;
                     private(&dir)?;
+                    rustix::fs::flock(
+                        dir.as_fd(),
+                        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+                    )?;
                     rustix::fs::fsync(info.as_fd())?;
                     Ok(dir)
                 })();
@@ -1841,7 +1852,13 @@ impl TrashReceipt {
     }
 }
 impl RestoredReceipt {
+    /// Called by typed History before it records the retained Info path.
     pub(crate) fn verify(&self, cancel: &CancelToken) -> io::Result<()> {
+        self.verify_completed(cancel)?;
+        restore_cleanup::retain_for_history(&self.vault)
+    }
+
+    fn verify_completed(&self, cancel: &CancelToken) -> io::Result<()> {
         let (_, info) = self.trash.bindings()?;
         if self.original != self.trash.original {
             return Err(invalid("Restored display path was modified"));
@@ -1890,7 +1907,7 @@ mod tests {
         ));
     }
 
-    fn fixture() -> (PathBuf, TrashLocation, PathBuf) {
+    pub(super) fn fixture() -> (PathBuf, TrashLocation, PathBuf) {
         let root = std::env::temp_dir().join(format!(
             "gust-trash-race-{}-{}",
             std::process::id(),
