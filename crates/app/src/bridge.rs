@@ -26,6 +26,7 @@ pub mod qobject {
         // can name it.
         include!("gust_list_model.h");
         type GustListModel;
+        fn gust_list_time(seconds: i64) -> QString;
     }
 
     unsafe extern "C++" {
@@ -82,7 +83,10 @@ pub mod qobject {
         /// (current one marked) and a peek at the item under the cursor.
         /// Filled on a worker after request_columns().
         #[qproperty(QString, columns_side)]
+        #[qproperty(QString, template_items)]
         #[qproperty(QString, peek_visual)]
+        /// Facts for the tracked Quick Look file, filled on a worker.
+        #[qproperty(QString, peek_facts)]
         #[qproperty(QString, delete_total)]
         #[qproperty(bool, trash_busy)]
         /// True while a scoped find is running or its results are shown.
@@ -191,6 +195,8 @@ pub mod qobject {
         #[qinvokable]
         fn navigate_up(self: Pin<&mut DirModel>);
         #[qinvokable]
+        fn columns_enter(self: Pin<&mut DirModel>);
+        #[qinvokable]
         fn go_back(self: Pin<&mut DirModel>);
         #[qinvokable]
         fn go_forward(self: Pin<&mut DirModel>);
@@ -262,6 +268,8 @@ pub mod qobject {
         /// Change one setting and save. Returns "" or why it failed.
         #[qinvokable]
         fn settings_set(self: &DirModel, key: &QString, value: &QString) -> QString;
+        #[qinvokable]
+        fn apply_folders_first(self: Pin<&mut DirModel>, on: bool);
         /// Make Gust the default file manager, or give it back, through the
         /// same tested path as the command line.
         #[qinvokable]
@@ -522,6 +530,29 @@ pub mod qobject {
         /// Is the row something Gust would offer to extract?
         #[qinvokable]
         fn row_is_archive(self: &DirModel, row: i32) -> bool;
+        #[qinvokable]
+        fn share_server(self: &DirModel, address: QString) -> QString;
+        #[qinvokable]
+        fn share_browse(
+            self: Pin<&mut DirModel>,
+            server: QString,
+            user: QString,
+            password: QString,
+        );
+        #[qsignal]
+        fn share_list_ready(
+            self: Pin<&mut DirModel>,
+            server: QString,
+            choices: QString,
+            auth: bool,
+            error: QString,
+        );
+        #[qinvokable]
+        fn cancel_connect_work(self: &DirModel);
+        #[qsignal]
+        fn ssh_check_required(self: Pin<&mut DirModel>);
+        #[qinvokable]
+        fn open_ssh_check(self: &DirModel);
         /// Mount a network share. The password is handed to GIO on stdin and
         /// is never stored, logged or placed in argv (DESIGN §6.14).
         #[qinvokable]
@@ -579,14 +610,12 @@ pub mod qobject {
         /// entries, exactly as a name find does (DESIGN §6.10).
         #[qinvokable]
         fn grep_start(self: Pin<&mut DirModel>, needle: QString);
-        /// What Quick Look should show for a row, as JSON. Reads bytes and
-        /// metadata only: nothing is executed and no link is followed
-        /// (DESIGN §6.9).
+        /// The row's cached name and kind while Quick Look reads its facts.
         #[qinvokable]
         fn peek_row(self: &DirModel, row: i32) -> QString;
-        /// peek_row for the tracked file.
+        /// Read the tracked file's facts off the GUI thread (DESIGN §6.9).
         #[qinvokable]
-        fn peek_preview(self: &DirModel) -> QString;
+        fn request_peek_facts(self: Pin<&mut DirModel>);
         /// Adjacent previewable file in the visible order, without filesystem I/O.
         #[qinvokable]
         fn preview_neighbor(self: &DirModel, row: i32, delta: i32) -> i32;
@@ -642,9 +671,6 @@ pub mod qobject {
         /// The tracked file's row now, or -1 if it is no longer listed.
         #[qinvokable]
         fn preview_row(self: &DirModel) -> i32;
-        /// program_state for the tracked file.
-        #[qinvokable]
-        fn program_state_preview(self: &DirModel) -> QString;
         /// Allow (u+x) or stop (a-x) the tracked file running as a program,
         /// never the selection. Only a regular file directly in this folder.
         /// Ctrl+Z puts the mode back. "" or why not.
@@ -923,9 +949,11 @@ pub mod qobject {
         #[qinvokable]
         fn bulk_apply_names(self: Pin<&mut DirModel>, row: i32, names: &QString) -> QString;
 
-        /// The clash the conflict dialog should show now, as JSON, or "".
+        /// The current clash as JSON, "?conflict" while reading it, or "".
         #[qinvokable]
         fn conflict_json(self: &DirModel) -> QString;
+        #[qsignal]
+        fn conflict_display_changed(self: Pin<&mut DirModel>);
         /// Answer the current clash: "replace", "keep-both" or "skip", for
         /// this item or (`all`) every clash still unanswered. Returns
         /// "?conflict" while more questions remain, "" once the job has
@@ -999,9 +1027,24 @@ pub mod qobject {
         /// The `?` key map for a preset, as JSON rows {group, keys, does}.
         #[qinvokable]
         fn keymap_json(self: &DirModel, preset: &QString) -> QString;
-        /// Create an empty file here, never replacing one. "" or why not.
+        /// Start creating an empty file here. "" on admission, or why not.
         #[qinvokable]
-        fn new_file(self: Pin<&mut DirModel>, name: &QString) -> QString;
+        fn new_file(self: Pin<&mut DirModel>, name: &QString, ticket: i32) -> QString;
+        #[qsignal]
+        fn new_file_finished(self: Pin<&mut DirModel>, ticket: i32, error: QString);
+        #[qsignal]
+        fn new_file_cancelled(self: Pin<&mut DirModel>, ticket: i32);
+        #[qinvokable]
+        fn refresh_templates(self: Pin<&mut DirModel>);
+        #[qinvokable]
+        fn create_from_template(
+            self: Pin<&mut DirModel>,
+            token: &QString,
+            destination: &QString,
+            name: &QString,
+        ) -> QString;
+        #[qsignal]
+        fn template_created(self: Pin<&mut DirModel>, name: QString, error: QString);
         /// The removable drive this folder is on, as its device path, or ""
         /// (Ctrl+E ejects it).
         #[qinvokable]
@@ -1193,12 +1236,28 @@ const ROLE_ICON_KEY: i32 = 0x010D;
 const ROLE_EMBLEMS: i32 = 0x010E;
 const ROLE_TAGS: i32 = 0x010F;
 
+struct HistoryVisit {
+    key: LocationKey,
+    cursor: Option<std::ffi::OsString>,
+}
+
 pub struct DirModelRust {
     empty_reason: QString,
     columns_side: QString,
     columns_gen: u64,
+    template_items: QString,
+    template_paths: Vec<PathBuf>,
+    template_revision: u64,
+    templates_loading: bool,
+    template_creating: bool,
+    template_cancel: CancelToken,
     peek_visual: QString,
     peek_gen: u64,
+    connect_cancel: CancelToken,
+    ssh_check_url: Option<String>,
+    peek_visual_cancel: CancelToken,
+    peek_facts: QString,
+    peek_facts_ticket: CancelToken,
     /// The file Quick Look shows, byte-exact. Rows move under an open
     /// preview (a chmod reloads the folder); this does not.
     preview_target: Option<std::path::PathBuf>,
@@ -1229,6 +1288,7 @@ pub struct DirModelRust {
     notice: QString,
     sort_field: QString,
     sort_ascending: bool,
+    folders_first: bool,
     local_sort: crate::sort_state::SortState,
     filter: QString,
     cursor: i32,
@@ -1255,8 +1315,8 @@ pub struct DirModelRust {
     columns_cursor: Option<std::ffi::OsString>,
     columns_tokens: std::collections::HashSet<String>,
     generation: u64,
-    back: Vec<LocationKey>,
-    forward: Vec<LocationKey>,
+    back: Vec<HistoryVisit>,
+    forward: Vec<HistoryVisit>,
     /// Buffers type-ahead keystrokes so "Pro" searches for "Pro".
     type_ahead: gust_core::search::TypeAhead,
     /// Exact receipts and labels from the last successful Trash batch.
@@ -1288,6 +1348,11 @@ pub struct DirModelRust {
     archive_work: crate::place_work::ArchiveWork,
     /// A copy/move waiting for the user to answer its name clashes.
     pending: Option<PendingTransfer>,
+    new_file_work: Option<(i32, CancelToken)>,
+    #[cfg(test)]
+    new_file_before_io: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    conflict_before_io: Option<Box<dyn FnOnce() + Send>>,
     /// Speed of the running job, sampled on each poll.
     job_rate: gust_ops::rate::RateMeter,
     job_clock: Option<std::time::Instant>,
@@ -1408,9 +1473,19 @@ impl std::ops::Deref for DirModelRust {
 }
 impl Drop for DirModelRust {
     fn drop(&mut self) {
+        if let Some((_, cancel)) = &self.new_file_work {
+            cancel.cancel();
+        }
+        if let Some(pending) = &self.pending {
+            pending.display_cancel.cancel();
+        }
+        self.peek_visual_cancel.cancel();
+        self.peek_facts_ticket.cancel();
+        self.connect_cancel.cancel();
         self.bookmark_connect_cancel.cancel();
         self.empty_trash_cancel.cancel();
         self.device_action_cancel.cancel();
+        self.template_cancel.cancel();
         // Runtime retains the displayed owner until this GUI reference leaves.
         let empty = crate::projection::Frame::empty(self.key.clone());
         let old = std::mem::replace(&mut self.frame, empty);
@@ -1425,6 +1500,8 @@ struct PendingTransfer {
     req: gust_ops::jobs::Request,
     clashes: Vec<gust_ops::jobs::Clash>,
     answers: std::collections::HashMap<PathBuf, gust_ops::journal::ConflictPolicy>,
+    display: QString,
+    display_cancel: CancelToken,
     /// The paste came from a cut: the clipboard is consumed only when the
     /// job really starts, so a cancelled dialog leaves it pasteable.
     consumes_cut: bool,
@@ -1614,7 +1691,14 @@ impl Default for DirModelRust {
             .and_then(|p| gust_core::handoff::Handoff::take(std::path::Path::new(&p)))
             .filter(|h| h.location == home)
         {
-            model.back = h.back.iter().map(LocationKey::local).collect();
+            model.back = h
+                .back
+                .iter()
+                .map(|path| HistoryVisit {
+                    key: LocationKey::local(path),
+                    cursor: None,
+                })
+                .collect();
             model.show_hidden = h.show_hidden;
             if model.focus_name.is_none() {
                 model.focus_name = h.cursor_name.clone();
@@ -1633,6 +1717,7 @@ impl DirModelRust {
         if key != self.requested_key {
             self.navigation_epoch = self.navigation_epoch.wrapping_add(1);
             self.pending_share_open = None;
+            self.focus_name = None;
             self.requested_key = key;
         }
     }
@@ -1654,8 +1739,19 @@ impl DirModelRust {
             empty_reason: QString::from(""),
             columns_side: QString::from(""),
             columns_gen: 0,
+            template_items: QString::from("[]"),
+            template_paths: Vec::new(),
+            template_revision: 0,
+            templates_loading: false,
+            template_creating: false,
+            template_cancel: CancelToken::new(),
             peek_visual: QString::from(""),
             peek_gen: 0,
+            connect_cancel: CancelToken::new(),
+            ssh_check_url: None,
+            peek_visual_cancel: CancelToken::new(),
+            peek_facts: QString::default(),
+            peek_facts_ticket: CancelToken::new(),
             preview_target: None,
             run_token: 0,
             pending_run: None,
@@ -1673,6 +1769,7 @@ impl DirModelRust {
             trash_rows: Vec::new(),
             sort_field: QString::from("name"),
             sort_ascending: true,
+            folders_first: true,
             local_sort: Default::default(),
             filter: QString::from(""),
             cursor: 0,
@@ -1712,6 +1809,11 @@ impl DirModelRust {
             clipboard: None,
             clipboard_read: Default::default(),
             pending: None,
+            new_file_work: None,
+            #[cfg(test)]
+            new_file_before_io: None,
+            #[cfg(test)]
+            conflict_before_io: None,
             job_rate: gust_ops::rate::RateMeter::new(),
             job_clock: None,
             job: None,
@@ -1798,7 +1900,7 @@ impl DirModelRust {
         gust_core::entry::SortSpec {
             field,
             ascending: self.sort_ascending,
-            dirs_first: true,
+            dirs_first: self.folders_first,
         }
     }
 
@@ -2029,28 +2131,57 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
-fn human_time(mtime: i64) -> String {
-    use std::cell::Cell;
-    thread_local! {
-        // (utc offset, when it was read). data() runs per painted row, so the
-        // zone is not re-read every call — once a minute follows DST.
-        static OFFSET: Cell<(i64, i64)> = const { Cell::new((0, i64::MIN)) };
+fn user_templates(cancel: &CancelToken) -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+    else {
+        return Vec::new();
+    };
+    let dir = std::env::var_os("XDG_TEMPLATES_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            let config = std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| home.join(".config"));
+            let contents = std::fs::read_to_string(config.join("user-dirs.dirs")).ok()?;
+            gust_core::icons::parse_user_dirs(&contents, &home).remove("TEMPLATES")
+        })
+        .unwrap_or_else(|| home.join("Templates"));
+    // xdg-user-dirs represents a disabled directory as HOME itself.
+    if dir.components().eq(home.components())
+        || cancel.is_cancelled()
+        || !gust_core::stall::probe_if_risky(&dir, std::time::Duration::from_secs(2))
+            .is_responsive()
+    {
+        return Vec::new();
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let offset = OFFSET.with(|c| {
-        let (off, at) = c.get();
-        if now.saturating_sub(at) < 60 {
-            off
-        } else {
-            let off = gust_core::properties::local_offset_seconds();
-            c.set((off, now));
-            off
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        if cancel.checkpoint() {
+            return Vec::new();
         }
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= gust_ops::create::TEMPLATE_MAX_BYTES)
+        {
+            paths.push(path);
+        }
+    }
+    paths.sort_by(|a, b| {
+        gust_core::entry::natural_cmp(
+            a.file_name().unwrap_or_default(),
+            b.file_name().unwrap_or_default(),
+        )
     });
-    gust_core::properties::relative_time(mtime, now, offset)
+    paths
 }
 
 /// Open through the desktop. An opener can start and still fail to open the
@@ -2145,6 +2276,9 @@ impl qobject::DirModel {
                 let _ = thread.queue(move |mut model| {
                     model.as_mut().set_place_busy(false);
                     let (opq, nameq) = (QString::from(op), QString::from(&name));
+                    if matches!(op, "remote-connect" | "tailnet-connect") {
+                        model.as_mut().rust_mut().ssh_check_url = None;
+                    }
                     match outcome {
                         PlaceOutcome::Open { path, status } => {
                             if model.as_ref().generation == gen {
@@ -2231,6 +2365,17 @@ impl qobject::DirModel {
     }
 
     fn load_current_cached(mut self: Pin<&mut Self>, reuse: bool, keep: i32) {
+        if self.as_ref().key != self.as_ref().requested_key {
+            let work = self.as_mut().rust_mut().new_file_work.take();
+            if let Some((ticket, cancel)) = work {
+                cancel.cancel();
+                self.as_mut().new_file_cancelled(ticket);
+            }
+            if self.as_ref().pending.is_some() {
+                self.as_mut().conflict_cancel();
+                self.as_mut().conflict_display_changed();
+            }
+        }
         // Requested navigation precedes displayed-location publication. Retire
         // its Save check now, before a late answer can hold up the new rows.
         let checked = self
@@ -2248,12 +2393,14 @@ impl qobject::DirModel {
         self.as_mut().preferences_subscribe();
         self.as_mut().projection_subscribe();
         let key = self.as_ref().requested_key.clone();
-        let remembered = crate::preferences::process().snapshot().sorts;
-        let spec = self
+        let preferences = crate::preferences::process().snapshot();
+        let mut spec = self
             .as_mut()
             .rust_mut()
             .local_sort
-            .for_reload(&key, &remembered);
+            .for_reload(&key, &preferences.sorts);
+        spec.dirs_first = preferences.settings.folders_first;
+        self.as_mut().rust_mut().folders_first = spec.dirs_first;
         let field = gust_core::sorts::sort_text(spec.field, true)
             .trim_end_matches("-asc")
             .to_string();
@@ -2326,18 +2473,28 @@ impl qobject::DirModel {
 
         // Only the viewport and its prefetch margin, with on-screen rows
         // first. A late photo must not wait for the first 400 files.
-        let want: Vec<(std::ffi::OsString, &'static str)> = {
+        let (want, unknown) = {
             let r = self.as_ref();
             let first = (first.max(0) as usize).clamp(window.start, window.end);
-            r.visible[first..window.end]
+            let mut want = Vec::new();
+            let mut unknown = Vec::new();
+            for entry in r.visible[first..window.end]
                 .iter()
                 .chain(r.visible[window.start..first].iter())
                 .filter_map(|i| r.all.get(*i))
-                .filter_map(|e| crate::thumbnails::mime(e).map(|m| (e.name.clone(), m)))
-                .collect()
+            {
+                if let Some(mime) = crate::thumbnails::mime(entry) {
+                    want.push((entry.name.clone(), mime));
+                } else if entry.kind == gust_core::EntryKind::File
+                    && Self::unknown_preview_name(&entry.name)
+                {
+                    unknown.push(entry.name.clone());
+                }
+            }
+            (want, unknown)
         };
         self.as_mut().rust_mut().thumb_cancel.cancel();
-        if want.is_empty() {
+        if want.is_empty() && unknown.is_empty() {
             self.as_mut().rust_mut().thumb_work.finish();
             self.as_mut().thumbnail_pass_finished();
             return;
@@ -2364,12 +2521,28 @@ impl qobject::DirModel {
                         }
                     });
                 }
-                crate::thumbnails::run(&dir, want, &cancel, |batch| {
+                let publish = |batch| {
                     let publish_cancel = cancel.clone();
                     let _ = thread.queue(move |model| {
                         Self::publish_thumbnails(model, gen, listing, &publish_cancel, batch);
                     });
-                });
+                };
+                crate::thumbnails::run(&dir, want, &cancel, &publish);
+                let mut detected = Vec::new();
+                for name in unknown {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    match Self::preview_mime(&dir.join(&name), &name, &cancel) {
+                        Some(mime) if gust_thumbs::render::can_thumbnail(mime) => {
+                            detected.push((name, mime))
+                        }
+                        _ => publish(vec![(name, String::new())]),
+                    }
+                }
+                if !detected.is_empty() {
+                    crate::thumbnails::run(&dir, detected, &cancel, &publish);
+                }
                 let _ = thread.queue(move |mut model| {
                     if model.as_mut().rust_mut().thumb_work.finish() {
                         model.as_mut().start_thumbnails();
@@ -2619,7 +2792,13 @@ impl qobject::DirModel {
             return;
         }
         let gen = self.as_ref().peek_gen.wrapping_add(1);
-        self.as_mut().rust_mut().peek_gen = gen;
+        let cancel = CancelToken::new();
+        {
+            let mut model = self.as_mut().rust_mut();
+            model.peek_gen = gen;
+            model.peek_visual_cancel.cancel();
+            model.peek_visual_cancel = cancel.clone();
+        }
         // A page turn keeps the old page up until the new one is ready.
         if page == 1 {
             self.as_mut().set_peek_visual(QString::default());
@@ -2638,11 +2817,11 @@ impl qobject::DirModel {
                 if gust_core::stall::needs_probe(&path) {
                     return;
                 }
-                let Some(json) = Self::visual_json(&path, &name, page) else {
+                let Some(json) = Self::visual_json(&path, &name, page, &cancel) else {
                     return;
                 };
                 let _ = thread.queue(move |mut model| {
-                    if model.as_ref().peek_gen == gen {
+                    if model.as_ref().peek_gen == gen && !cancel.is_cancelled() {
                         model.as_mut().set_peek_visual(QString::from(&json));
                     }
                 });
@@ -2662,12 +2841,35 @@ impl qobject::DirModel {
             || gust_ops::archive::io::looks_like_archive(&lower)
     }
 
+    fn unknown_preview_name(name: &std::ffi::OsStr) -> bool {
+        gust_core::mime::category_for_name(name) == gust_core::mime::Category::Other
+            && !Self::expects_visual(name)
+    }
+
+    fn preview_mime(
+        path: &Path,
+        name: &std::ffi::OsStr,
+        cancel: &CancelToken,
+    ) -> Option<&'static str> {
+        gust_core::mime::thumbnail_mime(name).or_else(|| {
+            Self::unknown_preview_name(name)
+                .then(|| gust_core::mime::sniff_preview(path, cancel))
+                .flatten()
+        })
+    }
+
     /// The visual for one file, as JSON. Runs on a worker.
-    fn visual_json(path: &std::path::Path, name: &std::ffi::OsStr, page: u32) -> Option<String> {
+    fn visual_json(
+        path: &Path,
+        name: &std::ffi::OsStr,
+        page: u32,
+        cancel: &CancelToken,
+    ) -> Option<String> {
         use gust_core::mime::{category_for_name, Category};
         let lower = name.to_string_lossy().to_lowercase();
         let cat = category_for_name(name);
-        if cat == Category::Pdf {
+        let mime = Self::preview_mime(path, name, cancel);
+        if cat == Category::Pdf || mime == Some("application/pdf") {
             let pages = gust_thumbs::render::pdf_pages(path).unwrap_or(1);
             let page = page.min(pages);
             return Some(match gust_thumbs::render::pdf_page(path, page, 1024) {
@@ -2699,7 +2901,11 @@ impl qobject::DirModel {
                 truncated || buf.len() >= 256 * 1024
             ));
         }
-        if let Some(mime) = gust_core::mime::thumbnail_mime(name) {
+        if mime == Some("text/plain") {
+            let (lines, truncated) = gust_core::peek::peek_text_with_cancel(path, cancel)?;
+            return Some(serde_json::json!({"lines": lines, "truncated": truncated}).to_string());
+        }
+        if let Some(mime) = mime {
             let video = mime.starts_with("video/");
             return Some(
                 match gust_thumbs::render::thumbnail(
@@ -2901,8 +3107,7 @@ impl qobject::DirModel {
             self.as_mut().relist_focusing(name.to_owned());
             return;
         }
-        self.as_mut().focus_on_name(name.to_owned());
-        self.navigate(&QString::from(dir.to_string_lossy().as_ref()));
+        self.navigate_path_focusing(dir.to_path_buf(), Some(name.to_owned()));
     }
 
     fn request_trash_list(mut self: Pin<&mut Self>) -> QString {
@@ -2945,6 +3150,14 @@ impl qobject::DirModel {
         }
     }
 
+    fn empty_trash_success_message(outcome: gust_ops::trash::EmptyTrashOutcome) -> String {
+        format!(
+            "Emptied {}.{}",
+            count_items(outcome.items_completed),
+            Self::unchecked_trash_items(outcome.unchecked_items)
+        )
+    }
+
     fn request_empty_trash(mut self: Pin<&mut Self>) -> QString {
         use gust_ops::trash::{existing_locations, prepare_empty, TrashDir};
         if self.as_ref().trash_busy || self.as_ref().job.is_some() {
@@ -2978,7 +3191,7 @@ impl qobject::DirModel {
                         }
                         model.as_mut().rust_mut().trash_paths = paths;
                         model.as_mut().rust_mut().empty_trash_plan = Some(plan);
-                        let json = serde_json::json!({"items": summary.items, "entries": summary.data_entries, "retained": summary.retained_entries});
+                        let json = serde_json::json!({"items": summary.items, "uncheckedItems": summary.unchecked_items});
                         model.as_mut().empty_trash_ready(QString::from(&json.to_string()));
                     }
                     Err(error) => {
@@ -3076,13 +3289,9 @@ impl qobject::DirModel {
                     };
                     let record_error = journal.record(&marker).err();
                     match result {
-                        Ok(outcome) if record_error.is_none() => Ok(format!(
-                            "Emptied {}. Retained {} existing entries and {} recovery records.{}",
-                            count_items(outcome.items_completed),
-                            outcome.retained_entries,
-                            outcome.information_retained,
-                            Self::unchecked_trash_items(outcome.unchecked_items)
-                        )),
+                        Ok(outcome) if record_error.is_none() => {
+                            Ok(Self::empty_trash_success_message(outcome))
+                        }
                         Ok(outcome) => Err(format!(
                             "Emptied {}, but could not save the final history record.",
                             count_items(outcome.items_completed)
@@ -3336,6 +3545,7 @@ impl qobject::DirModel {
         };
         QString::from(&serde_json::json!({
             "key_preset": st.key_preset_name(), "show_hidden": st.show_hidden,
+            "folders_first": st.folders_first,
             "sidebar": st.sidebar, "density": st.density_name(),
             "renderer": st.renderer_name(), "restore_tabs": st.restore_tabs,
             "spacing": st.density.spacing(), "is_default": integration.is_default,
@@ -3362,6 +3572,13 @@ impl qobject::DirModel {
         )) {
             Ok(_) => QString::default(),
             Err(error) => QString::from(&error),
+        }
+    }
+
+    fn apply_folders_first(mut self: Pin<&mut Self>, on: bool) {
+        if self.as_ref().folders_first != on {
+            self.as_mut().rust_mut().folders_first = on;
+            self.queue_projection(2);
         }
     }
 
@@ -4013,7 +4230,7 @@ impl qobject::DirModel {
             back: self
                 .back
                 .iter()
-                .filter_map(|k| k.as_path().map(|p| p.to_path_buf()))
+                .filter_map(|visit| visit.key.as_path().map(Path::to_path_buf))
                 .collect(),
             show_hidden: self.show_hidden,
         };
@@ -4466,15 +4683,84 @@ impl qobject::DirModel {
 
     // --- network shares (DESIGN §6.14) -----------------------------------
 
+    fn begin_connect_work(mut self: Pin<&mut Self>) -> CancelToken {
+        let cancel = CancelToken::new();
+        if self.as_ref().place_busy {
+            cancel.cancel();
+        } else {
+            self.as_mut().rust_mut().connect_cancel = cancel.clone();
+        }
+        cancel
+    }
+
+    fn cancel_connect_work(&self) {
+        self.connect_cancel.cancel();
+    }
+
+    fn share_server(&self, address: QString) -> QString {
+        let server = gust_remote::shares::browse_server(&address.to_string());
+        QString::from(server.as_deref().unwrap_or_default())
+    }
+
+    fn share_browse(mut self: Pin<&mut Self>, server: QString, user: QString, password: QString) {
+        use gust_remote::shares::{list_shares, ShareError};
+        let cancel = self.as_mut().begin_connect_work();
+        let server = server.to_string();
+        let user = user.to_string();
+        let password = password.to_string();
+        self.place_op(
+            "share-browse",
+            server.clone(),
+            format!("Listing shares on {server}…"),
+            move || {
+                let ctx = gust_remote::helper::CallContext {
+                    cancel: &cancel,
+                    timeout: std::time::Duration::from_secs(20),
+                };
+                let guest = user.is_empty();
+                let credentials = (!guest).then_some((user.as_str(), "", password));
+                let result = list_shares(&server, credentials, &ctx);
+                drop(user);
+                PlaceOutcome::Then(Box::new(move |mut model| {
+                    let server = QString::from(&server);
+                    if cancel.is_cancelled() {
+                        model.as_mut().set_status(QString::default());
+                        model.as_mut().place_done(
+                            QString::from("share-browse"),
+                            server,
+                            QString::default(),
+                        );
+                        return;
+                    }
+                    let (choices, auth, error) = match result {
+                        Ok(choices) => (
+                            serde_json::to_string(&choices).unwrap_or_default(),
+                            false,
+                            String::new(),
+                        ),
+                        Err(ShareError::AuthFailed) if guest => {
+                            (String::new(), true, String::new())
+                        }
+                        Err(error) => (String::new(), false, error.message()),
+                    };
+                    model.as_mut().set_status(QString::default());
+                    model.as_mut().share_list_ready(
+                        server,
+                        QString::from(&choices),
+                        auth,
+                        QString::from(&error),
+                    );
+                }))
+            },
+        );
+    }
+
     /// Validate an address without asking for a secret.
     ///
     /// Returns "" when it parses, or a sentence about what is wrong. A typo
     /// should be caught before the user types a password, not after.
     fn share_check(&self, address: QString) -> QString {
-        use gust_remote::shares::{gvfs_available, parse_address, ShareError, ShareKind};
-        if !gvfs_available() {
-            return QString::from(ShareError::NoGvfs.message());
-        }
+        use gust_remote::shares::parse_address;
         let text = address.to_string();
         match parse_address(&text, Self::share_kind_for(&text)) {
             Ok(_) => QString::default(),
@@ -5434,10 +5720,73 @@ impl qobject::DirModel {
             .map(|c| c.as_os_str().to_string_lossy().to_string())
     }
 
+    fn open_ssh_check(&self) {
+        if self.connect_cancel.is_cancelled() {
+            return;
+        }
+        let Some(url) = self.ssh_check_url.clone() else {
+            return;
+        };
+        let Some(thread) = self.qt_thread_handle() else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("gust-open-login".into())
+            .spawn(move || {
+                if crate::portal::open_uri(&url).is_err() {
+                    let _ = thread.queue(move |mut model| {
+                        if model.as_ref().ssh_check_url.as_deref() == Some(&url) {
+                            model.as_mut().set_status(QString::from(
+                                "The desktop could not open the login page.",
+                            ));
+                        }
+                    });
+                }
+            });
+    }
+
+    fn mount_from_connect(
+        spec: &gust_remote::mount::RemoteSpec,
+        path: &Path,
+        cancel: &CancelToken,
+        confirm: &mut dyn FnMut(&str),
+    ) -> PlaceOutcome {
+        use gust_remote::mount::{mount_with_confirmation, MountError};
+        let ctx = gust_remote::helper::CallContext {
+            cancel,
+            timeout: std::time::Duration::from_secs(20),
+        };
+        match mount_with_confirmation(spec, path, &ctx, confirm) {
+            Ok(rec) => Self::opened(
+                path.to_owned(),
+                format!("Connected to {}", spec.alias),
+                &spec.alias,
+                rec,
+            ),
+            Err(MountError::Other(_)) => PlaceOutcome::Failed("The SSH connection failed.".into()),
+            Err(e) => PlaceOutcome::Failed(e.message()),
+        }
+    }
+
+    fn ssh_confirmation(&self, cancel: CancelToken) -> impl FnMut(&str) + Send + 'static {
+        let thread = self.qt_thread_handle();
+        move |url| {
+            let Some(thread) = &thread else { return };
+            let url = url.to_owned();
+            let cancel = cancel.clone();
+            let _ = thread.queue(move |mut model| {
+                if !cancel.is_cancelled() {
+                    model.as_mut().rust_mut().ssh_check_url = Some(url);
+                    model.as_mut().ssh_check_required();
+                }
+            });
+        }
+    }
+
     /// Connect a remote place, then browse it.
     ///
     /// Returns "" on success or a sentence explaining what went wrong.
-    fn remote_connect(self: Pin<&mut Self>, alias: QString) -> QString {
+    fn remote_connect(mut self: Pin<&mut Self>, alias: QString) -> QString {
         let alias = alias.to_string();
         let Some(cfg) = gust_remote::ssh_config::user_config_path() else {
             return QString::from("No SSH configuration found.");
@@ -5445,6 +5794,8 @@ impl qobject::DirModel {
         let Some(mp) = gust_remote::mount::mount_point_for(&alias) else {
             return QString::from("That name cannot be used for a place.");
         };
+        let cancel = self.as_mut().begin_connect_work();
+        let mut confirm = self.as_ref().ssh_confirmation(cancel.clone());
         self.place_op(
             "remote-connect",
             alias.clone(),
@@ -5473,15 +5824,7 @@ impl qobject::DirModel {
                 // Where the place opens. Without an explicit folder a connection
                 // lands in the login directory, which is that account's home.
                 spec.remote_path = h.remote_path.clone();
-                // Bounded: sshfs is given a connect timeout.
-                match gust_remote::mount::mount_recovering(
-                    &spec,
-                    &mp,
-                    std::time::Duration::from_secs(20),
-                ) {
-                    Ok(rec) => Self::opened(mp, format!("Connected to {alias}"), &alias, rec),
-                    Err(e) => PlaceOutcome::Failed(e.message()),
-                }
+                Self::mount_from_connect(&spec, &mp, &cancel, &mut confirm)
             },
         );
         QString::default()
@@ -5900,7 +6243,7 @@ impl qobject::DirModel {
     }
 
     fn tailnet_connect(
-        self: Pin<&mut Self>,
+        mut self: Pin<&mut Self>,
         name: QString,
         target: QString,
         user: QString,
@@ -5924,6 +6267,8 @@ impl qobject::DirModel {
         let Some(kh) = tailscale::known_hosts_path() else {
             return QString::from("No home folder to keep host keys in.");
         };
+        let cancel = self.as_mut().begin_connect_work();
+        let mut confirm = self.as_ref().ssh_confirmation(cancel.clone());
         self.place_op(
             "tailnet-connect",
             name.clone(),
@@ -5977,10 +6322,7 @@ impl qobject::DirModel {
                 spec.user = Some(user.clone());
                 // The same file the key was checked against and recorded in.
                 spec.known_hosts = Some(kh);
-                match mount::mount_recovering(&spec, &mp, std::time::Duration::from_secs(20)) {
-                    Ok(rec) => Self::opened(mp, format!("Connected to {name}"), &name, rec),
-                    Err(e) => PlaceOutcome::Failed(e.message()),
-                }
+                Self::mount_from_connect(&spec, &mp, &cancel, &mut confirm)
             },
         );
         QString::default()
@@ -6212,28 +6554,80 @@ impl qobject::DirModel {
         row
     }
 
-    /// What Quick Look shows for a row.
-    ///
-    /// Bytes and metadata only. Nothing is executed, no preview script runs,
-    /// no symlink is followed, and untrusted image bytes are described
-    /// rather than decoded here (DESIGN §6.9).
     fn peek_row(&self, row: i32) -> QString {
-        let Some(path) = self.path_of_row(row) else {
+        let Some(entry) = self.entry_at(row).filter(|_| self.key.as_path().is_some()) else {
             return QString::from(r#"{"ok":false}"#);
         };
-        self.peek_json(&path)
+        let kind = if entry.kind == gust_core::EntryKind::Dir {
+            "Folder"
+        } else {
+            "File"
+        };
+        QString::from(
+            serde_json::json!({
+                "ok": true,
+                "loading": true,
+                "name": gust_core::location::escape_for_display(&entry.name),
+                "kind": kind,
+                "visualExpected": Self::expects_visual(&entry.name),
+            })
+            .to_string(),
+        )
     }
 
-    fn peek_preview(&self) -> QString {
-        match self.preview_path() {
-            Some(path) => self.peek_json(&path),
-            None => QString::from(r#"{"ok":false}"#),
-        }
+    fn request_peek_facts(self: Pin<&mut Self>) {
+        let _ = self.start_peek_facts(Self::peek_json);
+    }
+
+    fn start_peek_facts(
+        mut self: Pin<&mut Self>,
+        read: impl FnOnce(&Path, Option<gust_core::dirsize::Sized>, bool) -> String + Send + 'static,
+    ) -> Option<std::thread::JoinHandle<()>> {
+        // Each read owns a ticket. Starting another read or switching files
+        // invalidates it even if the old filesystem call is still blocked.
+        let ticket = CancelToken::new();
+        std::mem::replace(
+            &mut self.as_mut().rust_mut().peek_facts_ticket,
+            ticket.clone(),
+        )
+        .cancel();
+        let path = self.as_ref().preview_target.clone()?;
+        let key = self.as_ref().key.clone();
+        let program_available = self.as_ref().preview_path().is_some();
+        let contents = path.file_name().and_then(|name| self.dir_sizes.get(name));
+        let thread = self.qt_thread_handle()?;
+        self.as_mut().set_peek_facts(QString::default());
+        std::thread::Builder::new()
+            .name("gust-peek-facts".into())
+            .spawn(move || {
+                if ticket.is_cancelled() {
+                    return;
+                }
+                let json = read(&path, contents, program_available);
+                let _ = thread.queue(move |mut model| {
+                    if !ticket.is_cancelled()
+                        && model.as_ref().key == key
+                        && model.as_ref().preview_target.as_ref() == Some(&path)
+                    {
+                        model.as_mut().set_peek_facts(QString::from(json));
+                    }
+                });
+            })
+            .inspect_err(|_| {
+                self.as_mut()
+                    .set_peek_facts(QString::from(r#"{"ok":false}"#))
+            })
+            .ok()
     }
 
     fn preview_track(mut self: Pin<&mut Self>, row: i32) {
         let target = self.as_ref().path_of_row(row);
-        self.as_mut().rust_mut().preview_target = target;
+        let mut model = self.as_mut().rust_mut();
+        if target != model.preview_target {
+            model.peek_visual_cancel.cancel();
+            model.peek_facts_ticket.cancel();
+        }
+        model.preview_target = target;
     }
 
     /// The tracked file, if it is still directly in the folder shown.
@@ -6257,7 +6651,11 @@ impl qobject::DirModel {
             .unwrap_or(-1)
     }
 
-    fn peek_json(&self, path: &std::path::Path) -> QString {
+    fn peek_json(
+        path: &Path,
+        contents: Option<gust_core::dirsize::Sized>,
+        program_available: bool,
+    ) -> String {
         let p = gust_core::peek::peek(path);
         let mut lines = String::from("[");
         for (i, l) in p.text.iter().enumerate() {
@@ -6273,26 +6671,29 @@ impl qobject::DirModel {
             .map(|f| format!("[{},{}]", Self::json_str(f.label), Self::json_str(&f.value)))
             .collect();
         // A folder's size is its contents', once measured in the background.
-        if let Some(name) = path.file_name() {
-            if let Some(d) = self.dir_sizes.get(name) {
-                let n = if d.files == 1 {
-                    "1 file".to_string()
-                } else {
-                    format!("{} files", d.files)
-                };
-                let v = if d.complete {
-                    format!("{} ({n})", human_size(d.bytes))
-                } else {
-                    format!(
-                        "at least {} ({n}; some could not be read)",
-                        human_size(d.bytes)
-                    )
-                };
-                facts.insert(0, format!("[\"Contents\",{}]", Self::json_str(&v)));
-            }
+        if let Some(d) = contents {
+            let n = if d.files == 1 {
+                "1 file".to_string()
+            } else {
+                format!("{} files", d.files)
+            };
+            let v = if d.complete {
+                format!("{} ({n})", human_size(d.bytes))
+            } else {
+                format!(
+                    "at least {} ({n}; some could not be read)",
+                    human_size(d.bytes)
+                )
+            };
+            facts.insert(0, format!("[\"Contents\",{}]", Self::json_str(&v)));
         }
-        QString::from(format!(
-            r#"{{"ok":true,"facts":[{}],"name":{},"kind":{},"kindWords":{},"size":{},"sizeText":{},"mode":{},"lines":{},"truncated":{},"noPreview":{},"visualExpected":{}}}"#,
+        let program = if program_available {
+            Self::program_state_at(path).to_string()
+        } else {
+            String::new()
+        };
+        format!(
+            r#"{{"ok":true,"facts":[{}],"name":{},"kind":{},"kindWords":{},"size":{},"sizeText":{},"mode":{},"lines":{},"truncated":{},"noPreview":{},"visualExpected":{},"program":{}}}"#,
             facts.join(","),
             Self::json_str(&p.name),
             Self::json_str(p.kind.label()),
@@ -6304,7 +6705,8 @@ impl qobject::DirModel {
             p.truncated,
             Self::json_str(p.no_preview_reason.as_deref().unwrap_or("")),
             path.file_name().is_some_and(Self::expects_visual),
-        ))
+            Self::json_str(&program),
+        )
     }
 
     /// Leave the results and return to the folder being browsed.
@@ -6320,16 +6722,18 @@ impl qobject::DirModel {
         // the results would stay on screen. Re-list the current key instead.
         let origin = self.as_mut().rust_mut().find_origin.take();
         // Back on the row the user left, not the top of the folder.
-        if let Some(name) = self.as_mut().rust_mut().find_return.take() {
-            self.as_mut().focus_on_name(name);
-        }
+        let focus = self.as_mut().rust_mut().find_return.take();
         match origin.as_ref().and_then(|k| k.as_path()) {
             // If a result was opened, the key DID move; go back deliberately.
             Some(p) if Some(p) != self.as_ref().key.as_path() => {
-                let q = QString::from(p.to_string_lossy().as_ref());
-                self.as_mut().navigate(&q);
+                self.as_mut().navigate_path_focusing(p.to_path_buf(), focus);
             }
-            _ => self.as_mut().reload(),
+            _ => {
+                if let Some(name) = focus {
+                    self.as_mut().focus_on_name(name);
+                }
+                self.as_mut().reload();
+            }
         }
         self.as_mut().set_status(QString::from("Search cleared"));
     }
@@ -6949,11 +7353,43 @@ impl qobject::DirModel {
         });
     }
 
+    fn history_visit(&self) -> HistoryVisit {
+        let cursor = if self.key == self.requested_key && !self.finding {
+            self.entry_at(self.cursor).map(|entry| entry.name.clone())
+        } else {
+            None
+        };
+        HistoryVisit {
+            key: self.requested_key.clone(),
+            cursor,
+        }
+    }
+
+    fn load_history_visit(mut self: Pin<&mut Self>, visit: HistoryVisit) {
+        {
+            let mut state = self.as_mut().rust_mut();
+            state.request_location(visit.key);
+            state.type_ahead.clear();
+        }
+        if let Some(name) = visit.cursor {
+            self.as_mut().focus_on_name(name);
+        }
+        self.load_current();
+    }
+
     fn navigate(mut self: Pin<&mut Self>, path: &QString) {
         self.as_mut()
             .navigate_path(typed_navigation_path(&path.to_string()));
     }
-    fn navigate_path(mut self: Pin<&mut Self>, p: PathBuf) {
+    fn navigate_path(self: Pin<&mut Self>, p: PathBuf) {
+        self.navigate_path_focusing(p, None);
+    }
+
+    fn navigate_path_focusing(
+        mut self: Pin<&mut Self>,
+        p: PathBuf,
+        focus: Option<std::ffi::OsString>,
+    ) {
         if self.as_mut().refuse_pending_selection() {
             return;
         }
@@ -6965,7 +7401,7 @@ impl qobject::DirModel {
         {
             return;
         }
-        let old = self.as_ref().requested_key.clone();
+        let old = self.as_ref().history_visit();
         {
             let mut r = self.as_mut().rust_mut();
             r.back.push(old);
@@ -6974,6 +7410,9 @@ impl qobject::DirModel {
             r.type_ahead.clear();
         }
         self.as_mut().set_filter(QString::default());
+        if let Some(name) = focus {
+            self.as_mut().focus_on_name(name);
+        }
         self.load_current();
     }
     fn navigate_up(mut self: Pin<&mut Self>) {
@@ -6983,15 +7422,36 @@ impl qobject::DirModel {
         let Some(parent) = self.as_ref().requested_key.parent() else {
             return;
         };
-        let old = self.as_ref().requested_key.clone();
+        let old = self.as_ref().history_visit();
+        let child = Path::new(old.key.location())
+            .file_name()
+            .map(std::ffi::OsStr::to_owned);
         {
             let mut r = self.as_mut().rust_mut();
             r.back.push(old);
             r.forward.clear();
-            r.request_location(parent);
-            r.type_ahead.clear();
         }
-        self.load_current();
+        self.load_history_visit(HistoryVisit {
+            key: parent,
+            cursor: child,
+        });
+    }
+
+    fn columns_enter(self: Pin<&mut Self>) {
+        let model = self.as_ref();
+        if model.key != model.requested_key || model.finding {
+            return;
+        }
+        let Some(entry) = model
+            .entry_at(model.cursor)
+            .filter(|e| e.kind == EntryKind::Dir)
+        else {
+            return;
+        };
+        let target = model.key.join(&entry.name);
+        if let Some(path) = target.as_path() {
+            self.navigate_path(path.to_path_buf());
+        }
     }
     fn go_back(mut self: Pin<&mut Self>) {
         if self.as_mut().refuse_pending_selection() {
@@ -7000,14 +7460,9 @@ impl qobject::DirModel {
         let Some(prev) = self.as_mut().rust_mut().back.pop() else {
             return;
         };
-        let cur = self.as_ref().requested_key.clone();
-        {
-            let mut r = self.as_mut().rust_mut();
-            r.forward.push(cur);
-            r.request_location(prev);
-            r.type_ahead.clear();
-        }
-        self.load_current();
+        let cur = self.as_ref().history_visit();
+        self.as_mut().rust_mut().forward.push(cur);
+        self.load_history_visit(prev);
     }
     fn go_forward(mut self: Pin<&mut Self>) {
         if self.as_mut().refuse_pending_selection() {
@@ -7016,14 +7471,9 @@ impl qobject::DirModel {
         let Some(next) = self.as_mut().rust_mut().forward.pop() else {
             return;
         };
-        let cur = self.as_ref().requested_key.clone();
-        {
-            let mut r = self.as_mut().rust_mut();
-            r.back.push(cur);
-            r.request_location(next);
-            r.type_ahead.clear();
-        }
-        self.load_current();
+        let cur = self.as_ref().history_visit();
+        self.as_mut().rust_mut().back.push(cur);
+        self.load_history_visit(next);
     }
 
     fn can_go_back(&self) -> bool {
@@ -8140,7 +8590,7 @@ impl qobject::DirModel {
         consumes_cut: bool,
     ) -> QString {
         self.as_mut().rust_mut().clipboard_read.cancel();
-        if self.as_ref().job.is_some() {
+        if self.as_ref().job.is_some() || self.as_ref().pending.is_some() {
             return QString::from("another operation is still running");
         }
         // Finding name clashes stats every source and destination. On a
@@ -8155,13 +8605,14 @@ impl qobject::DirModel {
             req,
             clashes,
             answers: std::collections::HashMap::new(),
+            display: QString::default(),
+            display_cancel: CancelToken::new(),
             consumes_cut,
         };
         if pending.clashes.is_empty() {
             return self.launch(pending);
         }
-        self.as_mut().rust_mut().pending = Some(pending);
-        QString::from(NEEDS_ANSWERS)
+        self.show_transfer_conflict(pending)
     }
 
     /// The first folder of a transfer that sits on a network place and does
@@ -8217,21 +8668,84 @@ impl qobject::DirModel {
     }
 
     fn conflict_json(&self) -> QString {
-        let Some(p) = self.pending.as_ref() else {
-            return QString::default();
-        };
-        let Some(i) = p
+        self.pending
+            .as_ref()
+            .map(|pending| pending.display.clone())
+            .unwrap_or_default()
+    }
+
+    fn show_transfer_conflict(mut self: Pin<&mut Self>, mut pending: PendingTransfer) -> QString {
+        let Some((index, clash)) = pending
             .clashes
             .iter()
-            .position(|c| !p.answers.contains_key(&c.source))
+            .enumerate()
+            .find(|(_, clash)| !pending.answers.contains_key(&clash.source))
         else {
             return QString::default();
         };
+        let clash = clash.clone();
+        let count = pending.clashes.len();
+        let verb = if matches!(pending.req, gust_ops::jobs::Request::Move { .. }) {
+            "move"
+        } else {
+            "copy"
+        };
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return QString::from("nothing is waiting for an answer");
+        };
+        self.as_mut().conflict_cancel();
+        let cancel = CancelToken::new();
+        pending.display_cancel = cancel.clone();
+        pending.display = QString::from(NEEDS_ANSWERS);
+        let epoch = self.as_ref().navigation_epoch;
+        #[cfg(test)]
+        let before_io = self.as_mut().rust_mut().conflict_before_io.take();
+        let spawned = std::thread::Builder::new()
+            .name("gust-transfer-conflict".into())
+            .spawn(move || {
+                if cancel.is_cancelled() {
+                    return;
+                }
+                #[cfg(test)]
+                if let Some(before_io) = before_io {
+                    before_io();
+                }
+                let display = Self::read_conflict_display(&clash, index, count, verb);
+                let _ = thread.queue(move |mut model| {
+                    if cancel.is_cancelled() || model.as_ref().navigation_epoch != epoch {
+                        return;
+                    }
+                    if let Some(pending) = model.as_mut().rust_mut().pending.as_mut() {
+                        pending.display = QString::from(&display);
+                    }
+                    model.conflict_display_changed();
+                });
+            });
+        if spawned.is_err() {
+            return QString::from("nothing is waiting for an answer");
+        }
+        self.as_mut().rust_mut().pending = Some(pending);
+        QString::from(NEEDS_ANSWERS)
+    }
+
+    fn read_conflict_display(
+        c: &gust_ops::jobs::Clash,
+        index: usize,
+        count: usize,
+        verb: &str,
+    ) -> String {
         use std::os::unix::fs::MetadataExt;
-        let c = &p.clashes[i];
         let facts = |path: &std::path::Path| match path.symlink_metadata() {
-            Ok(m) if m.is_dir() => (true, "folder".to_string(), human_time(m.mtime())),
-            Ok(m) => (false, human_size(m.len()), human_time(m.mtime())),
+            Ok(m) if m.is_dir() => (
+                true,
+                "folder".to_string(),
+                qobject::gust_list_time(m.mtime()).to_string(),
+            ),
+            Ok(m) => (
+                false,
+                human_size(m.len()),
+                qobject::gust_list_time(m.mtime()).to_string(),
+            ),
             Err(_) => (false, "gone".to_string(), String::new()),
         };
         let (old_dir, old_size, old_time) = facts(&c.existing);
@@ -8241,20 +8755,16 @@ impl qobject::DirModel {
                 gust_ops::trash::trash_capability(&c.existing, &t) == gust_core::location::Cap::Yes
             })
             .unwrap_or(false);
-        let verb = match p.req {
-            gust_ops::jobs::Request::Move { .. } => "move",
-            _ => "copy",
-        };
         // Offered only for a real folder landing on a real folder.
         let can_merge = gust_ops::merge::can_merge(&c.source, &c.existing);
-        QString::from(&format!(
+        format!(
             concat!(
                 "{{\"index\":{},\"count\":{},\"name\":{},\"isDir\":{},",
                 "\"existingSize\":{},\"existingTime\":{},\"incomingSize\":{},\"incomingTime\":{},",
                 "\"canReplace\":{},\"canMerge\":{},\"verb\":\"{}\",\"into\":{}}}"
             ),
-            i,
-            p.clashes.len(),
+            index,
+            count,
             Self::json_str(
                 &c.existing
                     .file_name()
@@ -8275,7 +8785,7 @@ impl qobject::DirModel {
                     .map(|d| d.display().to_string())
                     .unwrap_or_default()
             ),
-        ))
+        )
     }
 
     fn conflict_answer(mut self: Pin<&mut Self>, choice: &QString, all: bool) -> QString {
@@ -8287,9 +8797,17 @@ impl qobject::DirModel {
             "merge" => ConflictPolicy::Merge,
             other => return QString::from(&format!("unknown answer {other:?}")),
         };
+        if self.as_ref().job.is_some() {
+            self.conflict_cancel();
+            return QString::from("another operation is still running");
+        }
+        if self.as_ref().conflict_json().to_string() == NEEDS_ANSWERS {
+            return QString::from(NEEDS_ANSWERS);
+        }
         let Some(mut p) = self.as_mut().rust_mut().pending.take() else {
             return QString::from("nothing is waiting for an answer");
         };
+        p.display_cancel.cancel();
         let open: Vec<PathBuf> = p
             .clashes
             .iter()
@@ -8302,12 +8820,13 @@ impl qobject::DirModel {
         if p.clashes.iter().all(|c| p.answers.contains_key(&c.source)) {
             return self.launch(p);
         }
-        self.as_mut().rust_mut().pending = Some(p);
-        QString::from(NEEDS_ANSWERS)
+        self.show_transfer_conflict(p)
     }
 
     fn conflict_cancel(mut self: Pin<&mut Self>) {
-        self.as_mut().rust_mut().pending = None;
+        if let Some(pending) = self.as_mut().rust_mut().pending.take() {
+            pending.display_cancel.cancel();
+        }
     }
 
     // --- drag and drop ---------------------------------------------------
@@ -9211,24 +9730,195 @@ impl qobject::DirModel {
         QString::from(&keymap_json(p))
     }
 
-    fn new_file(mut self: Pin<&mut Self>, name: &QString) -> QString {
+    fn new_file(mut self: Pin<&mut Self>, name: &QString, ticket: i32) -> QString {
         if self.as_mut().refuse_pending_selection() {
             return QString::from("Selection is still being applied; wait and try again.");
         }
-        let Some(dir) = self.as_ref().key.as_path().map(|p| p.to_path_buf()) else {
+        let model = self.as_ref();
+        let Some(dir) = model
+            .key
+            .as_path()
+            .filter(|_| model.key == model.requested_key)
+            .map(Path::to_path_buf)
+        else {
             return QString::from("cannot create a file here");
         };
         let raw = std::ffi::OsString::from(name.to_string());
         if let Err(e) = gust_ops::recursive::validate_name(&raw) {
             return QString::from(&format!("{e}"));
         }
-        match gust_ops::create::new_empty_file(&dir, &raw) {
-            Ok(()) => {
-                self.as_mut().relist_focusing(raw);
-                QString::default()
-            }
-            Err(e) => QString::from(&e),
+        if self.as_ref().new_file_work.is_some() {
+            return QString::from("another operation is still running");
         }
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return QString::from("cannot create a file here");
+        };
+        let cancel = CancelToken::new();
+        let worker_cancel = cancel.clone();
+        let epoch = self.as_ref().navigation_epoch;
+        #[cfg(test)]
+        let before_io = self.as_mut().rust_mut().new_file_before_io.take();
+        let spawned = std::thread::Builder::new()
+            .name("gust-create-file".into())
+            .spawn(move || {
+                if worker_cancel.is_cancelled() {
+                    return;
+                }
+                #[cfg(test)]
+                if let Some(before_io) = before_io {
+                    before_io();
+                }
+                let result = gust_ops::create::new_empty_file(&dir, &raw);
+                let _ = thread.queue(move |mut model| {
+                    if worker_cancel.is_cancelled() || model.as_ref().navigation_epoch != epoch {
+                        return;
+                    }
+                    model.as_mut().rust_mut().new_file_work = None;
+                    if result.is_ok() {
+                        model.as_mut().relist_focusing(raw);
+                    }
+                    model.new_file_finished(
+                        ticket,
+                        QString::from(&result.err().unwrap_or_default()),
+                    );
+                });
+            });
+        if spawned.is_err() {
+            return QString::from("cannot create a file here");
+        }
+        self.as_mut().rust_mut().new_file_work = Some((ticket, cancel));
+        QString::default()
+    }
+
+    fn refresh_templates(mut self: Pin<&mut Self>) {
+        if admin_session() || chooser_session() || self.as_ref().templates_loading {
+            return;
+        }
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return;
+        };
+        let cancel = self.as_ref().template_cancel.clone();
+        let revision = self.as_ref().template_revision.wrapping_add(1);
+        self.as_mut().rust_mut().templates_loading = true;
+        let started = std::thread::Builder::new()
+            .name("gust-list-templates".into())
+            .spawn(move || {
+                let paths = user_templates(&cancel);
+                let rows: Vec<_> = paths
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, path)| {
+                        let name = path.file_name()?;
+                        Some(serde_json::json!({
+                            "label": gust_core::location::escape_for_display(name),
+                            "token": format!("{revision}:{index}"),
+                        }))
+                    })
+                    .collect();
+                let json = serde_json::Value::Array(rows).to_string();
+                let _ = thread.queue(move |mut model| {
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    model.as_mut().rust_mut().templates_loading = false;
+                    if paths == model.as_ref().template_paths {
+                        return;
+                    }
+                    {
+                        let mut state = model.as_mut().rust_mut();
+                        state.template_revision = revision;
+                        state.template_paths = paths;
+                    }
+                    model.as_mut().set_template_items(QString::from(&json));
+                });
+            });
+        if started.is_err() {
+            self.as_mut().rust_mut().templates_loading = false;
+        }
+    }
+
+    fn create_from_template(
+        mut self: Pin<&mut Self>,
+        token: &QString,
+        destination: &QString,
+        name: &QString,
+    ) -> QString {
+        let model = self.as_ref();
+        if admin_session() || chooser_session() || model.finding {
+            return QString::from("Templates are unavailable here.");
+        }
+        if model.template_creating {
+            return QString::from("A new file is already being created.");
+        }
+        let key = model.key.clone();
+        let destination = LocationKey::from_token(&destination.to_string());
+        let Some(dir) = key
+            .as_path()
+            .filter(|_| destination.as_ref() == Some(&key) && key == model.requested_key)
+            .map(Path::to_path_buf)
+        else {
+            return QString::from("The destination changed. Choose the template again.");
+        };
+        let token = token.to_string();
+        let Some(template) = token
+            .split_once(':')
+            .and_then(|(revision, index)| {
+                Some((revision.parse::<u64>().ok()?, index.parse::<usize>().ok()?))
+            })
+            .filter(|(revision, _)| *revision == model.template_revision)
+            .and_then(|(_, index)| model.template_paths.get(index))
+            .cloned()
+        else {
+            return QString::from("The templates changed. Choose the template again.");
+        };
+        let raw = std::ffi::OsString::from(name.to_string());
+        if let Err(error) = gust_ops::recursive::validate_name(&raw) {
+            return QString::from(&error.to_string());
+        }
+        let Some(thread) = model.qt_thread_handle() else {
+            return QString::from("Could not start creating the file.");
+        };
+        let cancel = model.template_cancel.clone();
+        let navigation_epoch = model.navigation_epoch;
+        let started = std::thread::Builder::new()
+            .name("gust-create-from-template".into())
+            .spawn(move || {
+                let timeout = std::time::Duration::from_secs(2);
+                let ready = std::iter::once(dir.as_path())
+                    .chain(template.parent())
+                    .all(|path| {
+                        !cancel.is_cancelled()
+                            && gust_core::stall::probe_if_risky(path, timeout).is_responsive()
+                    });
+                if cancel.is_cancelled() {
+                    return;
+                }
+                let result = if ready {
+                    gust_ops::create::new_from_template(&dir, &raw, &template)
+                } else {
+                    Err("The template or its destination is unavailable.".to_string())
+                };
+                let _ = thread.queue(move |mut model| {
+                    model.as_mut().rust_mut().template_creating = false;
+                    let shown = gust_core::location::escape_for_display(&raw);
+                    if result.is_ok()
+                        && model.as_ref().key == key
+                        && model.as_ref().requested_key == key
+                        && model.as_ref().navigation_epoch == navigation_epoch
+                    {
+                        model.as_mut().relist_focusing(raw);
+                    }
+                    model.as_mut().template_created(
+                        QString::from(&shown),
+                        QString::from(&result.err().unwrap_or_default()),
+                    );
+                });
+            });
+        if started.is_err() {
+            return QString::from("Could not start creating the file.");
+        }
+        self.as_mut().rust_mut().template_creating = true;
+        QString::default()
     }
 
     fn device_here(&self) -> QString {
@@ -9564,13 +10254,6 @@ impl qobject::DirModel {
 
     fn program_state(&self, row: i32) -> QString {
         match self.path_of_row(row) {
-            Some(path) => Self::program_state_at(&path),
-            None => QString::default(),
-        }
-    }
-
-    fn program_state_preview(&self) -> QString {
-        match self.preview_path() {
             Some(path) => Self::program_state_at(&path),
             None => QString::default(),
         }
@@ -10568,11 +11251,10 @@ impl qobject::DirModel {
                 QVariant::from(&QString::from(&s))
             }
             ROLE_MODIFIED => {
-                let s = match e.meta {
-                    Some(m) => human_time(m.mtime),
-                    None => "…".into(),
-                };
-                QVariant::from(&QString::from(&s))
+                let s = e
+                    .meta
+                    .map_or_else(|| QString::from("…"), |m| qobject::gust_list_time(m.mtime));
+                QVariant::from(&s)
             }
             ROLE_IS_DIR => QVariant::from(&(e.kind == EntryKind::Dir)),
             ROLE_IS_HIDDEN => QVariant::from(&e.is_hidden()),
@@ -10986,6 +11668,41 @@ fn delete_total_sentence(folders: u64, files: u64, bytes: u64, complete: bool) -
         ),
     };
     format!("{head} · {}", human_size(bytes))
+}
+
+#[cfg(test)]
+mod empty_trash_message_tests {
+    use super::qobject::DirModel;
+    use gust_ops::trash::EmptyTrashOutcome;
+
+    #[test]
+    fn success_reports_completed_and_unchecked_items_only() {
+        let outcome = EmptyTrashOutcome {
+            items_completed: 3,
+            retained_entries: 1,
+            information_retained: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            DirModel::empty_trash_success_message(outcome),
+            "Emptied 3 items."
+        );
+        assert_eq!(
+            DirModel::empty_trash_success_message(EmptyTrashOutcome {
+                items_completed: 1,
+                unchecked_items: 1,
+                ..outcome
+            }),
+            "Emptied 1 item. 1 item could not be checked and was kept."
+        );
+        assert_eq!(
+            DirModel::empty_trash_success_message(EmptyTrashOutcome {
+                unchecked_items: 2,
+                ..outcome
+            }),
+            "Emptied 3 items. 2 items could not be checked and were kept."
+        );
+    }
 }
 
 #[cfg(test)]

@@ -23,6 +23,7 @@ Item {
 
     signal activated(int row)
     signal selectionTouched()
+    signal scrollObserved()
     signal dragBegan()
     signal dropPreview(string text)
     signal dropFailed(var owner, string message)
@@ -53,7 +54,7 @@ Item {
                                        || columnsView.dragActive || outward.Drag.active
     /// A selection band is being drawn: its rectangle maps to rows by
     /// position, so they must not move until the button is let go.
-    readonly property bool bandActive: rowsView.bandActive || gridView.bandActive
+    readonly property bool bandActive: rowsView.bandActive || gridView.bandActive || columnsView.bandActive
     readonly property real edgeWidth: Math.round(Math.max(Tokens.rowHeight * 4, pane.width * 0.12))
 
     /// The view the user is looking at, for focus and page-step maths.
@@ -87,6 +88,7 @@ Item {
         model: pane.model
         onActivated: (r) => pane.activated(r)
         onSelectionTouched: pane.selectionTouched()
+        onScrollObserved: pane.scrollObserved()
         onDragStarted: (r) => pane.startDrag(rowsView, r)
         // Say what a drop would do BEFORE the button is released, so the
         // operation and destination are never a surprise.
@@ -135,6 +137,7 @@ Item {
         model: pane.model
         onActivated: (r) => pane.activated(r)
         onSelectionTouched: pane.selectionTouched()
+        onScrollObserved: pane.scrollObserved()
         onDragStarted: (r) => pane.startDrag(columnsView, r)
         onDropMovedOver: (r) => {
             if (!pane.model) return

@@ -6,8 +6,10 @@ import com.gust.app
 FocusScope {
     id: root
     required property var model
+    readonly property bool bandActive: columnBand.pressed
     signal activated(int row)
     signal selectionTouched()
+    signal scrollObserved()
     // Declared so every view exposes the same drag contract, even where the
     // gesture is not wired yet: a handler assigned to a missing signal stops
     // the whole app from starting.
@@ -112,6 +114,11 @@ FocusScope {
 
     /// How far the list is scrolled, in pixels (qa).
     function scrollTop() { return Math.round(list.contentY - list.originY) }
+    function scrollbarMetrics() {
+        return { current: currentScroll.geometry(), parent: parentScroll.geometry(),
+                 preview: peekList.visible ? peekScroll.geometry() : textScroll.geometry() }
+    }
+    function bandGutterX() { return list.mapToItem(null, Tokens.spaceXs / 2, 0).x }
     /// What each of the first rows shows for an icon (qa).
     function iconInfo() {
         const out = []
@@ -246,6 +253,11 @@ FocusScope {
                     height: parent.height
                     color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
                 }
+                ScrollIndicator {
+                    id: parentScroll
+                    target: parentList
+                    onOffsetChanged: root.scrollObserved()
+                }
             }
 
             // Current column.
@@ -274,9 +286,11 @@ FocusScope {
 
                     delegate: Rectangle {
                         property bool iconShown: colIcon.visible
-                        width: list.width
+                        x: Tokens.spaceXs
+                        width: list.width - x
                         height: Tokens.rowHeight
-                        color: ListView.isCurrentItem
+                        color: isSelected ? Tokens.withAlpha(Tokens.selectedBackground, Tokens.selectedAlpha)
+                               : ListView.isCurrentItem
                                ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.14))
                                : "transparent"
 
@@ -390,8 +404,16 @@ FocusScope {
                                     root.contextRequested(index, g.x, g.y)
                                     return
                                 }
-                                if (root.clickSelects) root.model.sel_only(index)
-                                else root.model.focus_row(index)
+                                if (mouse.modifiers & Qt.ControlModifier)
+                                    root.model.sel_toggle(index)
+                                else if (mouse.modifiers & Qt.ShiftModifier)
+                                    root.model.sel_range_to(index)
+                                else if (root.clickSelects)
+                                    root.model.sel_only(index)
+                                else {
+                                    root.model.sel_clear()
+                                    root.model.focus_row(index)
+                                }
                                 root.selectionTouched()
                             }
                             onDoubleClicked: root.activated(index)
@@ -399,6 +421,8 @@ FocusScope {
 
                         Accessible.role: Accessible.ListItem
                         Accessible.name: name + (isDir ? ", folder" : ", file")
+                        Accessible.selectable: true
+                        Accessible.selected: isSelected || ListView.isCurrentItem
                     }
                 }
 
@@ -407,6 +431,22 @@ FocusScope {
                     width: Tokens.borderWidth
                     height: parent.height
                     color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                }
+                RubberBand {
+                    id: columnBand
+                    anchors.fill: list
+                    z: 1
+                    view: list
+                    model: root.model
+                    leadingGutter: Tokens.spaceXs
+                    cellWidth: list.width
+                    cellHeight: Tokens.rowHeight
+                    onBandChanged: root.selectionTouched()
+                }
+                ScrollIndicator {
+                    id: currentScroll
+                    target: list
+                    onOffsetChanged: root.scrollObserved()
                 }
             }
 
@@ -513,9 +553,15 @@ FocusScope {
                         }
                     }
                 }
+                ScrollIndicator {
+                    id: peekScroll
+                    target: peekList
+                    onOffsetChanged: root.scrollObserved()
+                }
 
                 // File: first lines of text, or why there is no preview.
                 Flickable {
+                    id: peekTextScroll
                     visible: parent.peek && parent.peek.kind === "file"
                     anchors.top: prevHead.bottom
                     anchors.topMargin: Tokens.spaceSm
@@ -540,6 +586,11 @@ FocusScope {
                         textFormat: Text.PlainText
                         wrapMode: p && p.lines && p.lines.length > 0 ? Text.NoWrap : Text.Wrap
                     }
+                }
+                ScrollIndicator {
+                    id: textScroll
+                    target: peekTextScroll
+                    onOffsetChanged: root.scrollObserved()
                 }
             }
         }

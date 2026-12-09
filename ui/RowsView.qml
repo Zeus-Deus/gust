@@ -7,6 +7,7 @@ FocusScope {
     required property var model
     signal activated(int row)
     signal selectionTouched()
+    signal scrollObserved()
     // Drag and drop. The view owns the gesture; Main.qml owns the policy.
     signal dragStarted(int row)
     signal dropMovedOver(int row)
@@ -48,6 +49,15 @@ FocusScope {
 
     /// How far the list is scrolled, in pixels (qa).
     function scrollTop() { return Math.round(list.contentY - list.originY) }
+    function scrollbarMetrics() { return { current: rowsScroll.geometry() } }
+    function modifiedLabels() {
+        const out = {}
+        for (let i = 0; i < Math.min(list.count, 24); i++) {
+            const row = list.itemAtIndex(i)
+            if (row) out[root.model.entry_name(i)] = row.modifiedLabel
+        }
+        return out
+    }
     /// What each of the first rows shows for an icon (qa).
     function iconInfo() {
         const out = []
@@ -275,6 +285,7 @@ FocusScope {
                 delegate: Rectangle {
                     id: rowItem
                     property bool iconShown: rowIcon.visible
+                    property alias modifiedLabel: modText.text
                     width: list.width
                     height: Tokens.rowHeight
                     // Three distinct states: selected (band), cursor (bar),
@@ -528,7 +539,11 @@ FocusScope {
 
         // Sibling of the ListView, not a child: a child would scroll with the
         // content and be clipped.
-        ScrollIndicator { target: list }
+        ScrollIndicator {
+            id: rowsScroll
+            target: list
+            onOffsetChanged: root.scrollObserved()
+        }
 
         // Drag on empty space draws a selection band (Nautilus, Dolphin).
         RubberBand {

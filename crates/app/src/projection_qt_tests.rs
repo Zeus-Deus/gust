@@ -321,7 +321,226 @@ fn actual_qt_navigation_layout_persistent_mapping_metadata_and_hold() {
     model.pin_mut().stop_watch();
     drop(model);
     app.process_events();
+    quick_look_facts_are_async_and_ignore_superseded_reads(app, &fixture);
     smb_consent_survives_same_folder_reload_and_is_discarded_on_navigation(app, &fixture);
+    empty_file_worker_remains_responsive(app, &fixture);
+    conflict_metadata_worker_remains_responsive(app, &fixture);
+}
+
+struct IoGate {
+    entered: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+fn block_io() -> (Box<dyn FnOnce() + Send>, IoGate) {
+    let (enter, entered) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let hook = Box::new(move || {
+        enter.send(()).unwrap();
+        resume.recv_timeout(Duration::from_secs(8)).unwrap();
+    });
+    (hook, IoGate { entered, release })
+}
+
+fn empty_file_worker_remains_responsive(app: &QCoreApplication, fixture: &Fixture) {
+    let origin = fixture.0.join("create-worker");
+    let other = fixture.0.join("b");
+    std::fs::create_dir(&origin).unwrap();
+    let mut model = qobject::gust_test_new_model();
+    model.pin_mut().navigate_path(origin.clone());
+    wait(app, &model, |m| {
+        m.settled && m.key == LocationKey::local(&origin)
+    });
+    let replies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let output = replies.clone();
+    let _finished = model
+        .pin_mut()
+        .on_new_file_finished(move |_, ticket, error| {
+            output.lock().unwrap().push((ticket, error.to_string()));
+        });
+
+    let (hook, gate) = block_io();
+    model.pin_mut().rust_mut().new_file_before_io = Some(hook);
+    let timer = Instant::now();
+    assert!(model
+        .pin_mut()
+        .new_file(&QString::from("blank.txt"), 1)
+        .is_empty());
+    assert!(
+        timer.elapsed() < Duration::from_secs(1),
+        "creation blocked Qt"
+    );
+    gate.entered.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(!origin.join("blank.txt").exists());
+    app.process_events();
+    assert!(replies.lock().unwrap().is_empty());
+    gate.release.send(()).unwrap();
+    wait(app, &model, |m| {
+        m.entry_at(m.cursor).is_some_and(|e| e.name == "blank.txt")
+            && replies.lock().unwrap().len() == 1
+    });
+    assert_eq!(std::fs::read(origin.join("blank.txt")).unwrap(), b"");
+    assert_eq!(replies.lock().unwrap()[0], (1, String::new()));
+
+    let (hook, gate) = block_io();
+    model.pin_mut().rust_mut().new_file_before_io = Some(hook);
+    assert!(model
+        .pin_mut()
+        .new_file(&QString::from("old-folder.txt"), 2)
+        .is_empty());
+    gate.entered.recv_timeout(Duration::from_secs(3)).unwrap();
+    let token = model.new_file_work.as_ref().unwrap().1.clone();
+    model.pin_mut().navigate_path(other.clone());
+    wait(app, &model, |m| {
+        m.settled && m.key == LocationKey::local(&other)
+    });
+    assert!(token.is_cancelled());
+    gate.release.send(()).unwrap();
+    wait(app, &model, |_| origin.join("old-folder.txt").exists());
+    assert!(!other.join("old-folder.txt").exists());
+    // A fresh completion gives Qt a chance to drain the earlier worker reply.
+    assert!(model
+        .pin_mut()
+        .new_file(&QString::from("fresh.txt"), 3)
+        .is_empty());
+    wait(app, &model, |_| {
+        replies
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(ticket, _)| *ticket == 3)
+    });
+    assert_eq!(
+        *replies.lock().unwrap(),
+        [(1, String::new()), (3, String::new())]
+    );
+    model.pin_mut().stop_watch();
+}
+
+fn conflict_metadata_worker_remains_responsive(app: &QCoreApplication, fixture: &Fixture) {
+    let incoming = fixture.0.join("incoming-worker");
+    let dest = fixture.0.join("dest-worker");
+    std::fs::create_dir(&incoming).unwrap();
+    std::fs::create_dir(&dest).unwrap();
+    let source = incoming.join("same.txt");
+    let existing = dest.join("same.txt");
+    std::fs::write(&source, b"incoming").unwrap();
+    std::fs::write(&existing, b"old").unwrap();
+    let request = || gust_ops::jobs::Request::Copy {
+        sources: vec![source.clone()],
+        dest_dir: dest.clone(),
+    };
+    let mut model = qobject::gust_test_new_model();
+    model.pin_mut().navigate_path(dest.clone());
+    wait(app, &model, |m| {
+        m.settled && m.key == LocationKey::local(&dest)
+    });
+    let (hook, gate) = block_io();
+    model.pin_mut().rust_mut().conflict_before_io = Some(hook);
+    let timer = Instant::now();
+    assert_eq!(
+        model.pin_mut().begin_transfer(request(), false).to_string(),
+        NEEDS_ANSWERS
+    );
+    assert_eq!(model.conflict_json().to_string(), NEEDS_ANSWERS);
+    assert!(
+        timer.elapsed() < Duration::from_secs(1),
+        "conflict metadata blocked Qt"
+    );
+    gate.entered.recv_timeout(Duration::from_secs(3)).unwrap();
+    app.process_events();
+    assert_eq!(model.conflict_json().to_string(), NEEDS_ANSWERS);
+    gate.release.send(()).unwrap();
+    wait(app, &model, |m| {
+        m.conflict_json().to_string().starts_with('{')
+    });
+    let display: serde_json::Value =
+        serde_json::from_str(&model.conflict_json().to_string()).unwrap();
+    assert_eq!(display["name"], "same.txt");
+    assert_eq!(display["existingSize"], "3 B");
+    assert_eq!(display["incomingSize"], "8 B");
+    model.pin_mut().conflict_cancel();
+
+    let (hook, gate) = block_io();
+    model.pin_mut().rust_mut().conflict_before_io = Some(hook);
+    assert_eq!(
+        model.pin_mut().begin_transfer(request(), false).to_string(),
+        NEEDS_ANSWERS
+    );
+    gate.entered.recv_timeout(Duration::from_secs(3)).unwrap();
+    let token = model.pending.as_ref().unwrap().display_cancel.clone();
+    let other = fixture.0.join("b");
+    model.pin_mut().navigate_path(other.clone());
+    wait(app, &model, |m| {
+        m.settled && m.key == LocationKey::local(&other)
+    });
+    assert!(token.is_cancelled());
+    gate.release.send(()).unwrap();
+    app.process_events();
+    assert!(model.conflict_json().is_empty());
+    assert_eq!(std::fs::read(existing).unwrap(), b"old");
+    model.pin_mut().stop_watch();
+}
+
+fn quick_look_facts_are_async_and_ignore_superseded_reads(
+    app: &QCoreApplication,
+    fixture: &Fixture,
+) {
+    let dir = fixture.0.join("quick-look-facts");
+    std::fs::create_dir(&dir).unwrap();
+    let first = dir.join("first.txt");
+    std::fs::write(&first, "old first file\n").unwrap();
+    std::fs::write(dir.join("second.txt"), "second file\n").unwrap();
+    let mut model = qobject::gust_test_new_model();
+    model.pin_mut().navigate_path(dir);
+    wait(app, &model, |m| m.settled && m.count == 2);
+    assert_eq!(model.path_of_row(0).as_ref(), Some(&first));
+
+    let facts = |model: &qobject::DirModel| {
+        serde_json::from_str::<serde_json::Value>(&model.peek_facts.to_string()).unwrap_or_default()
+    };
+    let seed: serde_json::Value = serde_json::from_str(&model.peek_row(0).to_string()).unwrap();
+    assert_eq!(seed["name"], "first.txt");
+    assert_eq!(seed["loading"], true);
+    assert!(seed.get("lines").is_none());
+
+    let ui_thread = std::thread::current().id();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    model.pin_mut().preview_track(0);
+    let stale = model
+        .pin_mut()
+        .start_peek_facts(move |path, contents, show_program| {
+            assert_ne!(
+                std::thread::current().id(),
+                ui_thread,
+                "Quick Look read ran on the GUI thread"
+            );
+            let json = qobject::DirModel::peek_json(path, contents, show_program);
+            started_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            json
+        })
+        .unwrap();
+    started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // We can select another row and receive its facts while the first
+    // worker is still held. Returning to the first path requires new facts.
+    model.pin_mut().preview_track(1);
+    model.pin_mut().request_peek_facts();
+    wait(app, &model, |m| facts(m)["lines"][0] == "second file");
+    assert_eq!(facts(&model)["kindWords"], "Plain text");
+
+    std::fs::write(&first, "fresh first file\n").unwrap();
+    model.pin_mut().preview_track(0);
+    model.pin_mut().request_peek_facts();
+    wait(app, &model, |m| facts(m)["lines"][0] == "fresh first file");
+    release_tx.send(()).unwrap();
+    stale.join().unwrap();
+    app.process_events();
+    assert_eq!(facts(&model)["lines"][0], "fresh first file");
+    model.pin_mut().preview_track(-1);
+    model.pin_mut().stop_watch();
 }
 
 // Keep one QCoreApplication for the real QObject tests in this process.

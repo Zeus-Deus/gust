@@ -137,6 +137,164 @@ pub fn parse_address(text: &str, kind: ShareKind) -> Result<Share, ShareError> {
     })
 }
 
+/// An explicit SMB server address, as opposed to a mountable share URI.
+pub fn browse_server(text: &str) -> Option<String> {
+    let unified = text.trim().replace('\\', "/");
+    let server = if let Some((scheme, rest)) = unified.split_once("://") {
+        if !scheme.eq_ignore_ascii_case("smb") {
+            return None;
+        }
+        rest
+    } else {
+        unified.trim_start_matches('/')
+    }
+    .trim_end_matches('/');
+    let valid = if let Some(literal) = server.strip_prefix('[') {
+        literal.split_once(']').is_some_and(|(address, port)| {
+            address.parse::<std::net::Ipv6Addr>().is_ok()
+                && (port.is_empty() || port.strip_prefix(':').is_some_and(valid_port))
+        })
+    } else {
+        let (host, port) = server.split_once(':').unwrap_or((server, ""));
+        !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            && (host == server || valid_port(port))
+    };
+    valid.then(|| server.to_string())
+}
+
+fn valid_port(port: &str) -> bool {
+    port.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ShareChoice {
+    pub name: String,
+    pub uri: String,
+}
+
+/// Ask GIO for one server's shares. Passwords are private to the mount
+/// conversation and are discarded before listing.
+pub fn list_shares(
+    server: &str,
+    credentials: Option<(&str, &str, String)>,
+    ctx: &crate::helper::CallContext<'_>,
+) -> Result<Vec<ShareChoice>, ShareError> {
+    list_shares_with(server, credentials, ctx, || Command::new("gio"))
+}
+
+fn list_shares_with(
+    server: &str,
+    credentials: Option<(&str, &str, String)>,
+    ctx: &crate::helper::CallContext<'_>,
+    command: impl Fn() -> Command,
+) -> Result<Vec<ShareChoice>, ShareError> {
+    use crate::helper::{self, CallContext};
+    if browse_server(server).as_deref() != Some(server) {
+        return Err(ShareError::Refused("Enter an SMB server address.".into()));
+    }
+    let started = Instant::now();
+    let remaining = || CallContext {
+        cancel: ctx.cancel,
+        timeout: ctx.timeout.saturating_sub(started.elapsed()),
+    };
+    let run = |cmd, input: &[u8]| {
+        helper::run(cmd, input, &remaining()).map_err(|error| {
+            if error.code == helper::ErrorCode::MissingHelper {
+                ShareError::NoGvfs
+            } else {
+                ShareError::Refused(error.message)
+            }
+        })
+    };
+    let uri = format!("smb://{server}/");
+    let mut mount = command();
+    mount.env("LC_ALL", "C").arg("mount");
+    let guest = credentials.is_none();
+    let input = match credentials {
+        None => {
+            mount.arg("--anonymous");
+            String::new()
+        }
+        Some((user, domain, password)) => {
+            if [user, domain, password.as_str()]
+                .iter()
+                .any(|field| field.contains(['\n', '\r', '\0']))
+            {
+                return Err(ShareError::AuthFailed);
+            }
+            format!("{user}\n{domain}\n{password}\n")
+        }
+    };
+    mount.arg(&uri);
+    let output = run(mount, input.as_bytes())?;
+    drop(input);
+    if !output.status.success() {
+        let last = String::from_utf8_lossy(&output.stderr);
+        if !last.trim_end().ends_with(": Location is already mounted") {
+            // With EOF on stdin the only stdout on a refused guest mount
+            // comes from GIO's auth exchange, regardless of its language.
+            if !guest
+                || !output.stdout.is_empty()
+                || last.trim_end().ends_with(": Anonymous access denied")
+                || matches!(classify(&last), ShareError::AuthFailed)
+            {
+                return Err(ShareError::AuthFailed);
+            }
+            return Err(ShareError::Refused(
+                "The server's shared folders could not be opened.".into(),
+            ));
+        }
+    }
+    let mut list = command();
+    list.env("LC_ALL", "C").args(["list", "-u", "-l", &uri]);
+    let output = run(list, &[])?;
+    if !output.status.success() {
+        return Err(ShareError::Refused(
+            "The server's shared folders could not be listed.".into(),
+        ));
+    }
+    let mut entries: Vec<_> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| parse_share_choice(server, line))
+        .collect();
+    entries.sort_unstable_by(|a, b| a.name.cmp(&b.name).then_with(|| a.uri.cmp(&b.uri)));
+    entries.dedup_by(|a, b| a.uri == b.uri);
+    Ok(entries)
+}
+
+fn parse_share_choice(server: &str, line: &str) -> Option<ShareChoice> {
+    let (uri, attrs) = line.split_once('\t')?;
+    if !attrs.ends_with("\t(mountable)") {
+        return None;
+    }
+    let (host, share) = uri.strip_prefix("smb://")?.split_once('/')?;
+    if !host.eq_ignore_ascii_case(server) || share.is_empty() || share.contains(['/', '#', '?']) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let mut rest = share.as_bytes();
+    while let Some((&byte, suffix)) = rest.split_first() {
+        if byte == b'%' {
+            let hex = std::str::from_utf8(suffix.get(..2)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            rest = &suffix[2..];
+        } else {
+            bytes.push(byte);
+            rest = suffix;
+        }
+    }
+    if bytes == b"." || bytes == b".." || bytes.iter().any(|&b| matches!(b, 0 | b'/' | b'\\')) {
+        return None;
+    }
+    Some(ShareChoice {
+        name: gust_core::location::escape_for_display(std::ffi::OsStr::from_bytes(&bytes)),
+        uri: format!("smb://{server}/{share}"),
+    })
+}
+
 impl Share {
     /// The URI GIO mounts. The username is NOT put in the URI even when
     /// known: it belongs in the credential exchange, not in a string that
@@ -484,6 +642,100 @@ pub fn unmount(share: &Share) -> Result<(), ShareError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browse_smb_server_with_stub_gio() {
+        use crate::helper::CallContext;
+        use gust_core::CancelToken;
+        use std::os::unix::fs::PermissionsExt;
+
+        const STUB: &str = r#"#!/bin/sh
+case "$*" in
+    'mount --anonymous smb://nas/')
+        case "$STUB_MODE" in
+            auth) printf '%s\n' 'Identifiants requis'; exit 1 ;;
+            stall) exec /usr/bin/sleep 10 ;;
+        esac
+        ;;
+    'mount smb://nas/')
+        IFS= read -r user && IFS= read -r domain && IFS= read -r pass || exit 2
+        test "$user:$domain:$pass" = "reader:work:fixture" || exit 3
+        ;;
+    'list -u -l smb://nas/')
+        printf '%s\t0\t(mountable)\n' 'smb://nas/Release%20Notes' 'smb://nas/Guest' \
+            'smb://evil/Share' 'smb://nas/%2E%2e' 'smb://nas/one%2fother'
+        printf '%s\t0\t(shortcut)\n' 'smb://nas/AnotherHost'
+        ;;
+    *) exit 4 ;;
+esac
+"#;
+        let root = std::env::temp_dir().join(format!("gust-share-list-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let executable = root.join("gio");
+        std::fs::write(&executable, STUB).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Resolve gio on a private PATH without changing the environment of
+        // parallel tests or launching a real GIO command.
+        let command = |mode: &str| {
+            let mut gio = Command::new("/bin/sh");
+            gio.args(["-c", "exec gio \"$@\"", "gio"])
+                .env("PATH", &root)
+                .env("STUB_MODE", mode);
+            gio
+        };
+
+        let cancel = CancelToken::new();
+        let ctx = CallContext {
+            cancel: &cancel,
+            timeout: Duration::from_secs(2),
+        };
+        let expected = vec![
+            ShareChoice {
+                name: "Guest".into(),
+                uri: "smb://nas/Guest".into(),
+            },
+            ShareChoice {
+                name: "Release Notes".into(),
+                uri: "smb://nas/Release%20Notes".into(),
+            },
+        ];
+        for address in ["nas", "smb://nas/"] {
+            let server = browse_server(address).unwrap();
+            assert_eq!(
+                list_shares_with(&server, None, &ctx, || command("guest")).unwrap(),
+                expected
+            );
+        }
+        assert_eq!(browse_server("smb://nas/Guest"), None);
+        assert_eq!(browse_server("nfs://nas/"), None);
+        assert_eq!(browse_server("smb://nas@other/"), None);
+        assert_eq!(
+            list_shares_with("nas", None, &ctx, || command("auth")),
+            Err(ShareError::AuthFailed)
+        );
+        let credentials = Some(("reader", "work", "fixture".into()));
+        assert_eq!(
+            list_shares_with("nas", credentials, &ctx, || command("auth")),
+            Ok(expected)
+        );
+
+        let short = CallContext {
+            cancel: &cancel,
+            timeout: Duration::from_millis(100),
+        };
+        let started = Instant::now();
+        assert!(list_shares_with("nas", None, &short, || command("stall")).is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        std::thread::scope(|scope| {
+            let browse = scope.spawn(|| list_shares_with("nas", None, &ctx, || command("stall")));
+            std::thread::sleep(Duration::from_millis(35));
+            cancel.cancel();
+            assert!(
+                matches!(browse.join().unwrap(), Err(ShareError::Refused(message)) if message.starts_with("Cancelled."))
+            );
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     use super::*;
 
     #[test]

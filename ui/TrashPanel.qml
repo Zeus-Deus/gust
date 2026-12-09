@@ -110,10 +110,12 @@ Item {
             Text {
                 id: statusLine
                 textFormat: Text.PlainText
+                visible: text !== ""
                 text: root.emptyProgress !== "" ? root.emptyProgress
                       : root.loading ? qsTr("Loading Trash…")
                       : root.restoring ? qsTr("Restoring…")
-                      : root.items.length === 0 && root.error === "" ? qsTr("The Trash is empty")
+                      : root.items.length === 0 && root.error === ""
+                        ? (root.operationResult === "" ? qsTr("The Trash is empty") : "")
                       : root.items.length === 1 ? qsTr("1 item") : qsTr("%1 items").arg(root.items.length)
                 color: Tokens.foregroundDim
                 font.family: Tokens.fontFamily
