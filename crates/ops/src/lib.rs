@@ -11,6 +11,7 @@ pub mod create;
 mod creation_stage;
 pub mod engine;
 pub mod fat;
+pub(crate) mod fs_identity;
 pub mod history;
 mod history_tree;
 pub mod jobs;

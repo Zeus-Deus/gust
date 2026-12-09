@@ -3694,6 +3694,17 @@ private storage. Home Trash remains preferred on its filesystem; cross-volume
 copy/delete and permanent-delete fallbacks are never substituted. Layout and
 relative volume restore paths follow the freedesktop Trash specification.
 
+Native Trash information records retain the mode and the descriptor's Linux
+`statfs` filesystem ID alongside the existing inode, size and nanosecond mtime.
+A change in the anonymous device number alone is admitted when the slot and
+Trash directory are still on the same rename domain and both agree with this
+persisted filesystem ID. Older records lack both fields. Their compatibility
+exception is limited to anonymous Btrfs device numbers and requires matching
+current slot/Trash filesystem IDs and device numbers, plus all recorded
+non-device fields. A legacy record cannot attest historical mode or filesystem
+identity. Once admitted, the receipt uses the current exact identities for all
+restore, deletion and in-process undo checks.
+
 `TrashLocation { trash, topdir }` provides list, trash_path, receipt_named and
 restore. TrashReceipt retains the byte slot, location, exact data/info
 identities and full subtree; APP holds it behind an opaque ID. QML does not
@@ -3886,8 +3897,11 @@ never return a confirmed prefix. Duplicate or overlapping locations refuse.
 Every files/info entry is enumerated; eligible pairs retain complete original
 receipts and no-follow same-mount inventories. Unpaired entries and any root
 containing reserved Gust recovery names are retained and counted, not swept.
-A paired item that cannot be completely admitted refuses preparation. Original
-restore-parent paths are not opened just to permanently discard Trash data.
+An individually unverifiable pair stays at its public names and is counted
+separately as an unchecked item. It gives no deletion authority. Cancellation,
+inventory limits and mount or scope uncertainty still refuse preparation.
+Original restore-parent paths are not opened just to permanently discard Trash
+data.
 
 The caller retains the plan behind an opaque ID and obtains an explicit
 irreversible confirmation of its item/descendant counts and retained evidence.
