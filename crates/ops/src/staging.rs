@@ -6,11 +6,12 @@
 //! no process 999999 exists. PIDs are also recycled, and a remote filesystem's
 //! PIDs mean nothing locally.
 //!
-//! So ownership is recorded BEFORE the staging file is created, in a private
-//! per-boot directory, and revalidated against the exact object (device +
-//! inode) before anything is removed. No record, no removal — the file is
-//! left alone and reported instead.
+//! Ownership is reserved before creating the stage. The private claim store
+//! survives reboot, and recovery verifies the recorded object before removing
+//! a stage.
 
+use crate::fs_identity::FilesystemIdentity;
+use rustix::fd::BorrowedFd;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -37,6 +38,51 @@ fn decode_path(hex: &str) -> Option<PathBuf> {
     Some(std::ffi::OsString::from_vec(decoded?).into())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RecoveryIdentity {
+    filesystem: FilesystemIdentity,
+    birth: Option<(i64, u32)>,
+    size: u64,
+    complete_size: Option<u64>,
+}
+
+impl RecoveryIdentity {
+    fn read(fd: BorrowedFd<'_>, st: &rustix::fs::Stat, complete_size: Option<u64>) -> Option<Self> {
+        Some(Self {
+            filesystem: FilesystemIdentity::read(fd).ok()??,
+            birth: stage_birth(fd),
+            size: u64::try_from(st.st_size).ok()?,
+            complete_size,
+        })
+    }
+
+    fn matches(self, fd: BorrowedFd<'_>, st: &rustix::fs::Stat) -> bool {
+        let size = u64::try_from(st.st_size).ok();
+        (size == Some(self.size)
+            || self
+                .complete_size
+                .is_some_and(|expected| size == Some(expected)))
+            && self
+                .birth
+                .is_some_and(|birth| stage_birth(fd) == Some(birth))
+            && FilesystemIdentity::read(fd).ok().flatten() == Some(self.filesystem)
+    }
+}
+
+fn stage_birth(fd: BorrowedFd<'_>) -> Option<(i64, u32)> {
+    use rustix::fs::{statx, AtFlags, StatxFlags};
+    let st = statx(
+        fd,
+        "",
+        AtFlags::EMPTY_PATH | AtFlags::STATX_DONT_SYNC,
+        StatxFlags::BTIME,
+    )
+    .ok()?;
+    (st.stx_mask & StatxFlags::BTIME.bits() != 0)
+        .then_some((st.stx_btime.tv_sec, st.stx_btime.tv_nsec))
+}
+
 /// One staging file this process created and has not yet committed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagingClaim {
@@ -58,6 +104,7 @@ pub struct StagingClaim {
     pub net: bool,
     /// Bytes written before alias cleanup failed; diagnostic, not ownership proof.
     pub written: u64,
+    recovery: Option<RecoveryIdentity>,
 }
 
 /// Where claims live: private, per-user, and outside any directory Gust
@@ -131,6 +178,7 @@ fn write_initial(path: &Path, dir: &Path, boot: String, sync: bool) -> std::io::
         since: 0,
         net: true,
         written: 0,
+        recovery: None,
     };
     use std::os::unix::fs::OpenOptionsExt;
     let mut f = fs::OpenOptions::new()
@@ -269,7 +317,9 @@ impl ClaimBatch {
         &self,
         claim: &Path,
         stage: &Path,
+        fd: BorrowedFd<'_>,
         st: &rustix::fs::Stat,
+        complete_size: u64,
     ) -> std::io::Result<ClaimUpdate> {
         check_confirmation_fault()?;
         ClaimUpdate::prepare(
@@ -283,6 +333,7 @@ impl ClaimBatch {
                 since: st.st_mtime,
                 net: false,
                 written: 0,
+                recovery: RecoveryIdentity::read(fd, st, Some(complete_size)),
             },
             false,
         )
@@ -303,9 +354,10 @@ impl ClaimBatch {
 }
 
 fn write_record(f: &mut fs::File, c: &StagingClaim) -> std::io::Result<()> {
+    let version = if c.recovery.is_some() { 3 } else { 2 };
     writeln!(
         f,
-        "version=2\npath_hex={}\nboot={}\npid={}\ndev={}\nino={}\nsince={}\nnet={}\nwritten={}",
+        "version={version}\npath_hex={}\nboot={}\npid={}\ndev={}\nino={}\nsince={}\nnet={}\nwritten={}",
         encode_path(&c.path),
         c.boot_id,
         c.pid,
@@ -314,7 +366,11 @@ fn write_record(f: &mut fs::File, c: &StagingClaim) -> std::io::Result<()> {
         c.since,
         u8::from(c.net),
         c.written
-    )
+    )?;
+    if let Some(recovery) = c.recovery {
+        writeln!(f, "recovery={}", serde_json::to_string(&recovery)?)?;
+    }
+    Ok(())
 }
 
 /// Complete a claim with the identity of the file actually created.
@@ -335,17 +391,22 @@ pub(crate) fn confirm_at(
         rustix::fs::OFlags::PATH | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
         rustix::fs::Mode::empty(),
     )?;
-    confirm_file(claim_path, staged, &fd)
+    confirm_file(claim_path, staged, &fd, None)
 }
 
 pub(crate) fn confirm_file(
     claim_path: &Path,
     staged: &Path,
     fd: impl rustix::fd::AsFd,
+    complete_size: Option<u64>,
 ) -> std::io::Result<()> {
     check_confirmation_fault()?;
     let st = rustix::fs::fstat(&fd)?;
-    let net = crate::anchor::fstype_for_fd(&fd).is_none_or(|t| gust_core::stall::can_stall(&t));
+    let kind = crate::anchor::fstype_for_fd(&fd);
+    let net = kind.as_deref().is_none_or(gust_core::stall::can_stall);
+    let recovery = crate::source_read::local_filesystem(kind.as_deref())
+        .then(|| RecoveryIdentity::read(fd.as_fd(), &st, complete_size))
+        .flatten();
     write_claim(&StagingClaim {
         path: staged.to_path_buf(),
         dev: st.st_dev,
@@ -356,6 +417,7 @@ pub(crate) fn confirm_file(
         since: st.st_mtime,
         net,
         written: 0,
+        recovery,
     })
 }
 
@@ -388,12 +450,48 @@ pub fn describes(c: &StagingClaim, md: &fs::Metadata) -> bool {
     !c.net && c.dev != 0 && c.ino != 0 && md.dev() == c.dev && md.ino() == c.ino
 }
 
+impl StagingClaim {
+    pub(crate) fn previous_boot(&self, boot: &str) -> bool {
+        self.boot_id != boot && self.boot_id != "unknown-boot" && boot != "unknown-boot"
+    }
+
+    pub(crate) fn owns_stage(&self, boot: &str, fd: BorrowedFd<'_>, st: &rustix::fs::Stat) -> bool {
+        if self.net || self.dev == 0 || self.ino == 0 || self.ino != st.st_ino {
+            return false;
+        }
+        if self.boot_id == boot && boot != "unknown-boot" {
+            return self.dev == st.st_dev;
+        }
+        self.previous_boot(boot) && self.recovery.is_some_and(|id| id.matches(fd, st))
+    }
+
+    pub(crate) fn missing_on(
+        &self,
+        boot: &str,
+        dir: &crate::anchor::DirHandle,
+        store: Option<FilesystemIdentity>,
+    ) -> bool {
+        let initial = self.dev == 0 && self.ino == 0 && self.net;
+        let confirmed = self.dev != 0 && self.ino != 0 && !self.net;
+        if self.boot_id == boot && boot != "unknown-boot" {
+            return confirmed && dir.stat_self().is_ok_and(|st| st.st_dev == self.dev);
+        }
+        if !self.previous_boot(boot) || !(initial || confirmed) {
+            return false;
+        }
+        // Older local records can be forgotten when absent on the state
+        // volume. Another mounted volume may just cover an offline place.
+        let expected = self.recovery.map(|id| id.filesystem).or(store);
+        expected.is_some() && FilesystemIdentity::read(dir.as_fd()).ok().flatten() == expected
+    }
+}
+
 /// Drop a claim once the staging file has been committed or removed.
 pub fn release(claim_path: &Path) {
     let _ = fs::remove_file(claim_path);
 }
 
-/// Decode only complete version-2 records. Legacy or uncertain records stay
+/// Decode only complete supported records. Legacy or uncertain records stay
 /// on disk, but confer no deletion authority. No field is defaulted, repeated,
 /// or silently ignored; a torn write cannot turn into a different claim.
 fn decode_claim(text: &str, claim_file: PathBuf) -> Option<StagingClaim> {
@@ -406,13 +504,24 @@ fn decode_claim(text: &str, claim_file: PathBuf) -> Option<StagingClaim> {
     let mut fields = std::collections::BTreeMap::new();
     for line in text.lines() {
         let (key, value) = line.split_once('=')?;
-        if !KEYS.contains(&key) || fields.insert(key, value).is_some() {
+        if (!KEYS.contains(&key) && key != "recovery") || fields.insert(key, value).is_some() {
             return None;
         }
     }
-    if fields.len() != KEYS.len() || fields["version"] != "2" {
+    if !KEYS.iter().all(|key| fields.contains_key(key)) {
         return None;
     }
+    let recovery = match (fields["version"], fields.get("recovery")) {
+        ("2", None) => None,
+        ("3", Some(encoded)) => {
+            let identity: RecoveryIdentity = serde_json::from_str(encoded).ok()?;
+            if serde_json::to_string(&identity).ok()?.as_str() != *encoded {
+                return None;
+            }
+            Some(identity)
+        }
+        _ => return None,
+    };
     let path = decode_path(fields["path_hex"])?;
     if !path.is_absolute()
         || encode_path(&path) != fields["path_hex"]
@@ -442,6 +551,7 @@ fn decode_claim(text: &str, claim_file: PathBuf) -> Option<StagingClaim> {
         since: fields["since"].parse().ok()?,
         net,
         written: fields["written"].parse().ok()?,
+        recovery,
     })
 }
 
@@ -626,6 +736,7 @@ mod tests {
             since: 0,
             net: false,
             written: 0,
+            recovery: None,
         };
         assert!(
             !owner_is_live(&c),
@@ -650,9 +761,118 @@ mod tests {
             since: 0,
             net: false,
             written: 0,
+            recovery: None,
         };
         assert!(owner_is_live(&c));
         fs::remove_dir_all(&d).ok();
+    }
+}
+
+#[cfg(test)]
+mod previous_boot_tests {
+    use super::*;
+    use crate::engine::{prune_dead_claims, sweep_stale_staging};
+
+    const EARLIER_BOOT: &str = "550fbfa5-9a5c-4c30-a573-25695e70e7c2";
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "gust-prior-boot-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn earlier(root: &Path) -> (PathBuf, PathBuf) {
+        fault::state_home(&root.join("state"));
+        let stage = root.join("destination/.gust-staging-5301-576");
+        fs::create_dir(stage.parent().unwrap()).unwrap();
+        let cf = claim(&stage).unwrap();
+        let payload = b"complete";
+        let mut file = fs::File::create(&stage).unwrap();
+        confirm_file(&cf, &stage, &file, Some(payload.len() as u64)).unwrap();
+        file.write_all(payload).unwrap();
+        fault::rewrite_claim(&cf, |claim| {
+            claim.boot_id = EARLIER_BOOT.into();
+            claim.dev ^= 1 << 20;
+        });
+        (stage, cf)
+    }
+
+    #[test]
+    fn previous_boot_v2_claims_are_pruned_when_the_destination_was_removed() {
+        let root = Fixture::new();
+        let (stage, cf) = earlier(root.path());
+        fault::rewrite_claim(&cf, |claim| claim.recovery = None);
+        let unconfirmed = claim(&stage.with_extension("other")).unwrap();
+        fault::rewrite_claim(&unconfirmed, |claim| claim.boot_id = EARLIER_BOOT.into());
+        fs::remove_dir_all(stage.parent().unwrap()).unwrap();
+
+        assert_eq!(prune_dead_claims(), 2);
+        assert!(!cf.exists());
+        assert!(!unconfirmed.exists());
+    }
+
+    #[test]
+    fn renumbered_device_on_the_same_filesystem_is_swept() {
+        let root = Fixture::new();
+        let (stage, cf) = earlier(root.path());
+        let record = load_all().pop().unwrap();
+        assert!(record.recovery.unwrap().birth.is_some());
+        assert_ne!(
+            record.dev,
+            crate::anchor::FileIdentity::of_path(&stage).unwrap().dev
+        );
+        assert_eq!(sweep_stale_staging(stage.parent().unwrap()), 1);
+        assert!(!stage.exists());
+        assert!(!cf.exists());
+    }
+
+    #[test]
+    fn a_different_filesystem_keeps_both_the_stage_and_claim() {
+        let root = Fixture::new();
+        let (stage, cf) = earlier(root.path());
+        fault::rewrite_claim(&cf, |claim| {
+            let recovery = claim.recovery.as_mut().unwrap();
+            let mut other = serde_json::to_value(recovery.filesystem).unwrap();
+            let id = other["id"][0].as_i64().unwrap() as i32;
+            other["id"][0] = serde_json::Value::from(id ^ 1);
+            recovery.filesystem = serde_json::from_value(other).unwrap();
+        });
+
+        assert_eq!(sweep_stale_staging(stage.parent().unwrap()), 0);
+        assert_eq!(fs::read(&stage).unwrap(), b"complete");
+        assert!(cf.exists());
+        fs::remove_file(stage).unwrap();
+        assert_eq!(prune_dead_claims(), 0);
+        assert!(cf.exists());
+    }
+
+    #[test]
+    fn a_present_v2_stage_or_changed_size_is_kept_across_boots() {
+        let root = Fixture::new();
+        let (stage, cf) = earlier(root.path());
+        fs::write(&stage, b"changed size").unwrap();
+        assert_eq!(sweep_stale_staging(stage.parent().unwrap()), 0);
+        fs::write(&stage, b"complete").unwrap();
+        fault::rewrite_claim(&cf, |claim| claim.recovery = None);
+        assert_eq!(sweep_stale_staging(stage.parent().unwrap()), 0);
+        assert!(stage.exists() && cf.exists());
     }
 }
 
@@ -709,13 +929,14 @@ mod record_validation_tests {
         confirm(&cf, &path).unwrap();
         let valid = fs::read_to_string(&cf).unwrap();
         let encoded = encode_path(&path);
-        let legacy = valid.replace("version=2\n", "").replace(
+        let version = valid.lines().next().unwrap();
+        let legacy = valid.replacen(&format!("{version}\n"), "", 1).replace(
             &format!("path_hex={encoded}"),
             &format!("path={}", path.display()),
         );
         let cases = [
             legacy,
-            valid.replace("version=2", "version=1"),
+            valid.replacen(version, "version=1", 1),
             valid.replace(&format!("path_hex={encoded}"), "path_hex=zz"),
             valid.replace(&format!("path_hex={encoded}"), "path_hex=2"),
             valid.trim_end().to_owned(),
