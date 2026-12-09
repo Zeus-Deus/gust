@@ -925,8 +925,21 @@ impl BatchCopy {
         cancel: &CancelToken,
     ) -> OpResult<crate::staging::ClaimUpdate> {
         let file = open_stage(&self.dir, &self.stage_name)?;
+        let stat = rustix::fs::fstat(&file);
+        #[cfg(test)]
+        let stat = if publication_tests::FAIL_BATCH_STAGE_STAT.with(|v| v.take()) {
+            Err(rustix::io::Errno::IO)
+        } else {
+            stat
+        };
+        let st = match stat {
+            Ok(st) => st,
+            Err(err) => {
+                discard_staged(&self.dir, &self.stage_name, &self.claim.take(), 0);
+                return Err(err.into());
+            }
+        };
         let claim = self.claim.take();
-        let st = rustix::fs::fstat(&file)?;
         self.stage = Some(Staged {
             stage: self.stage_name.clone(),
             staged_abs: self.stage_path.clone(),
@@ -1752,28 +1765,28 @@ pub fn sweep_stale_staging(dir: &Path) -> usize {
     removed
 }
 
-/// Forget records for abandoned stages proven absent on a visible local mount.
+/// Remove abandoned claim updates and forget claims for provably absent stages.
 /// Called once on a startup worker, independently of the folder being listed.
 pub fn prune_dead_claims() -> usize {
     use crate::fs_identity::FilesystemIdentity;
     use gust_core::mount_table::{MountInfo, MAX_MOUNTINFO_BYTES};
 
+    let boot = crate::staging::boot_id();
+    let mut pruned = crate::staging::prune_claim_updates(&boot);
     let claims = crate::staging::load_all();
     if claims.is_empty() {
-        return 0;
+        return pruned;
     }
     let Some(mounts) = std::fs::File::open("/proc/self/mountinfo")
         .ok()
         .and_then(|fd| crate::anchor::read_bounded(&fd, MAX_MOUNTINFO_BYTES))
         .and_then(|bytes| MountInfo::parse(&bytes).ok())
     else {
-        return 0;
+        return pruned;
     };
     let store = resolve_parent(&crate::staging::claims_dir().join(".gust-recovery-probe"))
         .ok()
         .and_then(|(dir, _)| FilesystemIdentity::read(dir.as_fd()).ok().flatten());
-    let boot = crate::staging::boot_id();
-    let mut pruned = 0;
     for claim in claims {
         if (claim.net && (claim.ino != 0 || !claim.previous_boot(&boot)))
             || !crate::staging::is_abandoned(&claim)
