@@ -104,35 +104,38 @@ impl DirHandle {
 /// Match the held mount, including after an ancestor rename. Proc reads are
 /// local and bounded; detached, missing or ambiguous mount evidence is Unknown.
 pub(crate) fn fstype_for_fd(fd: impl AsFd) -> Option<String> {
-    use rustix::fd::AsRawFd;
-    use std::io::Read;
-    fn bounded(path: impl AsRef<Path>, limit: usize) -> Option<Vec<u8>> {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .ok()?
-            .take(limit as u64 + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        (bytes.len() <= limit).then_some(bytes)
-    }
-    let fdinfo = bounded(
-        format!("/proc/self/fdinfo/{}", fd.as_fd().as_raw_fd()),
-        64 * 1024,
-    )?;
-    let mounts = bounded(
-        "/proc/self/mountinfo",
+    let id = mount_id(fd)?;
+    let mounts = read_bounded(
+        &std::fs::File::open("/proc/self/mountinfo").ok()?,
         gust_core::mount_table::MAX_MOUNTINFO_BYTES,
     )?;
-    fstype_from_fdinfo(&fdinfo, &mounts)
+    fstype_for_mount(id, &mounts)
 }
 
-fn fstype_from_fdinfo(fdinfo: &[u8], mounts: &[u8]) -> Option<String> {
+fn read_bounded(file: &std::fs::File, limit: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= limit).then_some(bytes)
+}
+
+pub(crate) fn mount_id(fd: impl AsFd) -> Option<u64> {
+    use rustix::fd::AsRawFd;
+    let file = std::fs::File::open(format!("/proc/self/fdinfo/{}", fd.as_fd().as_raw_fd())).ok()?;
+    mount_id_from_fdinfo(&read_bounded(&file, 64 * 1024)?)
+}
+
+fn mount_id_from_fdinfo(fdinfo: &[u8]) -> Option<u64> {
     let text = std::str::from_utf8(fdinfo).ok()?;
     let mut ids = text.lines().filter_map(|l| l.strip_prefix("mnt_id:"));
     let id: u64 = ids.next()?.trim().parse().ok()?;
     if id == 0 || ids.next().is_some() {
         return None;
     }
+    Some(id)
+}
+
+fn fstype_for_mount(id: u64, mounts: &[u8]) -> Option<String> {
     let table = gust_core::mount_table::MountInfo::parse(mounts).ok()?;
     table
         .visible_mounts()
@@ -140,6 +143,75 @@ fn fstype_from_fdinfo(fdinfo: &[u8], mounts: &[u8]) -> Option<String> {
         .into_iter()
         .find(|m| m.id == id)
         .map(|m| m.fs_type.clone())
+}
+
+#[cfg(test)]
+fn fstype_from_fdinfo(fdinfo: &[u8], mounts: &[u8]) -> Option<String> {
+    fstype_for_mount(mount_id_from_fdinfo(fdinfo)?, mounts)
+}
+
+/// A transfer may reuse the inventory for the same held mount until proc
+/// signals a topology change. A different mount ID always gets a fresh read.
+pub(crate) struct CopyMount {
+    id: u64,
+    kind: String,
+    inventory: std::fs::File,
+    _pin: OwnedFd,
+}
+
+impl CopyMount {
+    pub(crate) fn read(fd: impl AsFd, id: u64) -> Option<Self> {
+        let inventory = std::fs::File::open("/proc/self/mountinfo").ok()?;
+        let bytes = read_bounded(&inventory, gust_core::mount_table::MAX_MOUNTINFO_BYTES)?;
+        let kind = fstype_for_mount(id, &bytes)?;
+        let _pin = rustix::io::fcntl_dupfd_cloexec(fd, 0).ok()?;
+        let evidence = Self {
+            id,
+            kind,
+            inventory,
+            _pin,
+        };
+        evidence.matches(id).then_some(evidence)
+    }
+
+    pub(crate) fn matches(&self, id: u64) -> bool {
+        use rustix::event::{poll, PollFd, PollFlags, Timespec};
+        self.id == id
+            && matches!(
+                poll(
+                    &mut [PollFd::new(&self.inventory, PollFlags::PRI)],
+                    Some(&Timespec::default())
+                ),
+                Ok(0)
+            )
+    }
+
+    pub(crate) fn verify_stage(&mut self, stage: impl AsFd) -> bool {
+        let Some(id) = mount_id(&stage) else {
+            return false;
+        };
+        if self.matches(id) {
+            return true;
+        }
+        let Some(current) = Self::read(stage, id) else {
+            return false;
+        };
+        if current.id != self.id || !current.is_local() {
+            return false;
+        }
+        // Keep the original sync descriptor so writeback errors since it
+        // was opened are still observable.
+        self.inventory = current.inventory;
+        true
+    }
+
+    pub(crate) fn is_local(&self) -> bool {
+        crate::source_read::local_filesystem(Some(&self.kind))
+    }
+
+    pub(crate) fn sync(&self) -> rustix::io::Result<()> {
+        rustix::fs::syncfs(&self._pin)
+    }
 }
 
 #[cfg(test)]

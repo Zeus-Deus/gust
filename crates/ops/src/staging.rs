@@ -88,39 +88,44 @@ pub fn boot_id() -> String {
         .unwrap_or_else(|_| "unknown-boot".to_string())
 }
 
-fn claim_file_for(path: &Path) -> PathBuf {
+fn claim_file_for(dir: &Path, path: &Path) -> PathBuf {
     // Hash the path so the claim filename cannot collide or leak a long name.
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in path.as_os_str().as_encoded_bytes() {
         h ^= *b as u64;
         h = h.wrapping_mul(0x100_0000_01b3);
     }
-    claims_dir().join(format!("{}-{h:016x}.claim", std::process::id()))
+    dir.join(format!("{}-{h:016x}.claim", std::process::id()))
+}
+
+fn open_claims() -> std::io::Result<(PathBuf, fs::File)> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = claims_dir();
+    fs::create_dir_all(&dir)?;
+    let fd = fs::File::open(&dir)?;
+    let _ = fd.set_permissions(fs::Permissions::from_mode(0o700));
+    Ok((dir, fd))
 }
 
 /// Record ownership of a staging file BEFORE creating it.
-///
-/// Written and fsynced first: a crash between the claim and the file leaves a
-/// harmless stale claim, whereas a file with no claim would be undeletable
-/// debris forever.
 pub fn claim(path: &Path) -> std::io::Result<PathBuf> {
+    let (dir, fd) = open_claims()?;
+    let claim = write_initial(path, &dir, boot_id(), true)?;
+    fd.sync_all()?;
+    Ok(claim)
+}
+
+fn write_initial(path: &Path, dir: &Path, boot: String, sync: bool) -> std::io::Result<PathBuf> {
     #[cfg(test)]
     if fault::CLAIM.with(|c| c.get()) {
         return Err(std::io::Error::from_raw_os_error(28));
     }
-    let dir = claims_dir();
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-    }
-    let cf = claim_file_for(path);
+    let cf = claim_file_for(dir, path);
     let c = StagingClaim {
         path: path.to_path_buf(),
         dev: 0,
         ino: 0,
-        boot_id: boot_id(),
+        boot_id: boot,
         pid: std::process::id(),
         claim_file: cf.clone(),
         since: 0,
@@ -133,72 +138,168 @@ pub fn claim(path: &Path) -> std::io::Result<PathBuf> {
         .write(true)
         .mode(0o600)
         .open(&cf)?;
-    write_record(&mut f, &c)?;
-    fs::File::open(&dir)?.sync_all()?;
-    Ok(cf)
+    let result = write_record(&mut f, &c).and_then(|()| if sync { f.sync_all() } else { Ok(()) });
+    if result.is_err() {
+        let _ = fs::remove_file(&cf);
+    }
+    result.map(|()| cf)
 }
 
-fn write_claim(c: &StagingClaim) -> std::io::Result<()> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    // Updates replace only a validated claim owned by this operation. A
-    // separate synced record keeps the previous complete record on failure.
-    let mut previous = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(&c.claim_file)?;
-    let before = previous.metadata()?;
-    let mut old = String::new();
-    previous.read_to_string(&mut old)?;
-    let prior = decode_claim(&old, c.claim_file.clone());
-    if !before.is_file()
-        || !prior.is_some_and(|p| p.path == c.path && p.pid == c.pid && p.boot_id == c.boot_id)
-    {
-        return Err(std::io::Error::other(
-            "staging claim changed; record retained",
-        ));
-    }
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let temporary = c
-        .claim_file
-        .with_extension(format!("{}-{sequence}.tmp", std::process::id()));
-    let mut f = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&temporary)?;
-    let result = (|| {
-        write_record(&mut f, c)?;
-        #[cfg(test)]
-        if fault::UPDATE.with(|v| v.get()) {
-            return Err(std::io::Error::other("interrupted claim update"));
-        }
-        use std::os::unix::fs::MetadataExt;
-        let current = fs::symlink_metadata(&c.claim_file)?;
-        if !current.is_file()
-            || before.dev() != current.dev()
-            || before.ino() != current.ino()
-            || before.mtime() != current.mtime()
-            || before.mtime_nsec() != current.mtime_nsec()
-            || before.len() != current.len()
+pub(crate) struct ClaimUpdate {
+    claim: PathBuf,
+    temporary: Option<PathBuf>,
+    before: fs::Metadata,
+}
+
+impl ClaimUpdate {
+    fn prepare(c: &StagingClaim, sync: bool) -> std::io::Result<Self> {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        // A separate synced record keeps the previous complete record on failure.
+        let mut previous = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(&c.claim_file)?;
+        let before = previous.metadata()?;
+        let mut old = String::new();
+        previous.read_to_string(&mut old)?;
+        let prior = decode_claim(&old, c.claim_file.clone());
+        if !before.is_file()
+            || !prior.is_some_and(|p| p.path == c.path && p.pid == c.pid && p.boot_id == c.boot_id)
         {
             return Err(std::io::Error::other(
                 "staging claim changed; record retained",
             ));
         }
-        // This rename updates a private local record, never a public file.
-        fs::rename(&temporary, &c.claim_file)?;
+
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temporary = c
+            .claim_file
+            .with_extension(format!("{}-{sequence}.tmp", std::process::id()));
+        let mut f = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        let update = Self {
+            claim: c.claim_file.clone(),
+            temporary: Some(temporary),
+            before,
+        };
+        write_record(&mut f, c)?;
+        if sync {
+            f.sync_all()?;
+        }
+        Ok(update)
+    }
+
+    pub(crate) fn publish(mut self) -> std::io::Result<()> {
+        #[cfg(test)]
+        if fault::UPDATE.with(|v| v.get()) {
+            return Err(std::io::Error::other("interrupted claim update"));
+        }
+        use std::os::unix::fs::MetadataExt;
+        let current = fs::symlink_metadata(&self.claim)?;
+        if !current.is_file()
+            || self.before.dev() != current.dev()
+            || self.before.ino() != current.ino()
+            || self.before.mtime() != current.mtime()
+            || self.before.mtime_nsec() != current.mtime_nsec()
+            || self.before.len() != current.len()
+        {
+            return Err(std::io::Error::other(
+                "staging claim changed; record retained",
+            ));
+        }
+        fs::rename(self.temporary.as_ref().unwrap(), &self.claim)?;
+        self.temporary = None;
         #[cfg(test)]
         if fault::UPDATE_AFTER.with(|v| v.get()) {
             return Err(std::io::Error::other("interrupted after claim update"));
         }
-        fs::File::open(c.claim_file.parent().unwrap())?.sync_all()
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
+        Ok(())
     }
-    result
+}
+
+impl Drop for ClaimUpdate {
+    fn drop(&mut self) {
+        if let Some(temporary) = &self.temporary {
+            let _ = fs::remove_file(temporary);
+        }
+    }
+}
+
+fn write_claim(c: &StagingClaim) -> std::io::Result<()> {
+    ClaimUpdate::prepare(c, true)?.publish()?;
+    fs::File::open(c.claim_file.parent().unwrap())?.sync_all()
+}
+
+/// All record writes use the same held directory that the batch syncs.
+pub(crate) struct ClaimBatch {
+    dir: fs::File,
+    path: PathBuf,
+    anchored: PathBuf,
+    boot: String,
+}
+
+impl ClaimBatch {
+    pub(crate) fn open() -> std::io::Result<Self> {
+        use std::os::fd::AsRawFd;
+        let (path, dir) = open_claims()?;
+        let anchored = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+        Ok(Self {
+            dir,
+            path,
+            anchored,
+            boot: boot_id(),
+        })
+    }
+
+    pub(crate) fn claim(&self, stage: &Path) -> std::io::Result<PathBuf> {
+        let anchored = write_initial(stage, &self.anchored, self.boot.clone(), false)?;
+        Ok(self.path.join(anchored.file_name().unwrap()))
+    }
+
+    pub(crate) fn is_local(&self) -> bool {
+        crate::source_read::local_filesystem(crate::anchor::fstype_for_fd(&self.dir).as_deref())
+    }
+
+    pub(crate) fn prepare_confirmation(
+        &self,
+        claim: &Path,
+        stage: &Path,
+        st: &rustix::fs::Stat,
+    ) -> std::io::Result<ClaimUpdate> {
+        check_confirmation_fault()?;
+        ClaimUpdate::prepare(
+            &StagingClaim {
+                path: stage.to_path_buf(),
+                dev: st.st_dev,
+                ino: st.st_ino,
+                boot_id: self.boot.clone(),
+                pid: std::process::id(),
+                claim_file: self.anchored.join(claim.file_name().unwrap()),
+                since: st.st_mtime,
+                net: false,
+                written: 0,
+            },
+            false,
+        )
+    }
+
+    pub(crate) fn sync_records(&self) -> std::io::Result<()> {
+        #[cfg(test)]
+        fault::batch_barrier()?;
+        rustix::fs::syncfs(&self.dir)?;
+        Ok(())
+    }
+
+    pub(crate) fn sync_names(&self) -> std::io::Result<()> {
+        #[cfg(test)]
+        fault::batch_barrier()?;
+        self.dir.sync_all()
+    }
 }
 
 fn write_record(f: &mut fs::File, c: &StagingClaim) -> std::io::Result<()> {
@@ -213,8 +314,7 @@ fn write_record(f: &mut fs::File, c: &StagingClaim) -> std::io::Result<()> {
         c.since,
         u8::from(c.net),
         c.written
-    )?;
-    f.sync_all()
+    )
 }
 
 /// Complete a claim with the identity of the file actually created.
@@ -243,10 +343,7 @@ pub(crate) fn confirm_file(
     staged: &Path,
     fd: impl rustix::fd::AsFd,
 ) -> std::io::Result<()> {
-    #[cfg(test)]
-    if fault::CONFIRM.with(|c| c.get()) {
-        return Err(std::io::Error::from_raw_os_error(28));
-    }
+    check_confirmation_fault()?;
     let st = rustix::fs::fstat(&fd)?;
     let net = crate::anchor::fstype_for_fd(&fd).is_none_or(|t| gust_core::stall::can_stall(&t));
     write_claim(&StagingClaim {
@@ -260,6 +357,14 @@ pub(crate) fn confirm_file(
         net,
         written: 0,
     })
+}
+
+fn check_confirmation_fault() -> std::io::Result<()> {
+    #[cfg(test)]
+    if fault::CONFIRM.with(|c| c.get()) {
+        return Err(std::io::Error::from_raw_os_error(28));
+    }
+    Ok(())
 }
 
 /// Keep the amount written as diagnostic evidence, never as ownership proof.
@@ -377,21 +482,20 @@ pub fn load_all() -> Vec<StagingClaim> {
 /// process whose path is NOT here belongs to a copy that already failed —
 /// typically one whose cleanup could not reach a remote that had gone —
 /// and is debris even though its owner (us) is alive.
-static ACTIVE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static ACTIVE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
 
 /// Mark a staging path as being written by this process.
 pub fn begin(path: &Path) {
     if let Ok(mut a) = ACTIVE.lock() {
-        a.push(path.to_path_buf());
+        a.insert(path.to_path_buf());
     }
 }
 
 /// The copy writing `path` has finished, one way or another.
 pub fn end(path: &Path) {
     if let Ok(mut a) = ACTIVE.lock() {
-        if let Some(i) = a.iter().position(|p| p == path) {
-            a.swap_remove(i);
-        }
+        a.remove(path);
     }
 }
 
@@ -427,8 +531,21 @@ pub(crate) mod fault {
         pub(crate) static CONFIRM: Cell<bool> = const { Cell::new(false) };
         pub(crate) static UPDATE: Cell<bool> = const { Cell::new(false) };
         pub(crate) static UPDATE_AFTER: Cell<bool> = const { Cell::new(false) };
+        pub(crate) static BATCH_BARRIERS: Cell<usize> = const { Cell::new(0) };
+        pub(crate) static FAIL_BATCH_BARRIER: Cell<Option<usize>> = const { Cell::new(None) };
         pub(crate) static DIR: std::cell::RefCell<Option<std::path::PathBuf>> =
             const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn batch_barrier() -> std::io::Result<()> {
+        let count = BATCH_BARRIERS.with(|n| {
+            n.set(n.get() + 1);
+            n.get()
+        });
+        if FAIL_BATCH_BARRIER.with(|n| n.get()) == Some(count) {
+            return Err(std::io::Error::other("claim batch flush failed"));
+        }
+        Ok(())
     }
 
     /// This test thread's claim store lives under `state` (as
@@ -446,6 +563,7 @@ pub(crate) mod fault {
         edit(&mut claim);
         let mut f = std::fs::File::create(path).unwrap();
         super::write_record(&mut f, &claim).unwrap();
+        f.sync_all().unwrap();
     }
 }
 
@@ -670,7 +788,7 @@ mod exclusive_update_tests {
     fn initial_claim_never_replaces_an_existing_record_or_symlink() {
         let root = root("exclusive");
         let path = root.join("stage");
-        let cf = claim_file_for(&path);
+        let cf = claim_file_for(&claims_dir(), &path);
         fs::write(&cf, b"existing unresolved record").unwrap();
         assert!(claim(&path).is_err());
         assert_eq!(fs::read(&cf).unwrap(), b"existing unresolved record");
