@@ -1032,16 +1032,18 @@ non-UTF-8 names and newlines cannot redirect ownership or inject fields.
 Each operation gets a unique stage and exclusively creates its initial
 claim. Stage and probe names exclude the requested final name before any
 claim or filesystem effect, even when that name resembles private staging.
-Version 2 requires every recognized field exactly once and canonical
-hex path bytes. Updates fsync a separate private record before atomic local
+Versions 2 and 3 require every recognized field exactly once and canonical
+hex path bytes. Confirmed local v3 records add the held file's stable filesystem
+ID, birth time when available, and exact observed and planned final sizes.
+Updates sync a separate private record before atomic local
 replacement. Interrupted updates leave a complete prior or new record.
-Legacy, unknown-version, malformed, duplicate/extra-field and truncated
+Pre-v2, unknown-version, malformed, duplicate/extra-field and truncated
 records confer no sweep/prune authority and remain for inspection. This is
 a conservative compatibility limit: old debris is retained, not migrated
 by guessing its identity. A fresh explicit retry never reuses or releases
 an earlier operation's unresolved claim.
 
-For recursive copies between known local mounts, private v2 claim records
+For recursive copies between known local mounts, private claim records
 can share durability barriers. Flush exclusive initial records before creating
 the stages. Flush the separate confirmation records before replacing the initial
 records, then sync the claim directory before writing payload. An interruption
@@ -1065,8 +1067,15 @@ swept: SSHFS inode numbers are synthetic and may change or be reused after
 reconnection. Name, size, mtime, or even a matching synthetic inode cannot
 prove ownership across that boundary. Recovery never removes the final name;
 retained remote debris is distinct from proven local ownership cleanup.
-Unconfirmed claims and network claims are not pruned merely because a path
-is missing or inaccessible; an unmounted location is not proof of absence.
+On desktop startup a worker prunes abandoned records whose stage is proven
+missing on a held local filesystem. For earlier-boot records without a stored
+filesystem ID, the missing path must be on the filesystem holding the claim
+store. This also covers earlier-boot initial records, which have no object
+identity. Confirmed network claims and inaccessible or unverified locations
+remain for inspection. When a folder is listed, an existing local stage from
+an earlier boot requires the matching stable filesystem ID, inode, birth time
+and an exact recorded size. Existing v2 stages and stages without sufficient
+cross-boot evidence are retained.
 
 Protocol basis: [OpenSSH hardlink extension](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL)
 and [SSHFS link/fsync implementation](https://github.com/libfuse/sshfs/blob/master/sshfs.c).

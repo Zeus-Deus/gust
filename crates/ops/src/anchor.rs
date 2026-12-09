@@ -112,7 +112,7 @@ pub(crate) fn fstype_for_fd(fd: impl AsFd) -> Option<String> {
     fstype_for_mount(id, &mounts)
 }
 
-fn read_bounded(file: &std::fs::File, limit: usize) -> Option<Vec<u8>> {
+pub(crate) fn read_bounded(file: &std::fs::File, limit: usize) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;

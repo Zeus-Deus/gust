@@ -6,6 +6,7 @@
 use crate::anchor::{resolve_parent, DirHandle, FileIdentity};
 use crate::journal::{ConflictPolicy, Job, JobKind, JobState, JournalEntry, RecordedIdentity};
 use gust_core::lister::CancelToken;
+use rustix::fd::AsFd;
 use rustix::fs::{Mode, OFlags};
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -688,7 +689,7 @@ pub(crate) fn stage_open_file(
     if let Some(c) = &claim {
         // Bind the claim to the object actually created (device + inode), so
         // reclaiming can prove it is the same file and not a replacement.
-        if let Err(e) = crate::staging::confirm_file(c, &staged_abs, &dst) {
+        if let Err(e) = crate::staging::confirm_file(c, &staged_abs, &dst, Some(source.len())) {
             drop(dst);
             discard_staged(dst_dir, &stage, &claim, 0);
             return Err(OpError::Recovery(e));
@@ -935,7 +936,13 @@ impl BatchCopy {
         }
         let claim = self.stage.as_ref().unwrap().claim.as_ref().unwrap();
         let update = claims
-            .prepare_confirmation(claim, &self.stage_path, &st)
+            .prepare_confirmation(
+                claim,
+                &self.stage_path,
+                file.as_fd(),
+                &st,
+                self.source.as_ref().unwrap().len(),
+            )
             .map_err(OpError::Recovery)?;
         self.file = Some(file);
         Ok(update)
@@ -1675,81 +1682,142 @@ mod tests {
     }
 }
 
-/// Remove staging files left behind by a process that died mid-copy.
-///
-/// Stages have unique per-operation names. Only abandoned, validated local
-/// claims with exact object identity authorize cleanup. Network, unconfirmed,
-/// legacy and uncertain records/files remain for inspection; no sweep touches
-/// the final publication name or an active operation's stage.
+/// Remove abandoned stages whose claim still identifies the file in this folder.
 pub fn sweep_stale_staging(dir: &Path) -> usize {
-    let mut removed = 0usize;
+    let mut claims = crate::staging::load_all()
+        .into_iter()
+        .filter(|claim| {
+            claim.path.parent() == Some(dir)
+                && !claim.net
+                && claim.dev != 0
+                && claim.ino != 0
+                && crate::staging::is_abandoned(claim)
+        })
+        .peekable();
+    if claims.peek().is_none() {
+        return 0;
+    }
+    let Ok((parent, _)) = resolve_parent(&dir.join(".gust-recovery-probe")) else {
+        return 0;
+    };
+    if !crate::source_read::local_filesystem(parent.fstype().as_deref()) {
+        return 0;
+    }
+    let Some(mount) = crate::anchor::mount_id(parent.as_fd()) else {
+        return 0;
+    };
+    let boot = crate::staging::boot_id();
 
-    // Ownership comes from the claim store, never from the filename. A file
-    // that merely LOOKS like debris was not created by us and is left alone:
-    // PIDs are recycled, remote PIDs are meaningless locally, and a user is
-    // entitled to name a file whatever they like.
-    for c in crate::staging::load_all() {
-        // Only this directory's debris is this call's business.
-        if c.path.parent() != Some(dir) {
-            continue;
-        }
-        // A copy in flight right now — in another process or in this one —
-        // is never touched. A claim this process holds for a copy that has
-        // already failed is abandoned, but remote ownership still cannot
-        // be inferred from the name, size, time or synthetic inode.
-        if !crate::staging::is_abandoned(&c) {
-            continue;
-        }
-        // The claim must describe the object that is actually there.
-        let Ok(md) = c.path.symlink_metadata() else {
-            // The file is already gone; the claim is the only leftover.
+    let mut removed = 0;
+    for claim in claims {
+        let Some(name) = claim.path.file_name() else {
             continue;
         };
-        if !md.is_file() {
-            // Never a directory, never a symlink, never followed.
+        let Ok(file) = rustix::fs::openat(
+            parent.as_fd(),
+            name,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            continue;
+        };
+        if crate::anchor::mount_id(&file) != Some(mount) {
             continue;
         }
-        if c.dev == 0 || c.ino == 0 {
-            // An unconfirmed claim cannot prove which object it owns.
+        let Ok(stat) = rustix::fs::fstat(&file) else {
+            continue;
+        };
+        if classify(&stat) != FileClass::Regular || !claim.owns_stage(&boot, file.as_fd(), &stat) {
             continue;
         }
-        if !crate::staging::describes(&c, &md) {
-            // Something else occupies that path now. Not ours to remove.
-            continue;
-        }
-        if std::fs::remove_file(&c.path).is_ok() {
+        let held = FileIdentity::from_stat(&stat);
+        if parent.stat_child(name).is_ok_and(|named| {
+            classify(&named) == FileClass::Regular && held.matches(&FileIdentity::from_stat(&named))
+        }) && rustix::fs::unlinkat(parent.as_fd(), name, rustix::fs::AtFlags::empty()).is_ok()
+        {
             removed += 1;
-            // The record described that file and nothing else.
-            crate::staging::release(&c.claim_file);
+            crate::staging::release(&claim.claim_file);
         }
     }
     removed
 }
 
-/// Remove claim files whose staging file no longer exists and whose owner is
-/// gone, so the claim store cannot grow without bound.
+/// Forget records for abandoned stages proven absent on a visible local mount.
+/// Called once on a startup worker, independently of the folder being listed.
 pub fn prune_dead_claims() -> usize {
-    let mut pruned = 0usize;
-    for c in crate::staging::load_all() {
-        if !crate::staging::is_abandoned(&c) || c.net || c.dev == 0 || c.ino == 0 {
+    use crate::fs_identity::FilesystemIdentity;
+    use gust_core::mount_table::{MountInfo, MAX_MOUNTINFO_BYTES};
+
+    let claims = crate::staging::load_all();
+    if claims.is_empty() {
+        return 0;
+    }
+    let Some(mounts) = std::fs::File::open("/proc/self/mountinfo")
+        .ok()
+        .and_then(|fd| crate::anchor::read_bounded(&fd, MAX_MOUNTINFO_BYTES))
+        .and_then(|bytes| MountInfo::parse(&bytes).ok())
+    else {
+        return 0;
+    };
+    let store = resolve_parent(&crate::staging::claims_dir().join(".gust-recovery-probe"))
+        .ok()
+        .and_then(|(dir, _)| FilesystemIdentity::read(dir.as_fd()).ok().flatten());
+    let boot = crate::staging::boot_id();
+    let mut pruned = 0;
+    for claim in claims {
+        if (claim.net && (claim.ino != 0 || !claim.previous_boot(&boot)))
+            || !crate::staging::is_abandoned(&claim)
+        {
             continue;
         }
-        // An inaccessible mount, an unmounted remote, or an unconfirmed
-        // request is not evidence that its staging object does not exist.
-        if !matches!(c.path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
-            continue;
-        }
-        if std::fs::remove_file(&c.claim_file).is_ok() {
-            pruned += 1;
+        if let Some(parent) = missing_stage_on_local_mount(&claim.path, &mounts) {
+            if claim.missing_on(&boot, &parent, store)
+                && std::fs::remove_file(&claim.claim_file).is_ok()
+            {
+                pruned += 1;
+            }
         }
     }
     pruned
 }
 
-// `pid_is_alive` was removed with the filename-shape sweep: a live PID never
-// established ownership of a staging file (PIDs are recycled, and a remote
-// filesystem's PIDs are meaningless locally). Ownership now comes from a
-// recorded claim bound to dev+inode+boot_id; see crate::staging.
+/// Preserve claims on an unverified, inaccessible or overmounted path. An
+/// absent intermediate directory is enough when it shares the visible mount
+/// of the stage and the filesystem evidence agrees.
+fn missing_stage_on_local_mount(
+    path: &Path,
+    mounts: &gust_core::mount_table::MountInfo,
+) -> Option<DirHandle> {
+    let name = path.file_name()?;
+    let mount = mounts.resolve(path).ok()?;
+    if !crate::source_read::local_filesystem(Some(&mount.fs_type)) {
+        return None;
+    }
+    let mut dir = DirHandle::open_root().ok()?;
+    for component in path.parent()?.components().skip(1) {
+        let std::path::Component::Normal(component) = component else {
+            return None;
+        };
+        let child = dir.path().join(component);
+        let visible = mounts.resolve(&child).ok()?;
+        if !crate::source_read::local_filesystem(Some(&visible.fs_type)) {
+            return None;
+        }
+        match dir.open_child_dir(component) {
+            Ok(child) if crate::anchor::mount_id(child.as_fd()) == Some(visible.id) => dir = child,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return (crate::anchor::mount_id(dir.as_fd()) == Some(mount.id)).then_some(dir);
+            }
+            _ => return None,
+        }
+    }
+    if crate::anchor::mount_id(dir.as_fd()) == Some(mount.id)
+        && matches!(dir.stat_child(name), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    {
+        return Some(dir);
+    }
+    None
+}
 
 #[cfg(test)]
 mod sweep_tests {
