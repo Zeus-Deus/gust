@@ -78,6 +78,14 @@ fn record_suffix(name: &OsStr) -> Option<(&str, bool)> {
         .then_some((suffix, retiring))
 }
 
+fn read_restore_filesystem(dir: &DirHandle) -> io::Result<Option<FilesystemIdentity>> {
+    #[cfg(test)]
+    if tests::ZERO_FSID.get() {
+        return Ok(None);
+    }
+    FilesystemIdentity::read(dir.as_fd())
+}
+
 impl TrashLocation {
     pub(super) fn clean_completed_restores(
         &self,
@@ -162,17 +170,21 @@ impl TrashLocation {
             let (target, target_name) = anchor::resolve_parent(&original)?;
             check_mount_at(&target, &target_name, Some(target_mount))?;
             let actual = FileIdentity::from_stat(&target.stat_child(&target_name)?);
-            let filesystem = FilesystemIdentity::read(files.as_fd())?;
-            if actual.dev != files.stat_self()?.st_dev
-                || filesystem.is_none()
-                || filesystem != FilesystemIdentity::read(target.as_fd())?
-                || !intent.data_identity.matches_at(
-                    &target,
-                    &target_name,
-                    actual,
-                    Some(target_mount),
-                )?
-            {
+            if actual.dev != files.stat_self()?.st_dev {
+                return Err(invalid("Restored data is on a different filesystem"));
+            }
+            if intent.data_identity.file.dev != actual.dev {
+                let filesystem = read_restore_filesystem(files)?;
+                if filesystem.is_none() || filesystem != read_restore_filesystem(&target)? {
+                    return Err(invalid("Restore filesystem could not be verified"));
+                }
+            }
+            if !intent.data_identity.matches_at(
+                &target,
+                &target_name,
+                actual,
+                Some(target_mount),
+            )? {
                 return Err(invalid("Restore completion could not be verified"));
             }
             Ok(())
@@ -249,7 +261,46 @@ impl TrashLocation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::{cell::Cell, fs};
+
+    thread_local! {
+        pub(super) static ZERO_FSID: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[test]
+    fn zero_fsid_restore_retires_only_when_device_is_unchanged() {
+        let (root, location, original) = super::super::tests::fixture();
+        let cancel = CancelToken::new();
+        let trashed = location.trash_path(&original, &cancel).unwrap();
+        let restored = location.restore(&trashed, &cancel).unwrap();
+        let vault = restored.info_path().parent().unwrap().to_path_buf();
+        drop(restored);
+        let intent_path = vault.join(INTENT);
+        let mut intent: RestoreIntent =
+            serde_json::from_slice(&fs::read(&intent_path).unwrap()).unwrap();
+        intent.data_identity.filesystem = None;
+        intent.info_identity.filesystem = None;
+        intent.data_identity.file.dev ^= 1;
+        fs::write(&intent_path, serde_json::to_vec(&intent).unwrap()).unwrap();
+        ZERO_FSID.set(true);
+
+        assert!(location.list().unwrap().is_empty());
+        assert!(
+            vault.exists(),
+            "a different device needs a stable filesystem ID"
+        );
+
+        intent.data_identity.file.dev = trashed.data.dev;
+        fs::write(&intent_path, serde_json::to_vec(&intent).unwrap()).unwrap();
+        assert!(location.list().unwrap().is_empty());
+        assert!(
+            !vault.exists(),
+            "the same device can prove completion without an FSID"
+        );
+        assert_eq!(FileIdentity::of_path(&original).unwrap(), trashed.data);
+        ZERO_FSID.set(false);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn completed_legacy_restore_with_raw_path_retires_after_receipt_is_dropped() {
