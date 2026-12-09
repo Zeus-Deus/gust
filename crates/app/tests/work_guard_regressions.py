@@ -142,15 +142,7 @@ def main():
                  "ui/JobDrawer.qml", "ui/tests/tst_job_drawer.qml",
                  "ui/SettingsPanel.qml", "ui/tests/tst_settings_panel.qml", "ui/HintStrip.qml",
                  "ui/BarButton.qml", "ui/Glyph.qml"]:
-        if name == "ui/tests/tst_settings_panel.qml":
-            settings_test = replace_once((source / name).read_text(), 'sidebar: true, restore_tabs:',
-                                         'folders_first: true, sidebar: true, restore_tabs:')
-            settings_test = replace_once(settings_test, "compare(panel.rows.length, 9)",
-                                         'compare(panel.rows.length, 10)\n'
-                                         '        compare(panel.valueOf("folders_first"), "true")')
-            (output / Path(name).name).write_text(settings_test)
-        else:
-            shutil.copyfile(source / name, output / Path(name).name)
+        shutil.copyfile(source / name, output / Path(name).name)
     module = output / "com/gust/app"
     module.mkdir(parents=True)
     (module / "qmldir").write_text("module com.gust.app\nsingleton Tokens 1.0 Tokens.qml\n")
