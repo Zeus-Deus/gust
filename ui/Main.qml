@@ -5461,7 +5461,7 @@ Window {
             if (confirm.purpose === "empty-trash" && win.emptyTrashState === "confirming")
                 win.cancelEmptyTrash()
             win.shareDialogClosed()
-            if (trashPanel.open && confirm.purpose === "empty-trash") trashPanel.refocus()
+            if (confirm.purpose === "empty-trash" && trashPanel.open) trashPanel.refocus()
             // The keyboard returns to the panel the question was asked over;
             // focusList() leaves an open panel alone on purpose.
             if (confirm.purpose === "chooser-replace") chooserFooter.focusName()
