@@ -10024,8 +10024,10 @@ impl qobject::DirModel {
             let start = *r.job_clock.get_or_insert_with(std::time::Instant::now);
             r.job_rate
                 .observe(start.elapsed().as_secs_f64(), snap.bytes_done);
-            let running =
-                snap.state == gust_ops::journal::JobState::Running && !stopping && !paused;
+            let running = snap.state == gust_ops::journal::JobState::Running
+                && !stopping
+                && !paused
+                && !snap.writing_to_disk;
             let speed = r
                 .job_rate
                 .bytes_per_sec()
@@ -10044,7 +10046,8 @@ impl qobject::DirModel {
             concat!(
                 "{{\"id\":\"{}\",\"state\":\"{:?}\",\"done\":{},\"total\":{},",
                 "\"bytes_done\":{},\"bytes_total\":{},\"message\":\"{}\",\"refused\":{},",
-                "\"bytes_text\":\"{}\",\"speed\":\"{}\",\"eta\":\"{}\",\"stopping\":{},\"paused\":{}}}"
+                "\"bytes_text\":\"{}\",\"speed\":\"{}\",\"eta\":\"{}\",\"stopping\":{},\"paused\":{},",
+                "\"writing_to_disk\":{}}}"
             ),
             esc(&snap.id),
             snap.state,
@@ -10067,6 +10070,7 @@ impl qobject::DirModel {
             eta,
             stopping,
             paused,
+            snap.writing_to_disk,
         );
 
         if snap.is_finished() || snap.state == gust_ops::journal::JobState::Conflict {
