@@ -50,6 +50,10 @@ Rectangle {
     }
 
     onModelChanged: clearStopHint()
+    onJobChanged: {
+        if (!job || (job.state !== "Planned" && job.state !== "Running"))
+            clearStopHint()
+    }
     Connections {
         target: root.stopHint ? root.stopHint.strip : null
         function onMessageChanged() {

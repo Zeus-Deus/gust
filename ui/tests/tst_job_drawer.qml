@@ -81,6 +81,35 @@ TestCase {
         compare(strip.displayText, "Another action completed")
     }
 
+    function test_job_end_clears_stop_hint_data() {
+        return [
+            {tag: "outcome retained", job: snapshot({state: "Confirmed", message: "Copied 1 item"})},
+            {tag: "drawer dismissed", job: null}
+        ]
+    }
+
+    function test_job_end_clears_stop_hint(data) {
+        const hint = "Press Esc again to stop copying"
+        const fallback = findChild(drawer, "jobStopHint")
+        drawer.job = snapshot({})
+        strip.alert = "Settings not saved"
+        owner.armed = true
+        drawer.showStopHint(owner, strip, hint)
+        verify(fallback.visible)
+        verify(owner.armed)
+
+        drawer.job = data.job
+        verify(!owner.armed)
+        verify(!fallback.visible)
+        compare(strip.message, "")
+        compare(strip.displayText, strip.alert)
+        if (data.job)
+            compare(message(), "Copied 1 item")
+        else
+            tryCompare(drawer, "height", 0)
+        strip.alert = ""
+    }
+
     function test_writes_at_full_bytes_show_flush_without_progress_or_eta() {
         drawer.job = snapshot({bytes_done: 4194304, bytes_text: "4 MB of 4 MB",
                                speed: "12 MB/s", eta: "0 s left", writing_to_disk: true})
