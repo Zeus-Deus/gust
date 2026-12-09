@@ -149,12 +149,14 @@ exit 1""",
         time.sleep(0.15)
         run(["grim", str(out / f"{name}.png")])
 
-    def confirm():
+    def confirm(body):
         wait(lambda: state().get("confirmOpen") and state().get("confirmButtons"), "Empty Trash confirmation")
         snapshot = state()
-        assert "2 items" in snapshot["confirmBody"], snapshot["confirmBody"]
-        assert "cannot be undone" in snapshot["confirmBody"], snapshot["confirmBody"]
+        assert snapshot["confirmBody"] == body, snapshot["confirmBody"]
         assert snapshot["confirmTitle"] == "Empty Trash permanently?"
+        assert snapshot["trashOpen"]
+        assert snapshot["trashStatus"] != "Checking Trash…"
+        assert snapshot["trashEmptyPoint"] is None
         return snapshot["confirmButtons"]
 
     try:
@@ -217,19 +219,24 @@ exit 1""",
         click(place("Trash"), "right")
         entry = wait(lambda: state().get("menuPoints", {}).get("Empty Trash…"), "sidebar Empty Trash action")
         click(entry)
-        confirm()
+        body = "Permanently delete 2 items from Trash? This cannot be undone."
+        confirm(body)
         shot("empty-trash-confirmation")
         key("Return")
         wait(lambda: not state().get("confirmOpen") and state().get("emptyTrashState") == "", "default Cancel dismissed")
         assert all(item.read_bytes() == contents for item, contents in before.items())
         assert all(not list(root.glob(".gust-empty-*")) for root in roots)
-        wait(lambda: len(state().get("trashItems", [])) == 2, "Trash refreshed after Cancel")
-        click(state()["trashEmptyPoint"])
-        buttons = confirm()
+        empty_button = wait(lambda: state().get("trashStatus") == "2 items"
+                            and state().get("trashEmptyPoint"), "Trash refreshed after Cancel")
+        unpaired = roots[0] / "files" / "unpaired"
+        unpaired.write_text("retained fixture\n")
+        click(empty_button)
+        buttons = confirm(body + "\n\n1 entry will be kept.")
         click(buttons["confirm"])
         wait(lambda: state().get("emptyTrashState") == "" and "Emptied 2 items" in state().get("emptyTrashResult", ""),
              "confirmed Empty Trash completes")
         assert all(not path.exists() for path in items)
+        assert unpaired.read_text() == "retained fixture\n"
         wait(lambda: state().get("trashItems") == [], "empty list refresh")
         shot("empty-trash-done")
         print("PASS empty_trash_confirmation_and_cancel", flush=True)

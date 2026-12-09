@@ -14,7 +14,8 @@ Item {
     property bool loading: false
     property bool restoring: false
     property bool emptying: false
-    property bool stopping: false
+    property bool hideEmptyAction: false
+    readonly property alias statusText: statusLine.text
     property string emptyProgress: ""
     property string operationResult: ""
     property var items: []
@@ -29,6 +30,7 @@ Item {
 
     function refocus() { keys.forceActiveFocus() }
     function emptyPoint() {
+        if (!emptyButton.visible) return null
         const point = emptyButton.mapToItem(null, emptyButton.width / 2, emptyButton.height / 2)
         return [Math.round(point.x), Math.round(point.y)]
     }
@@ -106,6 +108,7 @@ Item {
                 font.pixelSize: Tokens.fontSubtitle
             }
             Text {
+                id: statusLine
                 textFormat: Text.PlainText
                 text: root.emptyProgress !== "" ? root.emptyProgress
                       : root.loading ? qsTr("Loading Trash…")
@@ -248,7 +251,8 @@ Item {
                 anchors.left: parent.left
                 height: parent.height
                 width: emptyLabel.implicitWidth + Tokens.spaceLg * 2
-                enabled: root.emptying ? !root.stopping : !root.loading && !root.restoring
+                visible: !root.hideEmptyAction
+                enabled: visible && (root.emptying || (!root.loading && !root.restoring))
                 border.width: Tokens.borderWidth
                 border.color: activeFocus || emptyMouse.containsMouse ? Tokens.accent : Tokens.border
                 radius: Tokens.radius

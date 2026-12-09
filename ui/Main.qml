@@ -3422,13 +3422,15 @@ Window {
         }
         const scope = JSON.parse(raw)
         win.emptyTrashState = "confirming"
+        win.emptyTrashProgress = ""
         confirm.purpose = "empty-trash"
         const count = scope.items === 1 ? qsTr("1 item") : qsTr("%1 items").arg(scope.items)
-        const details = qsTr("%1 files and folders · %2 existing entries will be retained.")
-            .arg(scope.entries).arg(scope.retained)
-        confirm.open(qsTr("Empty Trash permanently?"),
-            qsTr("Permanently delete %1 from Trash? This cannot be undone.").arg(count) + "\n\n" + details,
-            qsTr("Empty Trash"), true)
+        let body = qsTr("Permanently delete %1 from Trash? This cannot be undone.").arg(count)
+        if (scope.retained > 0) {
+            body += "\n\n" + (scope.retained === 1 ? qsTr("1 entry will be kept.")
+                : qsTr("%1 entries will be kept.").arg(scope.retained))
+        }
+        confirm.open(qsTr("Empty Trash permanently?"), body, qsTr("Empty Trash"), true)
     }
     function cancelEmptyTrash() {
         if (!win.emptyTrashModel) return
@@ -4982,7 +4984,7 @@ Window {
         id: trashPanel
         restoring: win.trashPanelModel && win.trashPanelModel !== win.emptyTrashModel ? !!win.trashPanelModel.trash_busy : false
         emptying: win.emptyTrashModel !== null
-        stopping: win.emptyTrashState === "stopping"
+        hideEmptyAction: win.emptyTrashState === "confirming" || win.emptyTrashState === "stopping"
         emptyProgress: win.emptyTrashProgress
         onEmptyRequested: win.askEmptyTrash()
         onCancelEmptyRequested: win.cancelEmptyTrash()
@@ -5680,6 +5682,7 @@ Window {
             recentItems: recentPanel.items.slice(0, 5).map(i => i.name + "|" + i.folder),
             trashItems: trashPanel.items.map(i => i.shown + "|" + i.from),
             trashError: trashPanel.error,
+            trashStatus: trashPanel.statusText,
             emptyTrashResult: trashPanel.operationResult,
             emptyTrashState: win.emptyTrashState,
             trashEmptyPoint: trashPanel.open ? trashPanel.emptyPoint() : null,
