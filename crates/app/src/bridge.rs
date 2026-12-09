@@ -3103,6 +3103,14 @@ impl qobject::DirModel {
         QString::default()
     }
 
+    fn unchecked_trash_items(count: usize) -> String {
+        match count {
+            0 => String::new(),
+            1 => " 1 item could not be checked and was kept.".into(),
+            _ => format!(" {count} items could not be checked and were kept."),
+        }
+    }
+
     fn request_empty_trash(mut self: Pin<&mut Self>) -> QString {
         use gust_ops::trash::{existing_locations, prepare_empty, TrashDir};
         if self.as_ref().trash_busy || self.as_ref().job.is_some() {
@@ -3130,7 +3138,8 @@ impl qobject::DirModel {
                         let summary = plan.summary();
                         if summary.items == 0 {
                             model.as_mut().end_trash_work();
-                            model.as_mut().empty_trash_done(QString::from("There are no items ready to empty."), QString::default());
+                            let message = format!("There are no items ready to empty.{}", Self::unchecked_trash_items(summary.unchecked_items));
+                            model.as_mut().empty_trash_done(QString::from(&message), QString::default());
                             return;
                         }
                         model.as_mut().rust_mut().trash_paths = paths;
@@ -3234,16 +3243,20 @@ impl qobject::DirModel {
                     let record_error = journal.record(&marker).err();
                     match result {
                         Ok(outcome) if record_error.is_none() => Ok(format!(
-                            "Emptied {}. Retained {} existing entries and {} recovery records.",
+                            "Emptied {}. Retained {} existing entries and {} recovery records.{}",
                             count_items(outcome.items_completed),
                             outcome.retained_entries,
-                            outcome.information_retained
+                            outcome.information_retained,
+                            Self::unchecked_trash_items(outcome.unchecked_items)
                         )),
                         Ok(outcome) => Err(format!(
                             "Emptied {}, but could not save the final history record.",
                             count_items(outcome.items_completed)
                         )),
-                        Err(error) => Err(error.to_string()),
+                        Err(error) => Err(format!(
+                            "{error}{}",
+                            Self::unchecked_trash_items(error.outcome.unchecked_items)
+                        )),
                     }
                 })();
                 let _ = thread.queue(move |mut model| {

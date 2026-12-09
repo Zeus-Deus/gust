@@ -230,13 +230,20 @@ exit 1""",
                             and state().get("trashEmptyPoint"), "Trash refreshed after Cancel")
         unpaired = roots[0] / "files" / "unpaired"
         unpaired.write_text("retained fixture\n")
+        unchecked = roots[0] / "files" / "unchecked"
+        unchecked.write_text("unchecked fixture\n")
+        unchecked_info = roots[0] / "info" / "unchecked.trashinfo"
+        unchecked_info.write_text("invalid Trash information\n")
         click(empty_button)
-        buttons = confirm(body + "\n\n1 entry will be kept.")
+        buttons = confirm(body + "\n\n3 entries will be kept.")
         click(buttons["confirm"])
         wait(lambda: state().get("emptyTrashState") == "" and "Emptied 2 items" in state().get("emptyTrashResult", ""),
              "confirmed Empty Trash completes")
         assert all(not path.exists() for path in items)
         assert unpaired.read_text() == "retained fixture\n"
+        assert unchecked.read_text() == "unchecked fixture\n"
+        assert unchecked_info.read_text() == "invalid Trash information\n"
+        assert "1 item could not be checked and was kept." in state()["emptyTrashResult"]
         wait(lambda: state().get("trashItems") == [], "empty list refresh")
         shot("empty-trash-done")
         print("PASS empty_trash_confirmation_and_cancel", flush=True)
