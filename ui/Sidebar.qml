@@ -155,7 +155,9 @@ Rectangle {
     property var bookmarks: []
     /// Right-click on a bookmark: Main shows its menu (Remove).
     signal bookmarkMenu(string path, real x, real y)
+    signal networkBookmarkChosen(var bookmark)
     signal trashChosen()
+    signal trashMenu(real x, real y)
     signal recentChosen()
 
     /// Removable devices the kernel reports. Refreshed by Main; never
@@ -163,9 +165,9 @@ Rectangle {
     /// worse than one that says nothing.
     property var devices: []
     /// The user clicked a device row: mount it, or browse it if mounted.
-    signal deviceChosen(string path, bool mounted)
+    signal deviceChosen(string path, int revision)
     /// Right-click on a drive row: its menu (open, eject / lock).
-    signal deviceMenu(string path, bool mounted, bool encrypted, bool locked, real x, real y)
+    signal deviceMenu(string path, int revision, bool mounted, bool encrypted, bool locked, real x, real y)
     /// A phone row was clicked (DESIGN §6.13.1), or right-clicked for its menu.
     signal phoneChosen(string id, string stateKey)
     signal phoneMenu(string id, bool apps, bool open, real x, real y)
@@ -173,6 +175,10 @@ Rectangle {
     /// Centre of each place row by label, in window coordinates (qa).
     function placePoints() {
         const out = {}
+        if (trashPlace.visible) {
+            const point = trashPlace.mapToItem(null, trashPlace.width / 2, trashPlace.height / 2)
+            out["Trash"] = [Math.round(point.x), Math.round(point.y)]
+        }
         for (let i = 0; i < placeRepeater.count; i++) {
             const it = placeRepeater.itemAt(i)
             if (!it) continue
@@ -327,6 +333,7 @@ Rectangle {
 
         // Trash: what was deleted, and a way back.
         PlaceRow {
+            id: trashPlace
             placeKey: "trash"
             visible: !root.picker
             icon: "trash"
@@ -346,7 +353,13 @@ Rectangle {
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.trashChosen()
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onClicked: (mouse) => {
+                    if (mouse.button === Qt.RightButton) {
+                        const point = mapToItem(null, mouse.x, mouse.y)
+                        root.trashMenu(point.x, point.y)
+                    } else root.trashChosen()
+                }
             }
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Open the Trash")
@@ -370,8 +383,8 @@ Rectangle {
                 required property int index
                 required property var modelData
                 placeKey: "bookmark:" + index
-                icon: "bookmark"
-                dimmed: !modelData.exists
+                icon: modelData.scheme ? "computer" : "bookmark"
+                dimmed: modelData.exists === false
                 width: column.width
                 height: Tokens.rowHeight
                 hovered: bmMouse.containsMouse
@@ -383,7 +396,7 @@ Rectangle {
                     text: modelData.label
                     // A pinned folder that is gone (unplugged drive, deleted)
                     // is dimmed rather than hidden: it may come back.
-                    color: modelData.exists ? Tokens.foreground : Tokens.foregroundDim
+                    color: modelData.exists === false ? Tokens.foregroundDim : Tokens.foreground
                     font.family: Tokens.fontFamily
                     font.pixelSize: Tokens.fontBody
                     elide: Text.ElideRight
@@ -392,7 +405,7 @@ Rectangle {
                     receiver: root.model
                     anchors.fill: parent
                     z: 1
-                    path: modelData.exists ? modelData.path : ""
+                    path: modelData.exists === true ? modelData.path : ""
                     onHover: (t) => root.dragHover(t)
                     onLanded: (m, e) => root.dragLanded(m, e)
                 }
@@ -404,14 +417,18 @@ Rectangle {
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     preventStealing: true
                     onPressed: (mouse) => root.placePressed(mouse)
-                    onPositionChanged: (mouse) => root.placeMoved(bmMouse, mouse, modelData.exists ? modelData.path : "", modelData.label)
+                    onPositionChanged: (mouse) => root.placeMoved(bmMouse, mouse, modelData.exists === true ? modelData.path : "", modelData.label)
                     onReleased: (mouse) => root.placeReleased(bmMouse, mouse, modelData.path)
                     onCanceled: root.placeCanceled()
                     onClicked: (mouse) => {
                         if (root.placeSwallowClick) { root.placeSwallowClick = false; return }
                         if (mouse.button === Qt.RightButton) {
-                            const g = mapToItem(null, mouse.x, mouse.y)
-                            root.bookmarkMenu(modelData.path, g.x, g.y)
+                            if (!modelData.scheme) {
+                                const g = mapToItem(null, mouse.x, mouse.y)
+                                root.bookmarkMenu(modelData.path, g.x, g.y)
+                            }
+                        } else if (modelData.scheme) {
+                            root.networkBookmarkChosen(modelData)
                         } else {
                             root.placeChosen(modelData.path)
                         }
@@ -489,7 +506,7 @@ Rectangle {
                     receiver: root.model
                     anchors.fill: parent
                     z: 1
-                    path: modelData.mounted && !modelData.empty ? modelData.path : ""
+                    path: modelData.mounted && !modelData.empty && !modelData.phone ? modelData.mountPoint : ""
                     onHover: (t) => root.dragHover(t)
                     onLanded: (m, e) => root.dragLanded(m, e)
                 }
@@ -513,11 +530,11 @@ Rectangle {
                         if (modelData.empty) return
                         if (mouse.button === Qt.RightButton) {
                             const g = mapToItem(null, mouse.x, mouse.y)
-                            root.deviceMenu(modelData.path, !!modelData.mounted, !!modelData.encrypted,
+                            root.deviceMenu(modelData.path, modelData.revision, !!modelData.mounted, !!modelData.encrypted,
                                             !!modelData.locked, g.x, g.y)
                             return
                         }
-                        root.deviceChosen(modelData.path, modelData.mounted)
+                        root.deviceChosen(modelData.path, modelData.revision)
                     }
                 }
 

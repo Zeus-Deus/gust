@@ -92,7 +92,16 @@ def main():
             block(text, "ChooserFooter {\n            id: chooserFooter")]
     confirm = text[text.index("        id: confirm\n"):]
     fixture = (source / "ui/tests/tst_chooser_bar.qml.in").read_text()
-    fixture = replace_once(fixture, "@STATE@", state + hints + "\n" + refused)
+    fixture = replace_once(fixture, "id: fake", '''id: fake
+        readonly property string template_items: "[]"
+        readonly property bool finding: false
+        function refresh_templates() {}''')
+    template_list = block(text, "readonly property var templateList:")
+    template_owner = next(line for line in text.splitlines()
+                          if line.strip().startswith("property var templateMenuModel:"))
+    fixture = replace_once(fixture, "@STATE@", "\n".join([
+        state, hints, refused, "readonly property bool adminMode: false", template_list, template_owner,
+    ]))
     fixture = replace_once(fixture, "@FUNCTIONS@",
                            "\n".join(block(text, "function " + n + "(") for n in FUNCTIONS))
     fixture = replace_once(fixture, "@WIRING@", "\n".join(wiring))

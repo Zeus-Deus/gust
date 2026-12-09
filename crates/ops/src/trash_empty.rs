@@ -18,12 +18,16 @@ pub struct EmptyTrashSummary {
     pub data_bytes: u64,
     /// Untouched root recovery objects plus files/info directory entries.
     pub retained_entries: usize,
+    /// Pairs that supplied no deletion authority during preparation.
+    pub unchecked_items: usize,
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EmptyTrashOutcome {
     pub items_completed: usize,
     pub removed: Removed,
     pub retained_entries: usize,
+    /// Pairs that supplied no deletion authority during preparation.
+    pub unchecked_items: usize,
     /// Exact Info records retained after claiming, including incomplete items.
     pub information_retained: usize,
 }
@@ -282,6 +286,26 @@ fn relative_tree(receipt: &TrashReceipt) -> io::Result<BTreeMap<PathBuf, FileIde
         })
         .collect()
 }
+fn admit_pair(
+    location: &TrashLocation,
+    name: &OsStr,
+    mount: u64,
+    cancel: &CancelToken,
+) -> Result<Option<TrashReceipt>, EmptyTrashError> {
+    let receipt = location
+        .receipt_named_inner(name, cancel, false, Some(mount))
+        .map_err(fail)?;
+    if protected(&receipt) {
+        return Ok(None);
+    }
+    let admitted =
+        permanent::admit_tree(&receipt.data_path(), cancel).map_err(admission_failure)?;
+    if admitted != relative_tree(&receipt).map_err(fail)? {
+        return Err(fail(invalid("Trash data changed during admission")));
+    }
+    Ok(Some(receipt))
+}
+
 /// Caller supplies the complete checked-discovery location scope, never cached
 /// row projections. Unpaired/recovery-shaped entries are retained and counted.
 pub fn prepare_empty(
@@ -312,6 +336,7 @@ pub fn prepare_empty(
             return Err(fail(invalid("Duplicate Trash location in confirmed scope")));
         }
         let mount = permanent::mount_id(&root, OsStr::new("")).map_err(admission_failure)?;
+        location.clean_completed_restores(&files, &info, cancel);
         let mut evidence = entries(&root, cancel, mount).map_err(fail)?;
         evidence.remove(OsStr::new("files"));
         evidence.remove(OsStr::new("info"));
@@ -356,17 +381,22 @@ pub fn prepare_empty(
             if !scope.info.contains_key(&info_name(name).map_err(fail)?) {
                 continue;
             }
-            let receipt = location
-                .receipt_named_inner(name, cancel, false, Some(scope.mount))
-                .map_err(fail)?;
-            if protected(&receipt) {
-                continue;
-            }
-            let admitted =
-                permanent::admit_tree(&receipt.data_path(), cancel).map_err(admission_failure)?;
-            if admitted != relative_tree(&receipt).map_err(fail)? {
-                return Err(fail(invalid("Trash data changed during admission")));
-            }
+            let receipt = match admit_pair(location, name, scope.mount, cancel) {
+                Ok(Some(receipt)) => receipt,
+                Ok(None) => continue,
+                Err(error)
+                    if matches!(
+                        error.reason,
+                        EmptyTrashFailure::Changed | EmptyTrashFailure::Io(_)
+                    ) =>
+                {
+                    // An unchecked pair gives no deletion authority. Keep both
+                    // public names in the exact scope snapshot.
+                    plan.summary.unchecked_items += 1;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             plan.charge = plan.charge.saturating_add(receipt.retained_bytes());
             plan.summary.data_entries =
                 plan.summary.data_entries.saturating_add(receipt.tree.len());
@@ -518,6 +548,7 @@ impl ConfirmedEmptyTrash {
         let summary = plan.summary;
         let mut outcome = EmptyTrashOutcome {
             retained_entries: summary.retained_entries,
+            unchecked_items: summary.unchecked_items,
             ..EmptyTrashOutcome::default()
         };
         let mut retained = Vec::new();

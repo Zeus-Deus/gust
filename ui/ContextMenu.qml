@@ -3,9 +3,7 @@ import com.gust.app
 
 // Right-click menu.
 //
-// One flat list with no submenus: everything here is also in the palette,
-// so the menu only has to put the common things one click away. Every entry
-// shows its key so the menu also teaches the faster path.
+// One page at a time; a submenu keeps the same anchor and focus.
 //
 // Opened by a right-click (on a row, or on empty space), by the Menu key, or
 // by Shift+F10. Up/Down/Enter/Escape work while it is open, and a click
@@ -16,8 +14,9 @@ Item {
     visible: false
     z: 95
 
-    /// [{label, hint, action, danger, enabled}] or {separator: true}
+    /// [{label, hint, action, danger, enabled, children}] or {separator: true}
     property var items: []
+    property var parentPage: null
     property int current: -1
     readonly property bool open: visible
 
@@ -28,6 +27,7 @@ Item {
     /// must follow the action, such as releasing a right-drag, belongs here.
     signal finished(string action)
     signal highlightMoved()
+    signal pageChanged()
     onCurrentChanged: {
         if (!visible) return
         reveal(current)
@@ -74,6 +74,15 @@ Item {
 
     function popup(px, py, list) {
         lastAt = Qt.point(px, py)
+        parentPage = null
+        showPage(list, -1)
+        visible = true
+        keys.forceActiveFocus()
+    }
+
+    function hintFor(item) { return item.children ? "▸" : (item.hint || "") }
+
+    function showPage(list, selected) {
         items = list
         let wl = 0, wh = 0, h = padY * 2
         for (let i = 0; i < list.length; i++) {
@@ -81,16 +90,39 @@ Item {
             h += rowH
             labelMetrics.text = list[i].label
             wl = Math.max(wl, labelMetrics.advanceWidth)
-            hintMetrics.text = list[i].hint || ""
+            hintMetrics.text = hintFor(list[i])
             wh = Math.max(wh, hintMetrics.advanceWidth)
         }
         menu.preferredWidth = Math.ceil(Tokens.rowPaddingX * 2 + wl + (wh > 0 ? Tokens.spaceXxl * 2 + wh : 0))
         menu.fullHeight = Math.ceil(h)
         scroller.contentY = 0
-        current = -1
+        current = selected
+        reveal(selected)
         hover.seen = false
-        visible = true
-        keys.forceActiveFocus()
+        pageChanged()
+    }
+
+    function enterSubmenu(i) {
+        if (!isPickable(i) || !items[i].children) return
+        const children = items[i].children
+        parentPage = { items: items, current: i }
+        showPage(children, -1)
+        current = step(-1, 1)
+    }
+
+    function leaveSubmenu() {
+        if (!parentPage) return
+        const saved = parentPage
+        parentPage = null
+        showPage(saved.items, saved.current)
+    }
+
+    function refreshRoot(list) {
+        const page = parentPage || { items: items, current: current }
+        const picked = page.items[page.current]
+        const index = picked ? list.findIndex(item => item.action === picked.action) : -1
+        if (parentPage) parentPage = { items: list, current: index }
+        else showPage(list, index)
     }
 
     function horizontalEdges() { return [menu.x, menu.x + menu.width] }
@@ -117,12 +149,14 @@ Item {
         if (!visible) return
         visible = false
         items = []
+        parentPage = null
         closed()
         if (!picking) finished("")
     }
 
     function pick(i) {
         if (!isPickable(i)) return
+        if (items[i].children) { enterSubmenu(i); return }
         const a = items[i].action
         dispatching = true
         picking = true
@@ -139,7 +173,10 @@ Item {
         anchors.fill: parent
         acceptedButtons: Qt.AllButtons
         onPressed: root.close()
-        onWheel: root.close()
+        onWheel: (wheel) => {
+            wheel.accepted = true
+            root.close()
+        }
     }
 
     // Track motion in window coordinates. A row moving under a parked
@@ -169,6 +206,8 @@ Item {
             }
             else if (event.key === Qt.Key_Home) { root.current = root.step(-1, 1) }
             else if (event.key === Qt.Key_End) { root.current = root.step(0, -1) }
+            else if (event.key === Qt.Key_Right) { root.enterSubmenu(root.current) }
+            else if (event.key === Qt.Key_Left) { root.leaveSubmenu() }
             else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
                      || event.key === Qt.Key_Space) { root.pick(root.current) }
             else if (event.key === Qt.Key_Escape || event.key === Qt.Key_Menu
@@ -286,7 +325,7 @@ Item {
                         id: shortcut
                         objectName: "menuShortcut"
                         textFormat: Text.PlainText
-                        visible: !modelData.separator && (modelData.hint || "") !== ""
+                        visible: !modelData.separator && text !== ""
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.right: parent.right
                         anchors.rightMargin: Tokens.rowPaddingX
@@ -296,7 +335,7 @@ Item {
                                                                entry.textBudget - entryLabel.implicitWidth))
                         horizontalAlignment: Text.AlignRight
                         elide: Text.ElideRight
-                        text: modelData.hint || ""
+                        text: modelData.children ? "▸" : (modelData.hint || "")
                         font.family: Tokens.fontFamily
                         font.pixelSize: Tokens.fontSmall
                         color: Tokens.foregroundDim

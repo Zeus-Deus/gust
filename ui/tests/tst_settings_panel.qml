@@ -13,7 +13,8 @@ TestCase {
     when: windowShown
 
     property var snap: ({ ready: true, key_preset: "standard", density: "normal", show_hidden: false,
-                          sidebar: true, restore_tabs: false, renderer: "auto", renderer_now: "gpu",
+                          folders_first: true, sidebar: true, restore_tabs: false,
+                          renderer: "auto", renderer_now: "gpu",
                           is_default: false, omarchy_keys: false, file_dialogs: false, is_omarchy: true })
     property string status: "saved"
     property string error: ""
@@ -99,7 +100,8 @@ TestCase {
         compare(panel.valueOf("density"), "roomy", "bound, not assigned in show()")
         compare(findChild(panel, "settingsStatus"), before)
         // Rows do not depend on the snapshot, so they are never rebuilt.
-        compare(panel.rows.length, 9)
+        compare(panel.rows.length, 10)
+        compare(panel.valueOf("folders_first"), "true")
         const omarchy = findChild(panel, "settingsNote-omarchy_keys")
         compare(omarchy.text, "You can switch back any time")
         test.snap = Object.assign({}, test.snap, { is_omarchy: false })

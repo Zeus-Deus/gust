@@ -123,6 +123,11 @@ transient sort remains effective for its location even when persistence is
 suppressed or admission is rejected. Navigation/reload policy must distinguish
 that local choice from the remembered sort without silently replacing it.
 
+Settings stores a default-on `folders_first` boolean. It controls grouping
+for every sort field. An explicit toggle reprojects open listings through
+the usual publication holds, and navigation and reload read the saved
+grouping. Per-folder sort records still contain only field and direction.
+
 Session changes remain dirty across initial preference loading and an expired
 debounce. Once ready, current user tabs are admitted rather than restoring an
 old session over them. The first user close captures the final session even if
@@ -989,9 +994,15 @@ it neither retries nor claims to have undone external effects.
 An explicit attempt keeps the panel open with the named operation in progress,
 blocks duplicate attempts, and retains failures until the next action. Only a
 matching completion from the initiating model clears its progress. Successful
-connections close the panel; closing it manually does not cancel an attempt or
-allow its later failure to steal focus. SSH, Tailscale, cloud setup and network
-shares use the same feedback surface without retaining credentials.
+connections close the panel. Closing Connect cancels an active share-list
+request. Other attempts keep running and their later failure cannot steal focus.
+SSH, Tailscale, cloud setup and network shares use the same feedback surface
+without retaining credentials.
+A verified SSH connection may emit the Tailscale SSH check banner while
+authentication is pending. The worker reports only the validated login URL and
+allows up to 120 seconds for the user to confirm this attempt, with cancellation.
+The initiating Connect panel opens the URL through the desktop portal on a click
+and offers Retry after failure, using the same account and host-key checks.
 
 **SSHFS regular-file publication:** SSHFS rejects no-replace rename flags.
 For a completed staged regular file only, Gust instead uses `linkat` without
@@ -1036,14 +1047,31 @@ non-UTF-8 names and newlines cannot redirect ownership or inject fields.
 Each operation gets a unique stage and exclusively creates its initial
 claim. Stage and probe names exclude the requested final name before any
 claim or filesystem effect, even when that name resembles private staging.
-Version 2 requires every recognized field exactly once and canonical
-hex path bytes. Updates fsync a separate private record before atomic local
+Versions 2 and 3 require every recognized field exactly once and canonical
+hex path bytes. Confirmed local v3 records add the held file's stable filesystem
+ID, birth time when available, and exact observed and planned final sizes.
+Updates sync a separate private record before atomic local
 replacement. Interrupted updates leave a complete prior or new record.
-Legacy, unknown-version, malformed, duplicate/extra-field and truncated
+Pre-v2, unknown-version, malformed, duplicate/extra-field and truncated
 records confer no sweep/prune authority and remain for inspection. This is
 a conservative compatibility limit: old debris is retained, not migrated
 by guessing its identity. A fresh explicit retry never reuses or releases
 an earlier operation's unresolved claim.
+
+For recursive copies between known local mounts, private claim records
+can share durability barriers. Flush exclusive initial records before creating
+the stages. Flush the separate confirmation records before replacing the initial
+records, then sync the claim directory before writing payload. An interruption
+before confirmation can leave an empty stage with an unconfirmed claim, which
+confers no cleanup authority. Once payload can be written, the durable claim
+identifies the exact stage and stays live through publication or cleanup.
+Only a successful destination flush permits publication. Published names are
+synced before completion or removal of a move's source, and their claims are
+kept until that sync succeeds. One pending publication directory can use its
+held descriptor for a final directory sync. Files on network,
+FUSE or unknown destination mounts retain per-file flushing. A worker can
+reuse verified destination mount evidence while the held mount IDs agree and
+the mount inventory signals no change. Any mismatch refreshes that evidence.
 Cancellation is checked between short writes, before metadata/fsync, and at
 the final publication boundary. Once publication succeeds its receipt is
 preserved even if cancellation arrives during the syscall or alias cleanup.
@@ -1054,8 +1082,15 @@ swept: SSHFS inode numbers are synthetic and may change or be reused after
 reconnection. Name, size, mtime, or even a matching synthetic inode cannot
 prove ownership across that boundary. Recovery never removes the final name;
 retained remote debris is distinct from proven local ownership cleanup.
-Unconfirmed claims and network claims are not pruned merely because a path
-is missing or inaccessible; an unmounted location is not proof of absence.
+On desktop startup a worker prunes abandoned records whose stage is proven
+missing on a held local filesystem. For earlier-boot records without a stored
+filesystem ID, the missing path must be on the filesystem holding the claim
+store. This also covers earlier-boot initial records, which have no object
+identity. Confirmed network claims and inaccessible or unverified locations
+remain for inspection. When a folder is listed, an existing local stage from
+an earlier boot requires the matching stable filesystem ID, inode, birth time
+and an exact recorded size. Existing v2 stages and stages without sufficient
+cross-boot evidence are retained.
 
 Protocol basis: [OpenSSH hardlink extension](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL)
 and [SSHFS link/fsync implementation](https://github.com/libfuse/sshfs/blob/master/sshfs.c).
@@ -1424,10 +1459,15 @@ Facts Gust can state without interpreting the file's contents:
 For anything else it says what it is and stops. "No preview" is an honest
 answer; a preview that required running the file is not. Such a file gets a
 compact card sized to its facts, not an empty preview area: `peek_row`
-reports `visualExpected` from the name alone (the same checks as
-`visual_json`), so the size is right before the worker answers and never
-jumps. Keys live in one hint line (`h sha-256 · x allow · Enter run · Esc
-close`); the SHA-256 line appears only once asked for.
+reports `visualExpected` for known names so it can size the panel before the
+worker answers. An unknown regular file can expand the panel after the worker
+finds a preview. The lookup is preview-only. A worker pins the file without
+following links, checks that it is regular and local, and examines at most 4 KiB
+for a fixed image/PDF signature or UTF-8 text. The existing named-file preview
+paths render a match. Grid applies the same fallback within the cancellable
+viewport pass, after known-name thumbnails. Keys live in one hint line
+(`h sha-256 · x allow · Enter run · Esc close`). The SHA-256 line appears only
+once asked for.
 
 ### Rules
 
@@ -2028,18 +2068,25 @@ successful comparison does not freeze kernel topology or filesystem contents.
 
 ### What counts as a device worth showing
 
-A volume is offered when it is **removable or hotplug** and is not the
-system's own storage. Concretely:
+The sidebar offers removable volumes and eligible internal data partitions.
+Its worker capture extends the checked lsblk profile with all mountpoints,
+partition type and filesystem/partition identifiers. The sidebar excludes
+system mounts, fstab-managed volumes, root-disk partitions, system storage
+ancestors and filesystem peers, ESP, swap and volume-manager members. Internal
+admission requires complete evidence. Empty drives are hidden. The standalone
+removable-device projection remains available to other callers.
 
-| Shown | Not shown |
-|---|---|
-| USB sticks and drives (`rm` or `hotplug`) | the root disk and its partitions |
-| SD cards | swap, zram |
-| Optical discs, with "no disc" stated | LVM/device-mapper internals |
-| Phones exposing storage | loop devices (an image file is not a device) |
-
-An empty optical drive is listed and described as empty rather than hidden:
-"nothing in the drive" is a fact the user can act on; a missing row is not.
+Sidebar partition actions also require a sysfs partition-directory identity
+alongside the reported major/minor and disk sequence. The disk sequence alone
+cannot identify a recreated partition. Workers retain the selected identity
+through mount/unlock, take fresh eligibility and instance observations before
+changing requests and navigation, and bind the newly unlocked cleartext instance
+before mounting it. The sidebar accepts an exact cleartext PATH or a DEVNAME
+obtained from the bound sysfs device for the cleartext row. Other callers keep
+the exact-PATH rule. The sidebar permits UDisks to request system authorization
+for selected internal data volumes, while removable-volume requests still use
+the noninteractive service path. These observations cannot make a UDisks call
+atomic.
 
 ### Mount and eject are the user's decision
 
@@ -2152,8 +2199,11 @@ stall guard (§6.12) already treats as a filesystem that can stop answering.
 
 The plan is explicit that discovery "can be unavailable or incomplete", so
 Gust asks for the server and share rather than pretending to find them. A
-typed address is the primary path; any discovery that exists is a suggestion
-on top of it, never a substitute.
+typed address is the primary path. A typed SMB server without a share opens a
+cancellable GIO browse request for that server. It first allows automatic/guest
+login and can ask for credentials if needed. The picker sends a selected share
+through the ordinary mount path. The browse request ends without saving a
+server or retaining a password.
 
 ### Credentials are handed to GIO, not parsed out of it
 
@@ -3074,8 +3124,11 @@ folder drops the check, and a name field is read-only while one is out.
 A chooser window's Wayland app id is `gust-chooser`, never `gust`, so a rule can
 tell a dialog from a file manager window. `gust --file-dialogs on` adds one
 marked block to `~/.config/hypr/windows.lua`, which puts that id in Omarchy's
-own `floating-window` treatment, and `off` removes exactly that block. Without
-that file nothing is written and the dialog tiles like any other window.
+own `floating-window` treatment and pins it so it can stack above a pinned
+caller. Enabling updates an unmodified older rule in place. `off` removes
+the marked block, including any newline the new block inserted solely to
+separate itself from the preceding text. Without the configuration file the
+dialog tiles like any other window.
 
 ### Deliberately not built
 
@@ -3447,6 +3500,12 @@ Callers retain the worker handle and any transfer/history ownership until they
 consume its actual completion; requesting cancellation grants no recovery or
 disconnect authority. Existing staging claims remain live through cleanup.
 
+`JobProgress::writing_to_disk` and the job poll JSON field of the same name
+report destination durability work independently of the journal state. Transfer
+bytes measure writes and resume once the worker transfers more data. The job card
+shows the flush phase without progress fill, speed or ETA. A stop request takes
+precedence, and the worker's actual outcome clears the phase.
+
 Regular copies read risky or unknown source mounts through a bounded source-only
 worker. Cancellation polls the pending read every 25 ms; the transfer worker can
 then discard its destination staging file while the source read remains held.
@@ -3691,6 +3750,17 @@ private storage. Home Trash remains preferred on its filesystem; cross-volume
 copy/delete and permanent-delete fallbacks are never substituted. Layout and
 relative volume restore paths follow the freedesktop Trash specification.
 
+Native Trash information records retain the mode and the descriptor's Linux
+`statfs` filesystem ID alongside the existing inode, size and nanosecond mtime.
+A change in the anonymous device number alone is admitted when the slot and
+Trash directory are still on the same rename domain and both agree with this
+persisted filesystem ID. Older records lack both fields. Their compatibility
+exception is limited to anonymous Btrfs device numbers and requires matching
+current slot/Trash filesystem IDs and device numbers, plus all recorded
+non-device fields. A legacy record cannot attest historical mode or filesystem
+identity. Once admitted, the receipt uses the current exact identities for all
+restore, deletion and in-process undo checks.
+
 `TrashLocation { trash, topdir }` provides list, trash_path, receipt_named and
 restore. TrashReceipt retains the byte slot, location, exact data/info
 identities and full subtree; APP holds it behind an opaque ID. QML does not
@@ -3728,7 +3798,7 @@ as those parent creations have no inverse receipt. A durable private intent
 precedes parent creation/data movement and remains for inspection. I/O errors
 once intent or metadata has been published carry downcastable `TrashPartial`
 locations; callers never infer no effect from generic Err. Pending artifacts
-are never automatically replayed or recursively removed.
+are never automatically replayed or recursively removed. Trash listing and Empty Trash preparation may retire a proven-complete restore vault after verifying the current original and both absent Trash names. A held receipt locks its vault, and typed History durably marks the vault before recording a step that needs the retained Info inode.
 
 `History::record_trash(label, receipts)` and `record_restored(label, receipts)`
 admit only exact receipt inventories, information bytes and private bindings.
@@ -3868,6 +3938,13 @@ same-user mutation inside a newly created private namespace.
 
 ## 7.6 Confirmed Empty Trash
 
+The Trash panel and sidebar menu use the same confirmation and worker. The
+window holds an opaque plan owner, reports progress and provides cancellation
+while retaining the worker through its terminal acknowledgement. The
+irreversible job retains the journal record and the worker owns the History
+lock. Private UI tests admit only their synthetic Trash inventory.
+
+
 `trash::prepare_empty(locations, cancel)` runs on a worker over the complete
 explicit location scope from checked mount discovery, never visible/cache rows.
 It returns an opaque plan with memory-only summary/cache accounting. Aggregate
@@ -3876,8 +3953,11 @@ never return a confirmed prefix. Duplicate or overlapping locations refuse.
 Every files/info entry is enumerated; eligible pairs retain complete original
 receipts and no-follow same-mount inventories. Unpaired entries and any root
 containing reserved Gust recovery names are retained and counted, not swept.
-A paired item that cannot be completely admitted refuses preparation. Original
-restore-parent paths are not opened just to permanently discard Trash data.
+An individually unverifiable pair stays at its public names and is counted
+separately as an unchecked item. It gives no deletion authority. Cancellation,
+inventory limits and mount or scope uncertainty still refuse preparation.
+Original restore-parent paths are not opened just to permanently discard Trash
+data.
 
 The caller retains the plan behind an opaque ID and obtains an explicit
 irreversible confirmation of its item/descendant counts and retained evidence.

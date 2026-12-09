@@ -357,19 +357,71 @@ fn discard_never_opens_original_restore_parent() {
     );
 }
 #[test]
-fn duplicate_locations_and_invalid_paired_information_refuse_without_claims() {
+fn empty_trash_preparation_retires_a_completed_restore_record() {
     let f = Fixture::new();
     let l = f.location();
-    let r = l.trash_path(&f.file("one"), &cancel()).unwrap();
+    let original = f.file("restored");
+    let trashed = l.trash_path(&original, &cancel()).unwrap();
+    drop(l.restore(&trashed, &cancel()).unwrap());
+    assert_eq!(fs::read_dir(&l.trash.info).unwrap().count(), 1);
+
+    let plan = trash::prepare_empty(std::slice::from_ref(&l), &cancel()).unwrap();
+    assert_eq!(plan.summary().items, 0);
+    assert_eq!(plan.summary().retained_entries, 0);
+    assert_eq!(fs::read_dir(&l.trash.info).unwrap().count(), 0);
+    assert_eq!(fs::read(&original).unwrap(), b"owned synthetic bytes");
+}
+#[test]
+fn empty_trash_keeps_unverifiable_pairs_and_interrupted_restore_evidence() {
+    let f = Fixture::new();
+    let l = f.location();
+    let kept = l.trash_path(&f.file("one"), &cancel()).unwrap();
+    let cleared = l.trash_path(&f.file("two"), &cancel()).unwrap();
     assert_eq!(
         trash::prepare_empty(&[l.clone(), l.clone()], &cancel())
             .unwrap_err()
             .reason,
         EmptyTrashFailure::Changed
     );
-    fs::write(&r.item.info_file, b"invalid").unwrap();
-    assert!(trash::prepare_empty(&[l], &cancel()).is_err());
+    fs::write(&kept.item.info_file, b"invalid").unwrap();
+    let vault = l.trash.info.join(".gust-restore-5301-fixture");
+    fs::create_dir(&vault).unwrap();
+    let intent = vault.join("intent.json");
+    fs::write(&intent, br#"{"version":1,"data_identity":{"dev":56}}"#).unwrap();
+    let restore_info = vault.join("info");
+    fs::write(&restore_info, b"interrupted restore information").unwrap();
+    let mut before = all_files(&vault)
+        .into_iter()
+        .map(|path| {
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect::<Vec<_>>();
+    before.push((kept.item.info_file.clone(), b"invalid".to_vec()));
+    before.push((
+        l.trash.files.join(&kept.item.trashed_name),
+        b"owned synthetic bytes".to_vec(),
+    ));
+
+    assert_eq!(l.list().unwrap().len(), 1);
+    let plan = trash::prepare_empty(std::slice::from_ref(&l), &cancel()).unwrap();
+    assert_eq!(plan.summary().items, 1);
+    assert_eq!(plan.summary().unchecked_items, 1);
+    assert_eq!(plan.summary().retained_entries, 3);
     assert!(f.runs().is_empty());
+    let outcome = plan
+        .confirm_irreversible()
+        .execute(&mut f.history(), &cancel(), |_| {})
+        .unwrap();
+    assert_eq!(outcome.items_completed, 1);
+    assert_eq!(outcome.unchecked_items, 1);
+    assert_eq!(outcome.retained_entries, 3);
+    assert!(!l.trash.files.join(&cleared.item.trashed_name).exists());
+    assert!(!cleared.item.info_file.exists());
+    for (path, bytes) in before {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    assert!(l.list().unwrap().is_empty());
 }
 #[test]
 fn relocation_after_first_unlink_preserves_remaining_data_and_refuses_finished() {

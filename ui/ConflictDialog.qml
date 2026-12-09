@@ -14,6 +14,7 @@ Rectangle {
     /// The clash being shown, as parsed from DirModel.conflict_json().
     property var clash: null
     property bool applyAll: false
+    property bool waiting: false
     signal answered(string choice, bool all)
     signal cancelled()
     signal closed()
@@ -28,6 +29,7 @@ Rectangle {
         // Keep this choice only while stepping through one transfer.
         if (!visible) applyAll = false
         clash = c
+        waiting = false
         visible = true
         // Keep both and Merge are the answers that can never lose
         // anything; for a folder onto a folder Merge is what is meant.
@@ -37,10 +39,12 @@ Rectangle {
     function close() {
         visible = false
         clash = null
+        waiting = false
         applyAll = false
         closed()
     }
     function pick(choice) {
+        if (waiting) return
         if (choice === "replace" && !(clash && clash.canReplace)) return
         if (choice === "merge" && !(clash && clash.canMerge)) return
         answered(choice, applyAll)
@@ -186,6 +190,7 @@ Rectangle {
                 // The box and its label are one click target.
                 MouseArea {
                     anchors.fill: parent
+                    enabled: !root.waiting
                     onClicked: root.applyAll = !root.applyAll
                 }
             }
@@ -212,7 +217,8 @@ Rectangle {
                         readonly property bool primary:
                             modelData.id === ((root.clash && root.clash.canMerge) ? "merge" : "keep-both")
                         readonly property bool enabledChoice:
-                            modelData.id !== "replace" || (root.clash && root.clash.canReplace)
+                            modelData.id === "cancel"
+                            || (!root.waiting && (modelData.id !== "replace" || (root.clash && root.clash.canReplace)))
                         objectName: "conflict-" + modelData.id
                         width: lbl.implicitWidth + Tokens.spaceXxl
                         height: Tokens.controlHeight

@@ -12,61 +12,88 @@ import com.gust.app
 // non-parent/non-sibling silently fails at runtime.
 Item {
     id: root
+    z: 1
     required property Flickable target
     property real thickness: Math.max(3, Math.round(4 * Tokens.spacingScale))
 
-    width: thickness
+    // Keep the indicator slim while allowing a wider pointer target.
+    width: Math.max(thickness, Tokens.spaceSm)
     height: target ? target.height : 0
     x: target ? target.x + target.width - width : 0
     y: target ? target.y : 0
 
     // Only meaningful when there is something to scroll.
-    visible: target && target.contentHeight > target.height
+    visible: target && target.visible && target.contentHeight > target.height
+    readonly property real range: target ? Math.max(0, target.contentHeight - target.height) : 0
+    readonly property real travel: Math.max(0, height - handle.height)
+    readonly property real offset: target ? target.contentY - target.originY : 0
+
+    function scrollTo(y) {
+        const top = target.originY
+        target.cancelFlick()
+        target.contentY = Math.max(top, Math.min(top + range, y))
+    }
+
+    function geometry() {
+        if (!visible) return null
+        const point = mapToItem(null, width / 2, 0)
+        return { x: point.x, y: point.y, height: height, thumbY: handle.y,
+                 thumbHeight: handle.height, offset: offset, range: range }
+    }
 
     Rectangle {
         id: track
-        anchors.fill: parent
+        anchors.right: parent.right
+        width: root.thickness
+        height: parent.height
         color: Tokens.withAlpha(Tokens.foreground, 0.05)
     }
 
     Rectangle {
         id: handle
-        width: parent.width
-        color: hover.hovered || dragging
+        anchors.right: parent.right
+        width: root.thickness
+        color: (pointer.containsMouse && pointer.mouseY >= y && pointer.mouseY < y + height)
+               || pointer.dragging
                ? Tokens.withAlpha(Tokens.accent, 0.8)
                : Tokens.withAlpha(Tokens.foreground, 0.28)
-
-        property bool dragging: drag.drag.active
 
         height: {
             if (!root.target || root.target.contentHeight <= 0) return 0
             const ratio = root.target.height / root.target.contentHeight
-            return Math.max(Tokens.rowHeight, root.height * Math.min(1, ratio))
+            return Math.min(root.height, Math.max(Tokens.rowHeight, root.height * ratio))
         }
         y: {
-            if (!root.target || root.target.contentHeight <= root.target.height) return 0
-            const maxContentY = root.target.contentHeight - root.target.height
-            const progress = Math.max(0, Math.min(1, root.target.contentY / maxContentY))
-            return progress * (root.height - height)
+            if (root.range <= 0) return 0
+            const progress = root.offset / root.range
+            return Math.max(0, Math.min(1, progress)) * root.travel
         }
+    }
 
-        HoverHandler { id: hover }
-
-        MouseArea {
-            id: drag
-            anchors.fill: parent
-            drag.target: handle
-            drag.axis: Drag.YAxis
-            drag.minimumY: 0
-            drag.maximumY: Math.max(0, root.height - handle.height)
-            onPositionChanged: {
-                if (!drag.drag.active || !root.target) return
-                const span = root.height - handle.height
-                if (span <= 0) return
-                const progress = handle.y / span
-                root.target.contentY = progress * (root.target.contentHeight - root.target.height)
+    MouseArea {
+        id: pointer
+        anchors.fill: parent
+        hoverEnabled: true
+        preventStealing: true
+        property bool dragging: false
+        property real grabOffset: 0
+        onPressed: (mouse) => {
+            dragging = mouse.y >= handle.y && mouse.y < handle.y + handle.height
+            if (dragging) {
+                grabOffset = mouse.y - handle.y
+                root.target.cancelFlick()
+            } else {
+                const direction = mouse.y < handle.y ? -1 : 1
+                root.scrollTo(root.target.contentY + direction * root.target.height)
             }
         }
+        onPositionChanged: (mouse) => {
+            if (!dragging || root.travel <= 0) return
+            const progress = (mouse.y - grabOffset) / root.travel
+            root.scrollTo(root.target.originY + progress * root.range)
+        }
+        onReleased: dragging = false
+        onCanceled: dragging = false
     }
 
     Accessible.role: Accessible.ScrollBar

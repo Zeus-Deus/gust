@@ -18,6 +18,7 @@ Item {
         property alias prompt: fixturePrompt
         QtObject {
             id: fixturePrompt
+            readonly property QtObject prompt: fixturePrompt
             property bool visible: false
             property bool claimingFocus: false
             property int promptCalls: 0
@@ -59,6 +60,9 @@ Item {
         property bool closing: false
         property bool closeNow: false
         property bool prefsClosing: false
+        property var sshAttempt: null
+        property string shareBrowseServer: ""
+        property var shareBrowseOwner: null
         property var pendingTailnet: null
         property string pendingTailnetUser: ""
         QtObject { id: hints; property string message: "" }
@@ -83,6 +87,7 @@ Item {
             function cloud_connect(name) { return remote_connect(name) }
             function tailnet_connect(name, target, user, trust) { return remote_connect(name) }
             function cloud_setup() { cloudSetupCalls += 1 }
+            function share_server(address) { return "" }
             function share_check(address) { return "" }
             function share_mount(address, user, domain, password) { return remote_connect(address) }
             readonly property var tabModel: fakeModel
@@ -377,6 +382,21 @@ Item {
         compare(connectPanel.busy, false)
         compare(connectPanel.open, true)
         compare(connectPanel.statusBody, "Connection refused")
+    }
+    function test_ssh_check_keeps_the_selected_row_label_after_retry() {
+        connectPanel.show(); wait(0)
+        connectPanel.activate(connectPanel.rows.findIndex(r => r.type === "place"))
+        const title = "Tailscale needs you to confirm this login to studio"
+        win.showSshCheck(fakeModel)
+        compare(connectPanel.statusTitle, title)
+        fakeModel.place_busy = false
+        win.placeDone("remote-connect", "studio-lan", "Connection failed", fakeModel)
+        win.retrySshCheck()
+        compare(fakeModel.connectCalls, 2)
+        win.showSshCheck(fakeModel)
+        compare(connectPanel.statusTitle, title)
+        fakeModel.place_busy = false
+        win.placeDone("remote-connect", "studio-lan", "", fakeModel)
     }
     function test_tailnet_login_keeps_progress_and_inline_validation_failure() {
         win.pendingTailnet = {name: "studio", target: "192.0.2.10", model: fakeModel}

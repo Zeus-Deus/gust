@@ -65,15 +65,29 @@ fn a_file_gust_created_is_recognised_as_unchanged_even_without_a_final_newline()
 }
 
 #[test]
-fn the_float_rule_is_one_marked_block_that_comes_off_exactly() {
-    let user = "-- my rules\no.window(\"mpv\", { float = true })";
-    let on = add_rule(user);
-    assert!(has_rule(&on));
-    assert!(on.contains("gust-chooser"));
-    assert!(on.contains("floating-window"));
-    // Adding twice changes nothing.
-    assert_eq!(add_rule(&on), on);
-    assert_eq!(remove_rule(&on), format!("{user}\n"));
+fn chooser_rule_pins_and_reverts_exactly() {
+    for user in ["", "-- user rules", "-- user rules\n"] {
+        let on = add_rule(user);
+        assert!(has_rule(&on));
+        assert!(
+            on.contains(r#"o.window("gust-chooser", { tag = "+floating-window", pin = true })"#)
+        );
+        assert_eq!(add_rule(&on), on);
+        assert_eq!(remove_rule(&on), user);
+    }
+}
+
+#[test]
+fn an_unmodified_legacy_block_is_upgraded_in_place() {
+    let legacy = format!(
+        "before\n{RULE_BEGIN}\no.window(\"gust-chooser\", {{ tag = \"+floating-window\" }})\n-- <<< gust\nafter\n"
+    );
+    let upgraded = add_rule(&legacy);
+    assert!(upgraded.contains("pin = true"));
+    assert_eq!(remove_rule(&upgraded), "before\nafter\n");
+    assert_eq!(add_rule(&upgraded), upgraded);
+    let custom = legacy.replace("+floating-window", "+my-dialogs");
+    assert_eq!(add_rule(&custom), custom);
 }
 
 #[test]

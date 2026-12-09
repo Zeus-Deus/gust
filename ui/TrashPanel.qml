@@ -13,6 +13,11 @@ Item {
     property bool open: false
     property bool loading: false
     property bool restoring: false
+    property bool emptying: false
+    property bool hideEmptyAction: false
+    readonly property alias statusText: statusLine.text
+    property string emptyProgress: ""
+    property string operationResult: ""
     property var items: []
     property string error: ""
     property int current: 0
@@ -20,6 +25,15 @@ Item {
     signal restoreRequested(string name)
     signal showFolder(string path)
     signal closed()
+    signal emptyRequested()
+    signal cancelEmptyRequested()
+
+    function refocus() { keys.forceActiveFocus() }
+    function emptyPoint() {
+        if (!emptyButton.visible) return null
+        const point = emptyButton.mapToItem(null, emptyButton.width / 2, emptyButton.height / 2)
+        return [Math.round(point.x), Math.round(point.y)]
+    }
 
     function applyList(json, message) {
         try { root.items = JSON.parse(json) } catch (e) { root.items = [] }
@@ -30,6 +44,7 @@ Item {
     function show() {
         root.items = []
         root.error = ""
+        root.operationResult = ""
         root.current = 0
         root.open = true
         Qt.callLater(() => keys.forceActiveFocus())
@@ -49,7 +64,8 @@ Item {
             if (event.key === Qt.Key_Escape) { root.hide(); event.accepted = true }
             else if (event.key === Qt.Key_Down) { root.current = Math.max(0, Math.min(root.items.length - 1, root.current + 1)); event.accepted = true }
             else if (event.key === Qt.Key_Up) { root.current = Math.max(0, root.current - 1); event.accepted = true }
-            else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !root.loading && !root.restoring && root.items.length > 0) {
+            else if (event.key === Qt.Key_Tab && emptyButton.enabled) { emptyButton.forceActiveFocus(); event.accepted = true }
+            else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !root.loading && !root.restoring && !root.emptying && root.items.length > 0) {
                 root.restoreRequested(root.items[root.current].token); event.accepted = true
             }
         }
@@ -92,10 +108,14 @@ Item {
                 font.pixelSize: Tokens.fontSubtitle
             }
             Text {
+                id: statusLine
                 textFormat: Text.PlainText
-                text: root.loading ? qsTr("Loading Trash…")
+                visible: text !== ""
+                text: root.emptyProgress !== "" ? root.emptyProgress
+                      : root.loading ? qsTr("Loading Trash…")
                       : root.restoring ? qsTr("Restoring…")
-                      : root.items.length === 0 && root.error === "" ? qsTr("The Trash is empty")
+                      : root.items.length === 0 && root.error === ""
+                        ? (root.operationResult === "" ? qsTr("The Trash is empty") : "")
                       : root.items.length === 1 ? qsTr("1 item") : qsTr("%1 items").arg(root.items.length)
                 color: Tokens.foregroundDim
                 font.family: Tokens.fontFamily
@@ -103,10 +123,10 @@ Item {
             }
             Text {
                 textFormat: Text.PlainText
-                visible: root.error !== ""
+                visible: root.error !== "" || root.operationResult !== ""
                 width: parent.width
-                text: root.error
-                color: Tokens.danger
+                text: root.error || root.operationResult
+                color: root.error ? Tokens.danger : Tokens.foreground
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontSmall
                 wrapMode: Text.Wrap
@@ -195,7 +215,7 @@ Item {
                                 id: bm
                                 anchors.fill: parent
                                 hoverEnabled: true
-                                enabled: !root.loading && !root.restoring && (modelData[0] === "restore" || !!row.modelData.folder)
+                                enabled: !root.loading && !root.restoring && !root.emptying && (modelData[0] === "restore" || !!row.modelData.folder)
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     root.current = row.index
@@ -211,16 +231,64 @@ Item {
             }
         }
 
-        Text {
-            textFormat: Text.PlainText
+        Item {
             id: foot
+            anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.margins: Tokens.spaceXl
-            text: qsTr("Enter restore · Esc close")
-            color: Tokens.foregroundDim
-            font.family: Tokens.fontFamily
-            font.pixelSize: Tokens.fontCaption
+            height: Tokens.controlHeight
+            Text {
+                textFormat: Text.PlainText
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Enter restore · Esc close")
+                color: Tokens.foregroundDim
+                font.family: Tokens.fontFamily
+                font.pixelSize: Tokens.fontCaption
+            }
+            Rectangle {
+                id: emptyButton
+                objectName: "trashEmptyButton"
+                anchors.left: parent.left
+                height: parent.height
+                width: emptyLabel.implicitWidth + Tokens.spaceLg * 2
+                visible: !root.hideEmptyAction
+                enabled: visible && (root.emptying || (!root.loading && !root.restoring))
+                border.width: Tokens.borderWidth
+                border.color: activeFocus || emptyMouse.containsMouse ? Tokens.accent : Tokens.border
+                radius: Tokens.radius
+                color: Tokens.menuBackground
+                function activate() {
+                    if (root.emptying) root.cancelEmptyRequested()
+                    else root.emptyRequested()
+                }
+                Text {
+                    id: emptyLabel
+                    textFormat: Text.PlainText
+                    anchors.centerIn: parent
+                    text: root.emptying ? qsTr("Cancel Empty Trash") : qsTr("Empty Trash…")
+                    color: !emptyButton.enabled ? Tokens.foregroundDim
+                           : root.emptying ? Tokens.foreground : Tokens.danger
+                    font.family: Tokens.fontFamily
+                    font.pixelSize: Tokens.fontSmall
+                }
+                MouseArea {
+                    id: emptyMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onClicked: emptyButton.activate()
+                }
+                Keys.onReturnPressed: (event) => { if (!event.isAutoRepeat) emptyButton.activate() }
+                Keys.onEnterPressed: (event) => { if (!event.isAutoRepeat) emptyButton.activate() }
+                Keys.onSpacePressed: (event) => { if (!event.isAutoRepeat) emptyButton.activate() }
+                Keys.onEscapePressed: root.hide()
+                Keys.onTabPressed: root.refocus()
+                Keys.onBacktabPressed: root.refocus()
+                Accessible.role: Accessible.Button
+                Accessible.name: emptyLabel.text
+                Accessible.onPressAction: if (enabled) emptyButton.activate()
+            }
         }
     }
 

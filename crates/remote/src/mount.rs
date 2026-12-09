@@ -451,6 +451,26 @@ pub fn mount_recovering_with_context(
     mount_point: &Path,
     ctx: &CallContext<'_>,
 ) -> Result<Option<PathBuf>, MountError> {
+    mount_recovering_inner(spec, mount_point, ctx, None)
+}
+
+/// Connect and report a Tailscale check URL while its verified SSH session
+/// is still alive. The same cancellation token covers confirmation and mount.
+pub fn mount_with_confirmation(
+    spec: &RemoteSpec,
+    mount_point: &Path,
+    ctx: &CallContext<'_>,
+    confirm: &mut dyn FnMut(&str),
+) -> Result<Option<PathBuf>, MountError> {
+    mount_recovering_inner(spec, mount_point, ctx, Some(confirm))
+}
+
+fn mount_recovering_inner(
+    spec: &RemoteSpec,
+    mount_point: &Path,
+    ctx: &CallContext<'_>,
+    confirm: Option<&mut dyn FnMut(&str)>,
+) -> Result<Option<PathBuf>, MountError> {
     ctx.check().map_err(helper_error)?;
     if !Backend::Sshfs.available() {
         return Err(MountError::ToolMissing("sshfs"));
@@ -459,7 +479,7 @@ pub fn mount_recovering_with_context(
         return Ok(None); // already connected
     }
     let recovered = prepare_mount_point(mount_point, &spec.alias)?;
-    mount_prepared(spec, mount_point, ctx)?;
+    mount_prepared(spec, mount_point, ctx, confirm)?;
     Ok(recovered)
 }
 
@@ -588,10 +608,42 @@ fn helper_error(error: helper::RemoteError) -> MountError {
         _ => MountError::Other(error.message),
     }
 }
+const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn tailscale_check_url(stderr: &[u8]) -> Option<&str> {
+    const HEADER: &[u8] = b"# Tailscale SSH requires an additional check.";
+    const PROMPT: &[u8] = b"# To authenticate, visit: ";
+    let stderr = &stderr[..stderr.len().min(64 * 1024)];
+    let mut previous = &[][..];
+    for line in stderr.split_inclusive(|&byte| byte == b'\n') {
+        // A pipe read can split the token across chunks.
+        let Some(line) = line.strip_suffix(b"\n") else {
+            break;
+        };
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if previous == HEADER {
+            if let Some(url) = line.strip_prefix(PROMPT) {
+                if let Some(token) = url.strip_prefix(b"https://login.tailscale.com/a/") {
+                    if (1..=128).contains(&token.len())
+                        && token
+                            .iter()
+                            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    {
+                        return std::str::from_utf8(url).ok();
+                    }
+                }
+            }
+        }
+        previous = line;
+    }
+    None
+}
+
 fn mount_prepared(
     spec: &RemoteSpec,
     mount_point: &Path,
     ctx: &CallContext<'_>,
+    confirm: Option<&mut dyn FnMut(&str)>,
 ) -> Result<(), MountError> {
     let started = Instant::now();
     let mut command = mount_command("sshfs", ctx);
@@ -605,8 +657,29 @@ fn mount_prepared(
         mount_point,
         startup.timeout.as_secs().clamp(1, u32::MAX as u64) as u32,
     ));
-    let out = helper::run_daemon_startup(command, &startup).map_err(helper_error)?;
+    let mut deadline = started + ctx.timeout;
+    let mut challenged = false;
+    let out = if let Some(confirm) = confirm {
+        command.args(["-o", "LogLevel=INFO"]);
+        helper::run_daemon_startup(
+            command,
+            &startup,
+            Some(&mut |stderr| {
+                let url = tailscale_check_url(stderr)?;
+                challenged = true;
+                deadline = Instant::now() + CONFIRMATION_TIMEOUT;
+                confirm(url);
+                Some(deadline.saturating_duration_since(Instant::now()))
+            }),
+        )
+    } else {
+        helper::run_daemon_startup(command, &startup, None)
+    }
+    .map_err(helper_error)?;
     if !out.status.success() {
+        if challenged {
+            return Err(MountError::AuthFailed);
+        }
         let first = classify(&String::from_utf8_lossy(&out.stderr));
         if matches!(first, MountError::Other(_)) {
             let remaining = ctx.timeout.saturating_sub(started.elapsed());
@@ -621,7 +694,7 @@ fn mount_prepared(
         ctx.check().map_err(helper_error)?;
         return Err(first);
     }
-    while started.elapsed() < ctx.timeout {
+    while Instant::now() < deadline {
         ctx.check().map_err(helper_error)?;
         if is_mounted(mount_point) {
             return Ok(());
@@ -725,6 +798,65 @@ pub fn mount_point_for(alias: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    // Captured OpenSSH banner from tailscale/tailscale#7589 with a dummy token.
+    const CHECK_BANNER: &str = "# Tailscale SSH requires an additional check.\n# To authenticate, visit: https://login.tailscale.com/a/ExampleToken\n";
+
+    #[test]
+    fn tailscale_check_requires_the_exact_banner_and_login_origin() {
+        assert_eq!(
+            tailscale_check_url(CHECK_BANNER.as_bytes()),
+            Some("https://login.tailscale.com/a/ExampleToken")
+        );
+        for malformed in [
+            CHECK_BANNER.replace("login.tailscale.com", "login.tailscale.com.evil"),
+            CHECK_BANNER.replace("login.tailscale.com", "login.tailscale.com@evil"),
+            CHECK_BANNER.replace("/a/", "/other/"),
+            CHECK_BANNER.replace("ExampleToken", "ExampleToken%0a"),
+            CHECK_BANNER.replace("additional", "extra"),
+            CHECK_BANNER.replace("check.\n", "check.\nnoise\n"),
+            CHECK_BANNER.trim_end().to_owned(),
+        ] {
+            assert_eq!(tailscale_check_url(malformed.as_bytes()), None);
+        }
+    }
+
+    #[test]
+    fn check_banner_arrives_while_fake_sshfs_waits_and_cancel_retires_it() {
+        let cancel = CancelToken::new();
+        let mut sshfs = Command::new("sh");
+        sshfs
+            .args([
+                "-c",
+                r#"
+            printf '%s\n' "$1" >&2
+            sleep 0.045
+            printf '%s\n' "$2" >&2
+            exec sleep 10
+        "#,
+                "sshfs",
+            ])
+            .args(CHECK_BANNER.lines());
+        let mut seen = false;
+        let started = Instant::now();
+        let result = helper::run_daemon_startup(
+            sshfs,
+            &CallContext {
+                cancel: &cancel,
+                timeout: Duration::from_secs(3),
+            },
+            Some(&mut |stderr| {
+                let url = tailscale_check_url(stderr)?;
+                seen = true;
+                assert_eq!(url, "https://login.tailscale.com/a/ExampleToken");
+                cancel.cancel();
+                Some(CONFIRMATION_TIMEOUT)
+            }),
+        );
+        assert!(seen);
+        assert!(matches!(result, Err(error) if error.code == ErrorCode::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
     use super::*;
 
     fn spec() -> RemoteSpec {

@@ -240,6 +240,28 @@ def exercise(binary, out, flags):
         if not ok:
             raise AssertionError(label)
 
+    def stop_hint_shown(text, alert):
+        snapshot = state()
+        if snapshot.get("hintStatus") != text:
+            return False
+        if not alert:
+            return snapshot.get("hintShown") == text
+        return (
+            snapshot.get("hintShown") == alert
+            and "job-stop-hint-in-card" in snapshot.get("tags", [])
+        )
+
+    def stop_hint_disarmed(text):
+        snapshot = state()
+        # The drawer clears the status message only after disarming the job.
+        # The visible text alone may be temporarily covered by another hint.
+        return (
+            snapshot.get("jobRunning")
+            and not snapshot.get("jobStopping")
+            and snapshot.get("hintStatus") != text
+            and snapshot.get("hintShown") != text
+        )
+
     def key(k, ctrl=False):
         run(
             [
@@ -335,13 +357,49 @@ def exercise(binary, out, flags):
         key("F3")
         wait(lambda: state().get("paneCount") == 2, "two panes opened")
         navigate(mount)
+        alert = ""
         for i in range(4):
+            if i == 1:
+                # Fail a save in the private settings directory so the strip
+                # has a persistent alert, including after Settings closes.
+                (home / ".config/gust").chmod(0o500)
+                key("comma", True)
+                wait(lambda: state().get("settingsOpen") and state().get("prefsReady"), "settings ready")
+                run(["wtype", "-k", "Down", "-k", "Right"])
+                wait(lambda: state().get("hintAlert", "").startswith("Settings not saved:"), "persistent settings alert")
+                key("Escape")
+                wait(lambda: not state().get("settingsOpen"), "settings closed")
+                alert = state()["hintAlert"]
+                check(alert.startswith("Settings not saved:"), "alert persists after closing Settings")
             key("Home")
             time.sleep(0.2)
             key("a", True)
             wait(lambda: state().get("selCount") == 1, "source selected")
             key("F6" if i == 1 else "F5")
             wait(lambda expected=i + 1: read_count() == expected, "held source read")
+            wait(lambda: state().get("jobState") == "Running", "running transfer card")
+            key("a", True)
+            wait(lambda: state().get("selCount") == 1, "selection during transfer")
+            key("Escape")
+            wait(lambda: state().get("selCount") == 0, "Escape clears the selection")
+            check(
+                state().get("jobRunning") and not state().get("jobStopping"),
+                "clearing a selection leaves the transfer running",
+            )
+            hint = "Press Esc again to stop moving" if i == 1 else "Press Esc again to stop copying"
+            key("Escape")
+            wait(lambda: stop_hint_shown(hint, alert), "first Escape offers to stop")
+            check(
+                state().get("jobRunning") and not state().get("jobStopping"),
+                "one Escape leaves the transfer running",
+            )
+            if i == 0:
+                wait(lambda: stop_hint_disarmed(hint), "stop hint dismissed and job disarmed")
+                key("Escape")
+                wait(lambda: stop_hint_shown(hint, alert), "Escape re-arms the stop shortcut")
+                check(not state().get("jobStopping"), "an expired first press cannot stop the transfer")
+            if i == 1:
+                run(["grim", str(out / "stop-hint-with-alert.png")])
             started = time.monotonic()
             key("Escape")
             wait(
@@ -353,6 +411,8 @@ def exercise(binary, out, flags):
                 timeout=2,
             )
             timings.append(round((time.monotonic() - started) * 1000, 1))
+            if i == 1:
+                check(state().get("hintAlert") == alert, "second Escape stops with the alert still present")
             check(
                 control.read_text() == "hold"
                 and not (home / "Documents/held.bin").exists(),
@@ -428,6 +488,7 @@ def exercise(binary, out, flags):
         print("Cancellation milliseconds: " + json.dumps(timings), flush=True)
         result = 0
     finally:
+        (home / ".config/gust").chmod(0o700)
         control.write_text("release")
         for p in reversed(children):
             if p.poll() is None:

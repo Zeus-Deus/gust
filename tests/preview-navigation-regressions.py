@@ -88,7 +88,6 @@ TestCase {
         property string previewName: ""
         function preview_track(row) { previewName = row >= 0 ? names[row] : "" }
         function preview_row() { return previewName === "" ? -1 : names.indexOf(previewName) }
-        function program_state_preview() { return "" }
         function relist(next) {
             const old = names[cursor]
             names = next
@@ -115,6 +114,9 @@ TestCase {
         function peek_row(row) {
             return JSON.stringify({ok: true, name: names[row], kind: "File",
                                    kindWords: /\.pdf$/i.test(names[row]) ? "PDF document" : "Image"})
+        }
+        function request_peek_facts() {
+            root.applyFacts(peek_row(names.indexOf(previewName)))
         }
         function request_peek_visual(row) { peek_visual = ""; visualRequests++ }
         function request_peek_page(row, page) { pageRequests = pageRequests.concat([[row, page]]) }
@@ -269,9 +271,9 @@ def main():
     keys_start = main_qml.index("if (quickLook.open && event.modifiers === Qt.ShiftModifier")
     keys_end = main_qml.index("// Preset-aware chords", keys_start)
     methods = [block(quick, "function " + n + "(") for n in
-               ["show", "browse", "zoomBy", "turnPage", "togglePlay", "seekBy", "hide", "refreshProgram"]]
+               ["show", "browse", "zoomBy", "turnPage", "togglePlay", "seekBy", "hide", "applyFacts"]]
     properties = [block(quick, "readonly property var visual:")]
-    for name, kind in [("page", "int"), ("pages", "int"), ("isAudio", "bool")]:
+    for name, kind in [("loading", "bool"), ("page", "int"), ("pages", "int"), ("isAudio", "bool")]:
         properties.append(matched(r"readonly property " + kind + " " + name + r":[^\n]*", quick))
     bindings = {"HOLD": hold, "HOLD_HANDLER": block(main_qml, "onLiveHoldChanged:"),
                 "KEYS": main_qml[keys_start:keys_end], "PROPERTIES": "\n".join(properties),

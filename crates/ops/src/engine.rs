@@ -6,10 +6,12 @@
 use crate::anchor::{resolve_parent, DirHandle, FileIdentity};
 use crate::journal::{ConflictPolicy, Job, JobKind, JobState, JournalEntry, RecordedIdentity};
 use gust_core::lister::CancelToken;
+use rustix::fd::AsFd;
 use rustix::fs::{Mode, OFlags};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileClass {
@@ -164,6 +166,10 @@ pub(crate) fn publish_noreplace(
 
 /// Give each operation its own stage; O_EXCL still refuses any old occupant.
 fn staging_name(final_name: &OsStr) -> OsString {
+    staging_name_avoiding(final_name, |_| false)
+}
+
+fn staging_name_avoiding(final_name: &OsStr, reserved: impl Fn(&OsStr) -> bool) -> OsString {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     loop {
         let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -172,7 +178,7 @@ fn staging_name(final_name: &OsStr) -> OsString {
             .with(|v| v.take())
             .unwrap_or(sequence);
         let candidate = OsString::from(format!(".gust-staging-{}-{sequence}", std::process::id()));
-        if candidate != final_name {
+        if candidate != final_name && !reserved(&candidate) {
             return candidate;
         }
     }
@@ -343,6 +349,15 @@ impl Staged {
     /// Give the staged file its real name. The caller has made its bytes
     /// durable first (per file, or for a whole batch with one `syncfs`).
     pub(crate) fn commit(self, dst_dir: &DirHandle, dst_name: &OsStr) -> OpResult<u64> {
+        self.commit_with_receipts(dst_dir, dst_name, None)
+    }
+
+    fn commit_with_receipts(
+        self,
+        dst_dir: &DirHandle,
+        dst_name: &OsStr,
+        receipts: Option<&mut Vec<Staged>>,
+    ) -> OpResult<u64> {
         #[cfg(test)]
         publication_tests::before_publication();
         let current = dst_dir.stat_child(&self.stage)?;
@@ -388,11 +403,20 @@ impl Staged {
             self.discard(dst_dir);
             return Err(e);
         }
-        // Committed under its real name: the claim no longer describes anything.
-        if let Some(c) = &self.claim {
-            crate::staging::release(c);
+        let written = self.written;
+        if let Some(receipts) = receipts {
+            // Until the rename is durable, recovery may still find the stage.
+            receipts.push(self);
+        } else {
+            self.release_published();
         }
-        Ok(self.written)
+        Ok(written)
+    }
+
+    pub(crate) fn release_published(self) {
+        if let Some(claim) = &self.claim {
+            crate::staging::release(claim);
+        }
     }
 
     /// Remove the staged file (a batch that will not be committed).
@@ -442,6 +466,7 @@ pub(crate) fn stage_regular_file(
         on_bytes,
         durable,
         &mut crate::source_read::LocalMounts::default(),
+        &mut |_| {},
     )
 }
 
@@ -473,6 +498,7 @@ pub fn copy_admitted_file(
         true,
         &mut crate::source_read::LocalMounts::default(),
         Some(admitted),
+        &mut |_| {},
     )? {
         None => Ok(0),
         Some(staged) => staged.commit(dst_dir, dst_name),
@@ -490,30 +516,38 @@ pub(crate) fn stage_regular_file_cached(
     on_bytes: &mut dyn FnMut(u64),
     durable: bool,
     sources: &mut crate::source_read::LocalMounts,
+    on_flush: &mut dyn FnMut(bool),
 ) -> OpResult<Option<Staged>> {
     stage_regular_file_checked(
         src_dir, src_name, dst_dir, dst_name, policy, cancel, on_bytes, durable, sources, None,
+        on_flush,
     )
 }
 
-/// [`stage_regular_file_cached`], optionally requiring the source to be the
-/// file with this device and inode.
-#[allow(clippy::too_many_arguments)]
-fn stage_regular_file_checked(
+pub(crate) struct RegularSource {
+    fd: rustix::fd::OwnedFd,
+    stat: rustix::fs::Stat,
+    identity: FileIdentity,
+}
+
+impl RegularSource {
+    pub(crate) fn len(&self) -> u64 {
+        self.identity.size
+    }
+
+    pub(crate) fn is_local(&self, sources: &mut crate::source_read::LocalMounts) -> bool {
+        !sources.risky(&self.fd, self.stat.st_dev)
+    }
+}
+
+pub(crate) fn open_regular_source(
     src_dir: &DirHandle,
     src_name: &OsStr,
     dst_dir: &DirHandle,
     dst_name: &OsStr,
     policy: ConflictPolicy,
-    cancel: &CancelToken,
-    on_bytes: &mut dyn FnMut(u64),
-    durable: bool,
-    sources: &mut crate::source_read::LocalMounts,
     admitted: Option<(u64, u64)>,
-) -> OpResult<Option<Staged>> {
-    if cancel.checkpoint() {
-        return Err(OpError::Cancelled);
-    }
+) -> OpResult<Option<RegularSource>> {
     let st = src_dir.stat_child(src_name)?;
     let seen = FileIdentity::from_stat(&st);
     if admitted.is_some_and(|admitted| (seen.dev, seen.ino) != admitted) {
@@ -563,11 +597,63 @@ fn stage_regular_file_checked(
             "source changed before copying; nothing was published".into(),
         ));
     }
-    let expected_len = u64::try_from(st.st_size)
+    u64::try_from(st.st_size)
         .map_err(|_| OpError::Refused("source reported an invalid file size".into()))?;
+    Ok(Some(RegularSource {
+        fd: src,
+        stat: st,
+        identity: source_identity,
+    }))
+}
 
-    let mut reader = crate::source_read::Reader::new(&src, st.st_dev, sources)?;
+fn open_stage(dst_dir: &DirHandle, stage: &OsStr) -> rustix::io::Result<rustix::fd::OwnedFd> {
+    rustix::fs::openat(
+        dst_dir.as_fd(),
+        stage,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+        Mode::from_bits_truncate(0o600),
+    )
+}
 
+#[allow(clippy::too_many_arguments)]
+fn stage_regular_file_checked(
+    src_dir: &DirHandle,
+    src_name: &OsStr,
+    dst_dir: &DirHandle,
+    dst_name: &OsStr,
+    policy: ConflictPolicy,
+    cancel: &CancelToken,
+    on_bytes: &mut dyn FnMut(u64),
+    durable: bool,
+    sources: &mut crate::source_read::LocalMounts,
+    admitted: Option<(u64, u64)>,
+    on_flush: &mut dyn FnMut(bool),
+) -> OpResult<Option<Staged>> {
+    if cancel.checkpoint() {
+        return Err(OpError::Cancelled);
+    }
+    let Some(source) = open_regular_source(src_dir, src_name, dst_dir, dst_name, policy, admitted)?
+    else {
+        return Ok(None);
+    };
+    stage_open_file(
+        source, dst_dir, dst_name, cancel, on_bytes, durable, sources, on_flush,
+    )
+    .map(Some)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stage_open_file(
+    source: RegularSource,
+    dst_dir: &DirHandle,
+    dst_name: &OsStr,
+    cancel: &CancelToken,
+    on_bytes: &mut dyn FnMut(u64),
+    durable: bool,
+    sources: &mut crate::source_read::LocalMounts,
+    on_flush: &mut dyn FnMut(bool),
+) -> OpResult<Staged> {
+    let reader = crate::source_read::Reader::new(&source.fd, source.stat.st_dev, sources)?;
     let stage = staging_name(dst_name);
     // Record ownership BEFORE the file exists. A staging file with no claim is
     // never reclaimed by the sweep, so the claim must be durable first.
@@ -591,12 +677,7 @@ fn stage_regular_file_checked(
     let claim = Some(crate::staging::claim(&staged_abs).map_err(OpError::Recovery)?);
     // Create with the source's permission bits masked to owner-only first;
     // widened at the end. Never world-readable in between.
-    let dst = match rustix::fs::openat(
-        dst_dir.as_fd(),
-        &stage,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
-        Mode::from_bits_truncate(0o600),
-    ) {
+    let dst = match open_stage(dst_dir, &stage) {
         Ok(fd) => fd,
         Err(e) => {
             if let Some(c) = &claim {
@@ -608,7 +689,7 @@ fn stage_regular_file_checked(
     if let Some(c) = &claim {
         // Bind the claim to the object actually created (device + inode), so
         // reclaiming can prove it is the same file and not a replacement.
-        if let Err(e) = crate::staging::confirm_file(c, &staged_abs, &dst) {
+        if let Err(e) = crate::staging::confirm_file(c, &staged_abs, &dst, Some(source.len())) {
             drop(dst);
             discard_staged(dst_dir, &stage, &claim, 0);
             return Err(OpError::Recovery(e));
@@ -622,113 +703,27 @@ fn stage_regular_file_checked(
         return Err(e);
     }
 
-    let mut written = 0u64;
-    let mut reported = 0u64;
-
-    // Any failure from here on must remove the staging file. A disk that
-    // filled up mid-copy would otherwise leave a partial file consuming the
-    // last free bytes, invisible to the user and cleaned up by nobody.
-    let copy_result = (|| -> OpResult<()> {
-        loop {
-            if cancel.checkpoint() {
-                return Err(OpError::Cancelled);
-            }
-            // A disconnected FUSE source can report EOF without changing
-            // its stat identity. Exercise that exact case without mutating
-            // the source in the regression tests.
-            #[cfg(test)]
-            let early_eof = tests::EARLY_EOF_AFTER
-                .with(|limit| limit.get().is_some_and(|after| written >= after));
-            #[cfg(not(test))]
-            let early_eof = false;
-            let n = if early_eof {
-                0
-            } else {
-                reader.read(&src, cancel)?
-            };
-            if n == 0 {
-                break;
-            }
-            let mut off = 0;
-            while off < n {
-                if cancel.checkpoint() {
-                    return Err(OpError::Cancelled);
-                }
-                #[cfg(test)]
-                let end =
-                    n.min(off.saturating_add(publication_tests::WRITE_LIMIT.with(|v| v.get())));
-                #[cfg(not(test))]
-                let end = n;
-                let w = rustix::io::write(&dst, &reader.buffer[off..end])?;
-                if w == 0 {
-                    return Err(OpError::Io(io::Error::new(
-                        io::ErrorKind::WriteZero,
-                        "destination accepted no bytes",
-                    )));
-                }
-                off += w;
-                written += w as u64;
-                #[cfg(test)]
-                publication_tests::after_write();
-            }
-            if written - reported >= REPORT_EVERY {
-                reported = written;
-                on_bytes(written);
-            }
-        }
-
-        if written != expected_len {
-            return Err(OpError::Refused(format!(
-                "The source changed or stopped responding: expected {expected_len} bytes but received {written}. Nothing was published and the source was not removed. Reconnect if needed and try again."
-            )));
-        }
-        if !source_identity.matches(&FileIdentity::from_stat(&rustix::fs::fstat(&src)?)) {
-            return Err(OpError::Refused(
-                "source changed during copying; nothing was published and the source was not removed"
-                    .into(),
-            ));
-        }
-
-        // Preserve mode (minus setuid/setgid — never applied blindly).
-        if cancel.checkpoint() {
-            return Err(OpError::Cancelled);
-        }
-        let safe_mode = st.st_mode & 0o7777 & !0o6000;
-        if let Err(e) = rustix::fs::fchmod(&dst, Mode::from_bits_truncate(safe_mode)) {
-            if !mode_refusal_is_expected(e, dst_dir.fstype().as_deref()) {
-                return Err(e.into());
-            }
-        }
-        // Colour tags travel with the copy (DESIGN §6.25), onto the staged
-        // file, so they are there the moment it has its name.
-        if cancel.checkpoint() {
-            return Err(OpError::Cancelled);
-        }
-        crate::tags::carry(&src, &dst);
-        // Durability before the destination name exists. fsync can itself
-        // fail on a full filesystem, which is exactly when the staging file
-        // must not be left behind. A batch defers this to one syncfs.
-        if durable {
-            if cancel.checkpoint() {
-                return Err(OpError::Cancelled);
-            }
-            rustix::fs::fsync(&dst)?;
-        }
-        reader.finish()?;
-        Ok(())
-    })();
-
+    let mut written = 0;
+    let copy_result = write_stage(
+        source,
+        reader,
+        &dst,
+        dst_dir,
+        cancel,
+        on_bytes,
+        durable,
+        on_flush,
+        &mut written,
+    );
     let identity = rustix::fs::fstat(&dst).map(|s| FileIdentity::from_stat(&s));
     drop(dst);
-
     if let Err(e) = copy_result {
         discard_staged(dst_dir, &stage, &claim, written);
         return Err(e);
     }
     let identity = identity?;
-    // From here `Staged` owns the in-flight mark.
     active.0 = None;
-    Ok(Some(Staged {
+    Ok(Staged {
         stage,
         staged_abs,
         claim,
@@ -736,7 +731,290 @@ fn stage_regular_file_checked(
         cancel: cancel.clone(),
         identity,
         written,
-    }))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_stage(
+    source: RegularSource,
+    mut reader: crate::source_read::Reader,
+    dst: &rustix::fd::OwnedFd,
+    dst_dir: &DirHandle,
+    cancel: &CancelToken,
+    on_bytes: &mut dyn FnMut(u64),
+    durable: bool,
+    on_flush: &mut dyn FnMut(bool),
+    written: &mut u64,
+) -> OpResult<()> {
+    let expected_len = source.len();
+    let RegularSource {
+        fd: src,
+        stat: st,
+        identity: source_identity,
+    } = source;
+    let mut reported = 0;
+    loop {
+        if cancel.checkpoint() {
+            return Err(OpError::Cancelled);
+        }
+        // A disconnected FUSE source can report EOF without changing
+        // its stat identity. Exercise that exact case without mutating
+        // the source in the regression tests.
+        #[cfg(test)]
+        let early_eof =
+            tests::EARLY_EOF_AFTER.with(|limit| limit.get().is_some_and(|after| *written >= after));
+        #[cfg(not(test))]
+        let early_eof = false;
+        let n = if early_eof {
+            0
+        } else {
+            reader.read(&src, cancel)?
+        };
+        if n == 0 {
+            break;
+        }
+        let mut off = 0;
+        while off < n {
+            if cancel.checkpoint() {
+                return Err(OpError::Cancelled);
+            }
+            #[cfg(test)]
+            let end = n.min(off.saturating_add(publication_tests::WRITE_LIMIT.with(|v| v.get())));
+            #[cfg(not(test))]
+            let end = n;
+            let w = rustix::io::write(dst, &reader.buffer[off..end])?;
+            if w == 0 {
+                return Err(OpError::Io(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "destination accepted no bytes",
+                )));
+            }
+            off += w;
+            *written += w as u64;
+            #[cfg(test)]
+            publication_tests::after_write();
+        }
+        if *written - reported >= REPORT_EVERY {
+            reported = *written;
+            on_bytes(*written);
+        }
+    }
+
+    if *written != expected_len {
+        return Err(OpError::Refused(format!(
+                "The source changed or stopped responding: expected {expected_len} bytes but received {written}. Nothing was published and the source was not removed. Reconnect if needed and try again."
+            )));
+    }
+    if !source_identity.matches(&FileIdentity::from_stat(&rustix::fs::fstat(&src)?)) {
+        return Err(OpError::Refused(
+            "source changed during copying; nothing was published and the source was not removed"
+                .into(),
+        ));
+    }
+
+    // Preserve mode (minus setuid/setgid — never applied blindly).
+    if cancel.checkpoint() {
+        return Err(OpError::Cancelled);
+    }
+    let safe_mode = st.st_mode & 0o7777 & !0o6000;
+    if let Err(e) = rustix::fs::fchmod(dst, Mode::from_bits_truncate(safe_mode)) {
+        if !mode_refusal_is_expected(e, dst_dir.fstype().as_deref()) {
+            return Err(e.into());
+        }
+    }
+    // Colour tags travel with the copy (DESIGN §6.25), onto the staged
+    // file, so they are there the moment it has its name.
+    if cancel.checkpoint() {
+        return Err(OpError::Cancelled);
+    }
+    crate::tags::carry(&src, dst);
+    // Durability before the destination name exists. fsync can itself
+    // fail on a full filesystem, which is exactly when the staging file
+    // must not be left behind. A batch defers this to one syncfs.
+    if durable {
+        if cancel.checkpoint() {
+            return Err(OpError::Cancelled);
+        }
+        during_flush(on_flush, || flush(|| rustix::fs::fsync(dst)))?;
+    }
+    reader.finish()?;
+    Ok(())
+}
+
+/// Keep the progress phase bounded to the durability call, even on failure.
+pub(crate) fn during_flush(
+    on_flush: &mut dyn FnMut(bool),
+    run: impl FnOnce() -> OpResult<()>,
+) -> OpResult<()> {
+    on_flush(true);
+    let result = run();
+    on_flush(false);
+    result
+}
+
+pub(crate) fn flush(run: impl FnOnce() -> rustix::io::Result<()>) -> OpResult<()> {
+    #[cfg(test)]
+    flush_tests::before_flush()?;
+    run()?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod flush_tests {
+    type Hook = Box<dyn FnOnce() -> super::OpResult<()>>;
+    thread_local! {
+        pub(crate) static BEFORE: std::cell::RefCell<Option<Hook>> = std::cell::RefCell::new(None);
+    }
+    pub(super) fn before_flush() -> super::OpResult<()> {
+        BEFORE
+            .with(|hook| hook.borrow_mut().take())
+            .map_or(Ok(()), |hook| hook())
+    }
+}
+
+/// A batch owns its source and directory descriptors until their private
+/// stage is ready. Dropping an incomplete entry only discards its own stage.
+pub(crate) struct BatchCopy {
+    source: Option<RegularSource>,
+    dir: Rc<DirHandle>,
+    name: OsString,
+    stage_name: OsString,
+    stage_path: PathBuf,
+    claim: Option<PathBuf>,
+    stage: Option<Staged>,
+    file: Option<rustix::fd::OwnedFd>,
+    stage_owns_activity: bool,
+}
+
+impl BatchCopy {
+    pub(crate) fn new(
+        source: RegularSource,
+        dir: Rc<DirHandle>,
+        name: OsString,
+        reserved: impl Fn(&OsStr) -> bool,
+    ) -> Self {
+        let stage_name = staging_name_avoiding(&name, reserved);
+        let stage_path = dir.path().join(&stage_name);
+        crate::staging::begin(&stage_path);
+        Self {
+            source: Some(source),
+            dir,
+            name,
+            stage_name,
+            stage_path,
+            claim: None,
+            stage: None,
+            file: None,
+            stage_owns_activity: false,
+        }
+    }
+
+    pub(crate) fn reserve(&mut self, claims: &crate::staging::ClaimBatch) -> OpResult<()> {
+        self.claim = Some(claims.claim(&self.stage_path).map_err(OpError::Recovery)?);
+        Ok(())
+    }
+
+    pub(crate) fn parent(&self) -> &Rc<DirHandle> {
+        &self.dir
+    }
+
+    pub(crate) fn prepare(
+        &mut self,
+        claims: &crate::staging::ClaimBatch,
+        mount: &mut crate::anchor::CopyMount,
+        cancel: &CancelToken,
+    ) -> OpResult<crate::staging::ClaimUpdate> {
+        let file = open_stage(&self.dir, &self.stage_name)?;
+        let stat = rustix::fs::fstat(&file);
+        #[cfg(test)]
+        let stat = if publication_tests::FAIL_BATCH_STAGE_STAT.with(|v| v.take()) {
+            Err(rustix::io::Errno::IO)
+        } else {
+            stat
+        };
+        let st = match stat {
+            Ok(st) => st,
+            Err(err) => {
+                discard_staged(&self.dir, &self.stage_name, &self.claim.take(), 0);
+                return Err(err.into());
+            }
+        };
+        let claim = self.claim.take();
+        self.stage = Some(Staged {
+            stage: self.stage_name.clone(),
+            staged_abs: self.stage_path.clone(),
+            claim,
+            publication: RegularPublication::Rename,
+            cancel: cancel.clone(),
+            identity: FileIdentity::from_stat(&st),
+            written: 0,
+        });
+        self.stage_owns_activity = true;
+        // Both identities come from held descriptors. Invalidate admission if
+        // the mount table changed after this batch was collected.
+        if !mount.verify_stage(&file) {
+            return Err(OpError::Refused(
+                "the destination mount changed before copying; retry the copy".into(),
+            ));
+        }
+        let claim = self.stage.as_ref().unwrap().claim.as_ref().unwrap();
+        let update = claims
+            .prepare_confirmation(
+                claim,
+                &self.stage_path,
+                file.as_fd(),
+                &st,
+                self.source.as_ref().unwrap().len(),
+            )
+            .map_err(OpError::Recovery)?;
+        self.file = Some(file);
+        Ok(update)
+    }
+
+    pub(crate) fn copy(
+        &mut self,
+        cancel: &CancelToken,
+        on_bytes: &mut dyn FnMut(u64),
+    ) -> OpResult<u64> {
+        let source = self.source.take().unwrap();
+        let reader = crate::source_read::Reader::local();
+        let file = self.file.take().unwrap();
+        let stage = self.stage.as_mut().unwrap();
+        let result = write_stage(
+            source,
+            reader,
+            &file,
+            &self.dir,
+            cancel,
+            on_bytes,
+            false,
+            &mut |_| {},
+            &mut stage.written,
+        );
+        stage.identity = FileIdentity::from_stat(&rustix::fs::fstat(&file)?);
+        result.map(|()| stage.written)
+    }
+
+    pub(crate) fn publish(&mut self, receipts: &mut Vec<Staged>) -> OpResult<()> {
+        self.stage
+            .take()
+            .unwrap()
+            .commit_with_receipts(&self.dir, &self.name, Some(receipts))?;
+        Ok(())
+    }
+}
+
+impl Drop for BatchCopy {
+    fn drop(&mut self) {
+        if let Some(stage) = self.stage.take() {
+            stage.discard(&self.dir);
+        } else if let Some(claim) = &self.claim {
+            crate::staging::release(claim);
+        }
+        if !self.stage_owns_activity {
+            crate::staging::end(&self.stage_path);
+        }
+    }
 }
 
 /// GVfs exposes phones and cameras through `fuse.gvfsd-fuse`, whose AFC and
@@ -1427,81 +1705,142 @@ mod tests {
     }
 }
 
-/// Remove staging files left behind by a process that died mid-copy.
-///
-/// Stages have unique per-operation names. Only abandoned, validated local
-/// claims with exact object identity authorize cleanup. Network, unconfirmed,
-/// legacy and uncertain records/files remain for inspection; no sweep touches
-/// the final publication name or an active operation's stage.
+/// Remove abandoned stages whose claim still identifies the file in this folder.
 pub fn sweep_stale_staging(dir: &Path) -> usize {
-    let mut removed = 0usize;
+    let mut claims = crate::staging::load_all()
+        .into_iter()
+        .filter(|claim| {
+            claim.path.parent() == Some(dir)
+                && !claim.net
+                && claim.dev != 0
+                && claim.ino != 0
+                && crate::staging::is_abandoned(claim)
+        })
+        .peekable();
+    if claims.peek().is_none() {
+        return 0;
+    }
+    let Ok((parent, _)) = resolve_parent(&dir.join(".gust-recovery-probe")) else {
+        return 0;
+    };
+    if !crate::source_read::local_filesystem(parent.fstype().as_deref()) {
+        return 0;
+    }
+    let Some(mount) = crate::anchor::mount_id(parent.as_fd()) else {
+        return 0;
+    };
+    let boot = crate::staging::boot_id();
 
-    // Ownership comes from the claim store, never from the filename. A file
-    // that merely LOOKS like debris was not created by us and is left alone:
-    // PIDs are recycled, remote PIDs are meaningless locally, and a user is
-    // entitled to name a file whatever they like.
-    for c in crate::staging::load_all() {
-        // Only this directory's debris is this call's business.
-        if c.path.parent() != Some(dir) {
-            continue;
-        }
-        // A copy in flight right now — in another process or in this one —
-        // is never touched. A claim this process holds for a copy that has
-        // already failed is abandoned, but remote ownership still cannot
-        // be inferred from the name, size, time or synthetic inode.
-        if !crate::staging::is_abandoned(&c) {
-            continue;
-        }
-        // The claim must describe the object that is actually there.
-        let Ok(md) = c.path.symlink_metadata() else {
-            // The file is already gone; the claim is the only leftover.
+    let mut removed = 0;
+    for claim in claims {
+        let Some(name) = claim.path.file_name() else {
             continue;
         };
-        if !md.is_file() {
-            // Never a directory, never a symlink, never followed.
+        let Ok(file) = rustix::fs::openat(
+            parent.as_fd(),
+            name,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            continue;
+        };
+        if crate::anchor::mount_id(&file) != Some(mount) {
             continue;
         }
-        if c.dev == 0 || c.ino == 0 {
-            // An unconfirmed claim cannot prove which object it owns.
+        let Ok(stat) = rustix::fs::fstat(&file) else {
+            continue;
+        };
+        if classify(&stat) != FileClass::Regular || !claim.owns_stage(&boot, file.as_fd(), &stat) {
             continue;
         }
-        if !crate::staging::describes(&c, &md) {
-            // Something else occupies that path now. Not ours to remove.
-            continue;
-        }
-        if std::fs::remove_file(&c.path).is_ok() {
+        let held = FileIdentity::from_stat(&stat);
+        if parent.stat_child(name).is_ok_and(|named| {
+            classify(&named) == FileClass::Regular && held.matches(&FileIdentity::from_stat(&named))
+        }) && rustix::fs::unlinkat(parent.as_fd(), name, rustix::fs::AtFlags::empty()).is_ok()
+        {
             removed += 1;
-            // The record described that file and nothing else.
-            crate::staging::release(&c.claim_file);
+            crate::staging::release(&claim.claim_file);
         }
     }
     removed
 }
 
-/// Remove claim files whose staging file no longer exists and whose owner is
-/// gone, so the claim store cannot grow without bound.
+/// Remove abandoned claim updates and forget claims for provably absent stages.
+/// Called once on a startup worker, independently of the folder being listed.
 pub fn prune_dead_claims() -> usize {
-    let mut pruned = 0usize;
-    for c in crate::staging::load_all() {
-        if !crate::staging::is_abandoned(&c) || c.net || c.dev == 0 || c.ino == 0 {
+    use crate::fs_identity::FilesystemIdentity;
+    use gust_core::mount_table::{MountInfo, MAX_MOUNTINFO_BYTES};
+
+    let boot = crate::staging::boot_id();
+    let mut pruned = crate::staging::prune_claim_updates(&boot);
+    let claims = crate::staging::load_all();
+    if claims.is_empty() {
+        return pruned;
+    }
+    let Some(mounts) = std::fs::File::open("/proc/self/mountinfo")
+        .ok()
+        .and_then(|fd| crate::anchor::read_bounded(&fd, MAX_MOUNTINFO_BYTES))
+        .and_then(|bytes| MountInfo::parse(&bytes).ok())
+    else {
+        return pruned;
+    };
+    let store = resolve_parent(&crate::staging::claims_dir().join(".gust-recovery-probe"))
+        .ok()
+        .and_then(|(dir, _)| FilesystemIdentity::read(dir.as_fd()).ok().flatten());
+    for claim in claims {
+        if (claim.net && (claim.ino != 0 || !claim.previous_boot(&boot)))
+            || !crate::staging::is_abandoned(&claim)
+        {
             continue;
         }
-        // An inaccessible mount, an unmounted remote, or an unconfirmed
-        // request is not evidence that its staging object does not exist.
-        if !matches!(c.path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
-            continue;
-        }
-        if std::fs::remove_file(&c.claim_file).is_ok() {
-            pruned += 1;
+        if let Some(parent) = missing_stage_on_local_mount(&claim.path, &mounts) {
+            if claim.missing_on(&boot, &parent, store)
+                && std::fs::remove_file(&claim.claim_file).is_ok()
+            {
+                pruned += 1;
+            }
         }
     }
     pruned
 }
 
-// `pid_is_alive` was removed with the filename-shape sweep: a live PID never
-// established ownership of a staging file (PIDs are recycled, and a remote
-// filesystem's PIDs are meaningless locally). Ownership now comes from a
-// recorded claim bound to dev+inode+boot_id; see crate::staging.
+/// Preserve claims on an unverified, inaccessible or overmounted path. An
+/// absent intermediate directory is enough when it shares the visible mount
+/// of the stage and the filesystem evidence agrees.
+fn missing_stage_on_local_mount(
+    path: &Path,
+    mounts: &gust_core::mount_table::MountInfo,
+) -> Option<DirHandle> {
+    let name = path.file_name()?;
+    let mount = mounts.resolve(path).ok()?;
+    if !crate::source_read::local_filesystem(Some(&mount.fs_type)) {
+        return None;
+    }
+    let mut dir = DirHandle::open_root().ok()?;
+    for component in path.parent()?.components().skip(1) {
+        let std::path::Component::Normal(component) = component else {
+            return None;
+        };
+        let child = dir.path().join(component);
+        let visible = mounts.resolve(&child).ok()?;
+        if !crate::source_read::local_filesystem(Some(&visible.fs_type)) {
+            return None;
+        }
+        match dir.open_child_dir(component) {
+            Ok(child) if crate::anchor::mount_id(child.as_fd()) == Some(visible.id) => dir = child,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return (crate::anchor::mount_id(dir.as_fd()) == Some(mount.id)).then_some(dir);
+            }
+            _ => return None,
+        }
+    }
+    if crate::anchor::mount_id(dir.as_fd()) == Some(mount.id)
+        && matches!(dir.stat_child(name), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    {
+        return Some(dir);
+    }
+    None
+}
 
 #[cfg(test)]
 mod sweep_tests {

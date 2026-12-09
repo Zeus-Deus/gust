@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 
-from tab_model_regressions import block
+from tab_model_regressions import block, replace_once
 
 
 def main():
@@ -42,6 +42,7 @@ QtObject {
     readonly property int rowHeight: 26
     readonly property int rowPaddingX: 12
     readonly property int controlHeight: 32
+    readonly property int animFast: 80
     readonly property int spaceXs: 4
     readonly property int spaceSm: 8
     readonly property int spaceLg: 16
@@ -67,12 +68,20 @@ QtObject {
     for name in names:
         data = (source / name).read_bytes()
         hashes[name] = hashlib.sha256(data).hexdigest()
-        if name.endswith(".qml") and name != "ui/Main.qml":
+        if name == "ui/WheelScroll.qml":
+            # The standalone copy needs an explicit import for the stub singleton.
+            (output / "WheelScroll.qml").write_bytes(b"import com.gust.app\n" + data)
+        elif name.endswith(".qml") and name != "ui/Main.qml":
             shutil.copyfile(source / name, output / Path(name).name)
     controller = (source / "ui/tests/tst_connection_controller.qml.in").read_text()
+    controller = replace_once(controller, "property var trashPanel: ({open: false})",
+                              "QtObject { id: trashPanel; readonly property bool open: false }")
+    controller = replace_once(controller, "id: fakeModel",
+                              "id: fakeModel\n            function cancel_bookmark_connect() {}")
     main_source = (source / "ui/Main.qml").read_text()
     controller = controller.replace("@PLACES_ARRIVED@", block(main_source, "function placesArrived("))
     functions = ["askOpenShare", "offerPendingShareOpen", "finishShareOpen", "shareDialogClosed", "connectPlace", "tailnetUserEntered", "placeDone", "beginPlaceFeedback", "finishPlaceFeedback", "startTailnetAttempt", "shareAddressEntered", "sharePasswordEntered", "connectShare", "forgetConnectionOwner", "installSupport", "openPhone", "requireSupport"]
+    functions += ["startSshAttempt", "showSshCheck", "retrySshCheck", "browseShares", "shareListReady"]
     functions += ["pasteFinished", "transferStarted", "queueConflict", "drainConflicts",
                   "conflictOwnerLive", "showNextConflict", "forgetConflictOwner"]
     controller = controller.replace("@CONNECTION_FUNCTIONS@", "\n".join(
