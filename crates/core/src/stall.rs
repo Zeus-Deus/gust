@@ -64,6 +64,7 @@ pub fn can_stall(fstype: &str) -> bool {
             | "fuse.rclone"
             | "fuse"
             | "fuseblk"
+            | "autofs"
             | "nfs"
             | "nfs4"
             | "cifs"
@@ -261,7 +262,14 @@ mod tests {
 
     #[test]
     fn network_filesystems_are_probed() {
-        for fs in ["fuse.sshfs", "fuse.rclone", "nfs4", "cifs", "davfs"] {
+        for fs in [
+            "fuse.sshfs",
+            "fuse.rclone",
+            "nfs4",
+            "cifs",
+            "davfs",
+            "autofs",
+        ] {
             assert!(can_stall(fs), "{fs} should be treated as stallable");
         }
     }
