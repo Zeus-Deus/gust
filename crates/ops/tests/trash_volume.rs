@@ -307,6 +307,9 @@ fn explicit_restore_history_roundtrips_data_and_original_record() {
     let restored = l.restore(&r, &cancel()).unwrap();
     let mut h = f.history();
     h.record_restored("Restored", &[restored]).unwrap();
+    drop(h);
+    assert!(l.list().unwrap().is_empty());
+    let mut h = f.history();
     h.undo(&cancel()).unwrap();
     assert!(!file.exists());
     assert_eq!(FileIdentity::of_path(&r.item.info_file).unwrap(), info);

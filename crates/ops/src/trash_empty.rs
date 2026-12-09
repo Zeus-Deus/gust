@@ -336,6 +336,7 @@ pub fn prepare_empty(
             return Err(fail(invalid("Duplicate Trash location in confirmed scope")));
         }
         let mount = permanent::mount_id(&root, OsStr::new("")).map_err(admission_failure)?;
+        location.clean_completed_restores(&files, &info, cancel);
         let mut evidence = entries(&root, cancel, mount).map_err(fail)?;
         evidence.remove(OsStr::new("files"));
         evidence.remove(OsStr::new("info"));
