@@ -100,6 +100,7 @@ Window {
                 win.qaDump("launch-done")
             }
             onPaste_ready: (message, allowImage) => win.pasteFinished(tabModel, message, allowImage)
+            onTemplate_created: (name, error) => win.templateFinished(tabModel, name, error)
             onPermissions_done: (token, error, message, partial) => {
                 if (token !== 0) return
                 if (error !== "") win.alertText = error
@@ -2545,6 +2546,12 @@ Window {
 
     function runKeyAction(a) {
         if (!win.chooserFits(a)) return false
+        if (a === "columns-up" || a === "columns-enter") {
+            if (win.viewMode !== "columns") return false
+            if (a === "columns-up") dirModel.navigate_up()
+            else dirModel.columns_enter()
+            return true
+        }
         if (a.startsWith("tag-")) {
             win.applyTag(a.substring(4))
             return true
@@ -2661,6 +2668,57 @@ Window {
         prompt.mode = "newfile"
         prompt.openWith(qsTr("New file"), qsTr("untitled.txt"), qsTr("An empty file, created in this folder."), -1)
         win.qaDump("prompt")
+    }
+
+    readonly property var templateList: {
+        if (!dirModel || win.chooserMode !== "" || win.adminMode || dirModel.finding) return []
+        try { return JSON.parse(dirModel.template_items) } catch (e) { return [] }
+    }
+    property var templateMenuModel: null
+    property var templateIntent: null
+    onTemplateListChanged: {
+        if (contextMenu.open && win.templateMenuModel === dirModel)
+            contextMenu.refreshRoot(win.chooserMenu(win.contextItems(-1)))
+    }
+
+    function templateChoices() {
+        return win.templateList.map(item => ({ label: item.label, action: "template:" + item.token }))
+    }
+
+    function openTemplateMenu() {
+        const choices = win.templateChoices()
+        if (choices.length === 0) return
+        const p = win.activePaneItem().cursorAnchor()
+        contextMenu.popup(p.x, p.y, choices)
+        contextMenu.current = contextMenu.step(-1, 1)
+        win.qaDump("template-menu")
+    }
+
+    function askTemplate(token) {
+        const item = win.templateList.find(entry => entry.token === token)
+        if (!item) {
+            win.alertText = qsTr("The templates changed. Choose the template again.")
+            return
+        }
+        win.templateIntent = { model: dirModel, destination: dirModel.location_token(), token: token, submitted: false }
+        prompt.mode = "template"
+        prompt.openWith(qsTr("New from template"), item.label,
+                        qsTr("Create a copy of %1 in this folder.").arg(item.label), -1)
+        win.qaDump("prompt")
+    }
+
+    function templateFinished(model, name, error) {
+        const intent = win.templateIntent
+        if (intent && intent.model === model && intent.submitted
+                && prompt.mode === "template" && prompt.claimingFocus) {
+            intent.submitted = false
+            if (error === "") prompt.close()
+            else prompt.showError(error)
+        } else if (error !== "") {
+            win.alertText = error
+        }
+        if (error === "" && model === dirModel) hints.message = qsTr("Created %1").arg(name)
+        win.qaDump("template-created")
     }
 
     /// Middle-click on a folder: open it in a new tab behind this one, as a
@@ -2819,6 +2877,8 @@ Window {
         }
         else if (a === "permissions") win.askPermissions()
         else if (a === "new-file") win.askNewFile()
+        else if (a === "template-menu") win.openTemplateMenu()
+        else if (a.startsWith("template:")) win.askTemplate(a.substring(9))
         else if (a === "select-all") { dirModel.sel_all(); win.qaDump("select") }
         else if (a === "undo") win.doUndo()
         else if (a === "new-tab") win.newTab("")
@@ -2958,9 +3018,12 @@ Window {
         const sep = { separator: true }
         const canPaste = dirModel.can_paste()
         if (row < 0) {
+            const templates = win.templateChoices()
             return [
                 { label: qsTr("New folder"), hint: "Ctrl+N", action: "new-folder" },
                 { label: qsTr("New file"), hint: "Ctrl+Shift+N", action: "new-file" },
+                ...(templates.length ? [{ label: qsTr("New from template"), action: "template-menu",
+                                          children: templates }] : []),
                 { label: qsTr("Paste"), hint: "Ctrl+V", action: "paste", enabled: canPaste },
                 sep,
                 { label: qsTr("Open terminal here"), hint: "", action: "terminal" },
@@ -2973,6 +3036,7 @@ Window {
                 sep,
                 { label: dirModel.show_hidden ? qsTr("Hide hidden files") : qsTr("Show hidden files"),
                   hint: "Ctrl+H", action: "toggle-hidden" },
+                { label: qsTr("Sort"), action: "sort-menu", children: win.sortMenuItems() },
                 { label: qsTr("Reload"), hint: "Ctrl+R", action: "reload" }
             ]
         }
@@ -3057,6 +3121,8 @@ Window {
         if (quickLook.open) quickLook.hide()
     }
     function popupContextMenu(row, x, y, fromKeyboard) {
+        win.templateMenuModel = row < 0 ? dirModel : null
+        if (row < 0) dirModel.refresh_templates()
         contextMenu.popup(x, y, win.chooserMenu(win.contextItems(row)))
         if (fromKeyboard) contextMenu.current = contextMenu.step(-1, 1)
         win.qaDump("context-menu")
@@ -3096,17 +3162,11 @@ Window {
         if (!ok) win.qaDump("context-menu-dropped")
     }
 
-    /// The toolbar's sort menu, under its button. The check marks what is
-    /// active now; choosing re-sorts this folder and is remembered for it.
-    function openSortMenu() {
-        if (!dirModel) return
-        if (quickLook.open) quickLook.hide()
+    function sortMenuItems() {
         const f = dirModel.sort_field
         const asc = dirModel.sort_ascending
         const mark = (on) => on ? "✓" : ""
-        const anchor = actionTools.visible ? sortButton : moreButton
-        const p = anchor.mapToItem(null, 0, anchor.height)
-        contextMenu.popup(p.x, p.y, [
+        return [
             { label: qsTr("Name"), hint: mark(f === "name"), action: "sortto-name" },
             { label: qsTr("Kind"), hint: mark(f === "kind"), action: "sortto-kind" },
             { label: qsTr("Size"), hint: mark(f === "size"), action: "sortto-size" },
@@ -3114,7 +3174,16 @@ Window {
             { separator: true },
             { label: qsTr("Ascending"), hint: mark(asc), action: "sortdir-asc" },
             { label: qsTr("Descending"), hint: mark(!asc), action: "sortdir-desc" }
-        ])
+        ]
+    }
+
+    /// The toolbar uses the same choices as the folder's context menu.
+    function openSortMenu() {
+        if (!dirModel) return
+        if (quickLook.open) quickLook.hide()
+        const anchor = actionTools.visible ? sortButton : moreButton
+        const p = anchor.mapToItem(null, 0, anchor.height)
+        contextMenu.popup(p.x, p.y, win.sortMenuItems())
         win.qaDump("sort-menu")
     }
 
@@ -4124,6 +4193,7 @@ Window {
                     // when this pane was already active (e.g. from a text
                     // field such as the Save name).
                     onSelectionTouched: { win.menuIntent = null; win.focusPane(0); win.focusList(); win.qaDump("select") }
+                    onScrollObserved: { if (win.activePane === 0 && win.qaStatePath !== "") qaSettle.restart() }
                     onDragBegan: { win.focusPane(0); win.qaDump("drag-begin") }
                     onDropPreview: (t) => { hints.message = t }
                     onDropFailed: (owner, message) => { win.transferStarted(owner, message, "drop") }
@@ -4162,6 +4232,7 @@ Window {
                         onActivated: (r) => { win.focusPane(1); win.activateRow(r) }
                     onOpenInNewTab: (r) => win.openRowInBackgroundTab(win.paneBModel, r)
                         onSelectionTouched: { win.menuIntent = null; win.focusPane(1); win.focusList(); win.qaDump("select") }
+                        onScrollObserved: { if (win.activePane === 1 && win.qaStatePath !== "") qaSettle.restart() }
                         onDragBegan: { win.focusPane(1); win.qaDump("drag-begin") }
                         onDropPreview: (t) => { hints.message = t }
                         onDropFailed: (owner, message) => { win.transferStarted(owner, message, "drop") }
@@ -4489,6 +4560,16 @@ Window {
                 }
             }
         }
+    }
+
+    // Let modal content scroll first, then consume any wheel event it leaves
+    // behind, including wheel gestures over the scrim and at scroll limits.
+    MouseArea {
+        anchors.fill: parent
+        z: 2
+        visible: win.overlayUp || keyMapPanel.open || quickLook.open
+        acceptedButtons: Qt.NoButton
+        onWheel: (wheel) => { wheel.accepted = true }
     }
 
     // --- keyboard ----------------------------------------------------------
@@ -4939,6 +5020,19 @@ Window {
             if (win.pendingShareOpen) Qt.callLater(win.offerPendingShareOpen)
         }
         onAccepted: (text) => {
+            if (prompt.mode === "template") {
+                const intent = win.templateIntent
+                if (!intent || intent.submitted) return
+                if (intent.model !== dirModel) {
+                    prompt.showError(qsTr("The destination changed. Choose the template again."))
+                    return
+                }
+                const error = intent.model.create_from_template(intent.token, intent.destination, text)
+                if (error !== "") prompt.showError(error)
+                else intent.submitted = true
+                win.qaDump("template-submit")
+                return
+            }
             // The share steps chain: each one opens the next rather than
             // finishing, so they return early.
             if (prompt.mode === "bulk") {
@@ -4998,7 +5092,11 @@ Window {
         id: palette
         picker: win.chooserMode !== ""
         model: dirModel
-        onVisibleChanged: win.qaDump("palette")
+        canUseTemplates: win.templateList.length > 0
+        onVisibleChanged: {
+            if (visible && dirModel) dirModel.refresh_templates()
+            win.qaDump("palette")
+        }
         // Also dump when the RESULTS change, not only when the palette
         // opens and closes: a test that reads the state file after typing
         // was seeing the snapshot from before anything was typed.
@@ -5108,6 +5206,7 @@ Window {
     SettingsPanel {
         id: settingsPanel
         onCurrentChanged: win.qaDump("settings-row")
+        onScrollYChanged: { if (open && win.qaStatePath !== "") qaSettle.restart() }
         // Bound, never assigned: every published snapshot reaches the panel.
         s: win.prefs
         status: win.prefsStatus
@@ -5124,6 +5223,12 @@ Window {
             // since the user just asked for it.
             if (err === "" && key === "show_hidden" && (value === "true") !== dirModel.show_hidden)
                 dirModel.toggle_hidden()
+            if (err === "" && key === "folders_first") {
+                for (let i = 0; i < tabList.count; i++) {
+                    const model = tabs.objectAt(i)
+                    if (model) model.apply_folders_first(value === "true")
+                }
+            }
             win.applySettings()
             win.qaDump("settings-changed")
         }
@@ -5199,7 +5304,12 @@ Window {
         onChosen: (a) => win.runAction(a)
         onFinished: (a) => { if (win.dropMenuModel) win.releaseDropDrag() }
         onHighlightMoved: win.qaDump("context-menu")
-        onClosed: { win.focusList(); win.qaDump("context-menu") }
+        onPageChanged: win.qaDump("context-menu")
+        onClosed: {
+            win.templateMenuModel = null
+            win.focusList()
+            win.qaDump("context-menu")
+        }
     }
 
     PermissionsDialog {
@@ -5874,6 +5984,9 @@ Window {
                 const it = win.activePaneItem()
                 return it && it.scrollTop ? it.scrollTop() : -1
             })(),
+            scrollbar: win.currentView().scrollbarMetrics ? win.currentView().scrollbarMetrics() : {},
+            columnsGutterX: win.currentView().bandGutterX ? win.currentView().bandGutterX() : null,
+            modifiedLabels: win.currentView().modifiedLabels ? win.currentView().modifiedLabels() : {},
             nerdGlyphs: Tokens.nerdGlyphs,
             icons: (function () {
                 const it = win.activePaneItem()

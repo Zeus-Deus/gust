@@ -119,6 +119,22 @@ const fn b(
 // Shared by every preset.
 const COMMON: &[Binding] = &[
     b(
+        key::LEFT,
+        0,
+        "columns-up",
+        "←",
+        "Go to the parent in Columns",
+        "Navigate",
+    ),
+    b(
+        key::RIGHT,
+        0,
+        "columns-enter",
+        "→",
+        "Enter the folder in Columns",
+        "Navigate",
+    ),
+    b(
         key::QUESTION,
         SHIFT,
         "keymap",

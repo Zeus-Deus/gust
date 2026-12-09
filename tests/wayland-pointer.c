@@ -66,18 +66,40 @@ static void settle(long nanoseconds) {
     while (nanosleep(&delay, &delay) && errno == EINTR) {}
 }
 
+static int move_between(struct wl_display *display, struct zwlr_virtual_pointer_v1 *pointer,
+                        uint32_t width, uint32_t height,
+                        uint32_t x, uint32_t y, uint32_t end_x, uint32_t end_y) {
+    for (int64_t step = 1; step <= 8; ++step) {
+        const uint32_t move_x = (uint32_t)((int64_t)x + ((int64_t)end_x - x) * step / 8);
+        const uint32_t move_y = (uint32_t)((int64_t)y + ((int64_t)end_y - y) * step / 8);
+        zwlr_virtual_pointer_v1_motion_absolute(pointer, now_ms(), move_x, move_y, width, height);
+        zwlr_virtual_pointer_v1_frame(pointer);
+        if (wl_display_roundtrip(display) < 0) return 1;
+        settle(12500000);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     uint32_t x, y, width, height, end_x = 0, end_y = 0;
-    if ((argc != 5 && argc != 6 && argc != 8) || !number(argv[1], &x) || !number(argv[2], &y) ||
+    uint32_t finish_x = 0, finish_y = 0;
+    const char *action = argc >= 6 ? argv[5] : "left";
+    const bool wheel_up = strcmp(action, "wheel-up") == 0;
+    const bool wheel = wheel_up || strcmp(action, "wheel-down") == 0;
+    if ((argc != 5 && argc != 6 && argc != 8 && argc != 10) ||
+        !number(argv[1], &x) || !number(argv[2], &y) ||
         !number(argv[3], &width) || !number(argv[4], &height) ||
         !width || !height || x >= width || y >= height ||
-        (argc >= 6 && strcmp(argv[5], "left") && strcmp(argv[5], "right")) ||
-        (argc == 8 && (!number(argv[6], &end_x) || !number(argv[7], &end_y) ||
-                       end_x >= width || end_y >= height))) {
-        fputs("usage: wayland-pointer X Y WIDTH HEIGHT [left|right [END_X END_Y]]\n", stderr);
+        (!wheel && strcmp(action, "left") && strcmp(action, "right")) ||
+        (wheel && argc != 6) ||
+        (argc >= 8 && (!number(argv[6], &end_x) || !number(argv[7], &end_y) ||
+                       end_x >= width || end_y >= height)) ||
+        (argc == 10 && (!number(argv[8], &finish_x) || !number(argv[9], &finish_y) ||
+                        finish_x >= width || finish_y >= height))) {
+        fputs("usage: wayland-pointer X Y WIDTH HEIGHT [wheel-up|wheel-down|left|right [END_X END_Y [FINISH_X FINISH_Y]]]\n", stderr);
         return 2;
     }
-    const uint32_t button = argc >= 6 && strcmp(argv[5], "right") == 0 ? BTN_RIGHT : BTN_LEFT;
+    const uint32_t button = strcmp(action, "right") == 0 ? BTN_RIGHT : BTN_LEFT;
     const char *display_name = getenv("WAYLAND_DISPLAY");
     if (!private_display(getenv("GUST_OPTIMIZATION_LAB"), display_name)) {
         fputs("refused: pointer requires the owned private QA socket\n", stderr);
@@ -100,21 +122,20 @@ int main(int argc, char **argv) {
     if (wl_display_roundtrip(display) < 0) return 1;
     /* Let Qt receive pointer entry before the press; this is not a timing probe. */
     settle(75000000);
-    zwlr_virtual_pointer_v1_button(pointer, now_ms(), button, WL_POINTER_BUTTON_STATE_PRESSED);
-    zwlr_virtual_pointer_v1_frame(pointer);
-    if (wl_display_roundtrip(display) < 0) return 1;
-    settle(20000000);
-    if (argc == 8) {
-        for (int64_t step = 1; step <= 8; ++step) {
-            const uint32_t move_x = (uint32_t)((int64_t)x + ((int64_t)end_x - x) * step / 8);
-            const uint32_t move_y = (uint32_t)((int64_t)y + ((int64_t)end_y - y) * step / 8);
-            zwlr_virtual_pointer_v1_motion_absolute(pointer, now_ms(), move_x, move_y, width, height);
-            zwlr_virtual_pointer_v1_frame(pointer);
-            if (wl_display_roundtrip(display) < 0) return 1;
-            settle(12500000);
-        }
+    if (wheel) {
+        const int steps = wheel_up ? -1 : 1;
+        zwlr_virtual_pointer_v1_axis_source(pointer, WL_POINTER_AXIS_SOURCE_WHEEL);
+        zwlr_virtual_pointer_v1_axis_discrete(pointer, now_ms(), WL_POINTER_AXIS_VERTICAL_SCROLL,
+                                             wl_fixed_from_int(15 * steps), steps);
+    } else {
+        zwlr_virtual_pointer_v1_button(pointer, now_ms(), button, WL_POINTER_BUTTON_STATE_PRESSED);
+        zwlr_virtual_pointer_v1_frame(pointer);
+        if (wl_display_roundtrip(display) < 0) return 1;
+        settle(20000000);
+        if (argc >= 8 && move_between(display, pointer, width, height, x, y, end_x, end_y)) return 1;
+        if (argc == 10 && move_between(display, pointer, width, height, end_x, end_y, finish_x, finish_y)) return 1;
+        zwlr_virtual_pointer_v1_button(pointer, now_ms(), button, WL_POINTER_BUTTON_STATE_RELEASED);
     }
-    zwlr_virtual_pointer_v1_button(pointer, now_ms(), button, WL_POINTER_BUTTON_STATE_RELEASED);
     zwlr_virtual_pointer_v1_frame(pointer);
     int result = wl_display_roundtrip(display) < 0 ? 1 : 0;
     zwlr_virtual_pointer_v1_destroy(pointer);
