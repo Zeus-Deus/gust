@@ -45,6 +45,66 @@ fn which(tool: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Build the long-lived mount command on its worker. A desktop launcher may
+/// run Gust as a user service whose cgroup is stopped when the window exits.
+/// A sibling scope keeps the mount alive until an explicit unmount or logout.
+pub fn mount_command(program: &str, ctx: &CallContext<'_>) -> Command {
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    if !in_user_service(&cgroup, rustix::process::getuid().as_raw()) {
+        return Command::new(program);
+    }
+
+    // Exercise the session manager with an inert payload before choosing a
+    // launcher. Once a real backend has started, retrying could mount twice.
+    let scope = || {
+        let mut cmd = Command::new("systemd-run");
+        cmd.args([
+            "--user",
+            "--scope",
+            "--quiet",
+            "--description=Gust remote mount",
+        ]);
+        cmd
+    };
+    let help = crate::command::capture_stdout(
+        scope()
+            .args(["--", "systemd-run", "--help"])
+            .env("LC_ALL", "C"),
+        ctx.timeout.min(Duration::from_secs(2)),
+        64 * 1024,
+        Some(ctx.cancel),
+    );
+    let Ok(help) = help else {
+        return Command::new(program);
+    };
+    if !help.status.success() {
+        return Command::new(program);
+    }
+    let mut command = scope();
+    // Before v254, scopes always passed literal arguments. Later clients
+    // advertise the switch, and recent versions expand dollars by default.
+    if help
+        .stdout
+        .split(|b| b.is_ascii_whitespace())
+        .any(|word| word.starts_with(b"--expand-environment="))
+    {
+        command.arg("--expand-environment=no");
+    }
+    command.args(["--", program]);
+    command
+}
+
+fn in_user_service(cgroup: &str, uid: u32) -> bool {
+    let manager = format!("user@{uid}.service");
+    cgroup.lines().any(|line| {
+        let Some(path) = line.strip_prefix("0::") else {
+            return false;
+        };
+        let mut units = path.split('/');
+        units.any(|unit| unit == manager) && units.any(|unit| unit.ends_with(".service"))
+    })
+}
+
 /// What a remote place needs to connect. Never contains a secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteSpec {
@@ -586,11 +646,16 @@ fn mount_prepared(
     confirm: Option<&mut dyn FnMut(&str)>,
 ) -> Result<(), MountError> {
     let started = Instant::now();
-    let mut command = Command::new("sshfs");
+    let mut command = mount_command("sshfs", ctx);
+    let startup = CallContext {
+        cancel: ctx.cancel,
+        timeout: ctx.timeout.saturating_sub(started.elapsed()),
+    };
+    startup.check().map_err(helper_error)?;
     command.args(sshfs_args(
         spec,
         mount_point,
-        ctx.timeout.as_secs().clamp(1, u32::MAX as u64) as u32,
+        startup.timeout.as_secs().clamp(1, u32::MAX as u64) as u32,
     ));
     let mut deadline = started + ctx.timeout;
     let mut challenged = false;
@@ -598,7 +663,7 @@ fn mount_prepared(
         command.args(["-o", "LogLevel=INFO"]);
         helper::run_daemon_startup(
             command,
-            ctx,
+            &startup,
             Some(&mut |stderr| {
                 let url = tailscale_check_url(stderr)?;
                 challenged = true;
@@ -608,7 +673,7 @@ fn mount_prepared(
             }),
         )
     } else {
-        helper::run_daemon_startup(command, ctx, None)
+        helper::run_daemon_startup(command, &startup, None)
     }
     .map_err(helper_error)?;
     if !out.status.success() {
@@ -800,6 +865,25 @@ mod tests {
         s.port = Some(2222);
         s.identity_file = Some(PathBuf::from("/home/alex/.ssh/id_ed25519"));
         s
+    }
+
+    #[test]
+    fn only_a_service_below_the_current_user_manager_owns_the_window_lifetime() {
+        let session = "0::/user.slice/user-1000.slice/user@1000.service";
+        assert!(in_user_service(
+            &format!("{session}/app.slice/gust.service"),
+            1000
+        ));
+        assert!(!in_user_service(
+            &format!("{session}/app.slice/gust.scope"),
+            1000
+        ));
+        assert!(!in_user_service(
+            &format!("{session}/app.slice/gust.service"),
+            1001
+        ));
+        assert!(!in_user_service("0::/system.slice/runner.service", 1000));
+        assert!(!in_user_service("", 1000));
     }
 
     #[test]

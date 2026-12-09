@@ -5481,7 +5481,12 @@ impl qobject::DirModel {
             // different moments; Gust reports the difference rather than
             // hiding it. No credential is passed here — rclone reads its
             // own config.
-            let spawned = std::process::Command::new("rclone")
+            let ctx = gust_remote::helper::CallContext {
+                cancel: &gust_core::lister::CancelToken::new(),
+                timeout: std::time::Duration::from_secs(15),
+            };
+            let deadline = std::time::Instant::now() + ctx.timeout;
+            let spawned = gust_remote::mount::mount_command("rclone", &ctx)
                 .arg("mount")
                 .arg(format!("{name}:"))
                 .arg(&mp)
@@ -5513,7 +5518,6 @@ impl qobject::DirModel {
             };
             // A mount appears asynchronously. Check the kernel's mount table
             // frequently during startup, and report a child exit right away.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
             loop {
                 if gust_remote::mount::is_mounted(&mp) {
                     // Reap the child from a detached thread so it never

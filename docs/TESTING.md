@@ -236,6 +236,23 @@ runner records the child's fatal signal and staged byte count in
 compares every published file with its source, and reopens the folder to
 verify that Gust sweeps the staging file.
 
+### Remote mounts across a desktop restart
+
+```sh
+python3 tests/qa-mount-restart.py --binary target/debug/gust
+```
+
+This private labwc test needs a running systemd user manager, unprivileged FUSE,
+SSHFS, OpenSSH’s sftp-server, rclone, grim and the Wayland pointer build tools.
+It connects SSHFS to a local read-only SFTP server and rclone to a separate
+fixture directory. After stopping the window service, it reads both original
+mounts, including a file newly created on the SFTP server. It reopens Gust and
+disconnects both from the Connect panel. A subsequent rclone connection checks
+the direct launch when the fixture cannot reach its user manager.
+Pass `--systemd-run /path/to/client` to exercise another client version against
+the same manager. Screenshots and logs are in the temporary directory printed
+at startup.
+
 ### Focused remote listing state journey
 
 ```sh
