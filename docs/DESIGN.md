@@ -123,6 +123,11 @@ transient sort remains effective for its location even when persistence is
 suppressed or admission is rejected. Navigation/reload policy must distinguish
 that local choice from the remembered sort without silently replacing it.
 
+Settings stores a default-on `folders_first` boolean. It controls grouping
+for every sort field. An explicit toggle reprojects open listings through
+the usual publication holds, and navigation and reload read the saved
+grouping. Per-folder sort records still contain only field and direction.
+
 Session changes remain dirty across initial preference loading and an expired
 debounce. Once ready, current user tabs are admitted rather than restoring an
 old session over them. The first user close captures the final session even if
@@ -1046,6 +1051,21 @@ records confer no sweep/prune authority and remain for inspection. This is
 a conservative compatibility limit: old debris is retained, not migrated
 by guessing its identity. A fresh explicit retry never reuses or releases
 an earlier operation's unresolved claim.
+
+For recursive copies between known local mounts, private v2 claim records
+can share durability barriers. Flush exclusive initial records before creating
+the stages. Flush the separate confirmation records before replacing the initial
+records, then sync the claim directory before writing payload. An interruption
+before confirmation can leave an empty stage with an unconfirmed claim, which
+confers no cleanup authority. Once payload can be written, the durable claim
+identifies the exact stage and stays live through publication or cleanup.
+Only a successful destination flush permits publication. Published names are
+synced before completion or removal of a move's source, and their claims are
+kept until that sync succeeds. One pending publication directory can use its
+held descriptor for a final directory sync. Files on network,
+FUSE or unknown destination mounts retain per-file flushing. A worker can
+reuse verified destination mount evidence while the held mount IDs agree and
+the mount inventory signals no change. Any mismatch refreshes that evidence.
 Cancellation is checked between short writes, before metadata/fsync, and at
 the final publication boundary. Once publication succeeds its receipt is
 preserved even if cancellation arrives during the syscall or alias cleanup.
@@ -2035,18 +2055,25 @@ successful comparison does not freeze kernel topology or filesystem contents.
 
 ### What counts as a device worth showing
 
-A volume is offered when it is **removable or hotplug** and is not the
-system's own storage. Concretely:
+The sidebar offers removable volumes and eligible internal data partitions.
+Its worker capture extends the checked lsblk profile with all mountpoints,
+partition type and filesystem/partition identifiers. The sidebar excludes
+system mounts, fstab-managed volumes, root-disk partitions, system storage
+ancestors and filesystem peers, ESP, swap and volume-manager members. Internal
+admission requires complete evidence. Empty drives are hidden. The standalone
+removable-device projection remains available to other callers.
 
-| Shown | Not shown |
-|---|---|
-| USB sticks and drives (`rm` or `hotplug`) | the root disk and its partitions |
-| SD cards | swap, zram |
-| Optical discs, with "no disc" stated | LVM/device-mapper internals |
-| Phones exposing storage | loop devices (an image file is not a device) |
-
-An empty optical drive is listed and described as empty rather than hidden:
-"nothing in the drive" is a fact the user can act on; a missing row is not.
+Sidebar partition actions also require a sysfs partition-directory identity
+alongside the reported major/minor and disk sequence. The disk sequence alone
+cannot identify a recreated partition. Workers retain the selected identity
+through mount/unlock, take fresh eligibility and instance observations before
+changing requests and navigation, and bind the newly unlocked cleartext instance
+before mounting it. The sidebar accepts an exact cleartext PATH or a DEVNAME
+obtained from the bound sysfs device for the cleartext row. Other callers keep
+the exact-PATH rule. The sidebar permits UDisks to request system authorization
+for selected internal data volumes, while removable-volume requests still use
+the noninteractive service path. These observations cannot make a UDisks call
+atomic.
 
 ### Mount and eject are the user's decision
 
@@ -3460,6 +3487,12 @@ Callers retain the worker handle and any transfer/history ownership until they
 consume its actual completion; requesting cancellation grants no recovery or
 disconnect authority. Existing staging claims remain live through cleanup.
 
+`JobProgress::writing_to_disk` and the job poll JSON field of the same name
+report destination durability work independently of the journal state. Transfer
+bytes measure writes and resume once the worker transfers more data. The job card
+shows the flush phase without progress fill, speed or ETA. A stop request takes
+precedence, and the worker's actual outcome clears the phase.
+
 Regular copies read risky or unknown source mounts through a bounded source-only
 worker. Cancellation polls the pending read every 25 ms; the transfer worker can
 then discard its destination staging file while the source read remains held.
@@ -3880,6 +3913,13 @@ that a renamed private tree remains at that string. These checks do not claim at
 same-user mutation inside a newly created private namespace.
 
 ## 7.6 Confirmed Empty Trash
+
+The Trash panel and sidebar menu use the same confirmation and worker. The
+window holds an opaque plan owner, reports progress and provides cancellation
+while retaining the worker through its terminal acknowledgement. The
+irreversible job retains the journal record and the worker owns the History
+lock. Private UI tests admit only their synthetic Trash inventory.
+
 
 `trash::prepare_empty(locations, cancel)` runs on a worker over the complete
 explicit location scope from checked mount discovery, never visible/cache rows.

@@ -1,7 +1,25 @@
 #pragma once
 #include <QtCore/QAbstractListModel>
+#include <QtCore/QDateTime>
+#include <QtCore/QLocale>
+#include <QtCore/QTimeZone>
 #include <rust/cxx.h>
 #include <cstdint>
+
+inline QString gust_list_time(std::int64_t seconds) {
+    static const QLocale locale = [] {
+        for (const char *key : {"LC_ALL", "LC_TIME", "LANG"}) {
+            const auto value = qEnvironmentVariable(key);
+            if (!value.isEmpty())
+                return QLocale(value.section(u'.', 0, 0).section(u'@', 0, 0));
+        }
+        return QLocale::system();
+    }();
+    const auto timestamp = QDateTime::fromSecsSinceEpoch(seconds, QTimeZone(QTimeZone::LocalTime));
+    if (timestamp.date() == QDate::currentDate())
+        return locale.toString(timestamp.time(), QLocale::ShortFormat);
+    return locale.toString(timestamp.date(), QLocale::ShortFormat);
+}
 
 // The concrete Rust model mutates its immutable frame between these calls.
 // Qt persistent indices track exact old-to-new rows prepared on the worker.

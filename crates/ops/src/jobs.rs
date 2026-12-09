@@ -20,6 +20,8 @@ pub struct JobProgress {
     pub entries_total: usize,
     pub bytes_done: u64,
     pub bytes_total: u64,
+    /// Destination durability work is in flight on the worker.
+    pub writing_to_disk: bool,
     /// What the user is told. Never a raw errno.
     pub message: String,
     /// Entries refused by policy, reported rather than hidden.
@@ -39,6 +41,7 @@ impl JobProgress {
             entries_total: 0,
             bytes_done: 0,
             bytes_total: 0,
+            writing_to_disk: false,
             message: String::new(),
             refused: Vec::new(),
             notes: Vec::new(),
@@ -420,6 +423,9 @@ fn spawn_worker(
 fn set<F: FnOnce(&mut JobProgress)>(p: &Arc<Mutex<JobProgress>>, f: F) {
     if let Ok(mut g) = p.lock() {
         f(&mut g);
+        if g.state != JobState::Running {
+            g.writing_to_disk = false;
+        }
     }
 }
 
@@ -885,6 +891,7 @@ fn run(
                 p.bytes_done = base_bytes + bytes;
             });
         };
+        let mut on_flush = |writing| set(&progress, |p| p.writing_to_disk = writing);
 
         // What already exists at the destination, BEFORE this source is
         // written. Undo must never remove any of it: a copy into an existing
@@ -915,6 +922,7 @@ fn run(
                 &mut on_progress,
                 fat_names,
                 &mut source_mounts,
+                &mut on_flush,
             )
             .map(Some),
             Request::Move { .. } => recursive::move_tree_with_sources(
@@ -925,6 +933,7 @@ fn run(
                 &mut on_progress,
                 fat_names,
                 &mut source_mounts,
+                &mut on_flush,
             )
             .map(|_| None),
         };
@@ -1092,6 +1101,71 @@ mod publication_tests;
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn job_reports_writing_until_flush_finishes() {
+        use std::{sync::mpsc, time::Duration};
+        for outcome in [JobState::Confirmed, JobState::Failed, JobState::Cancelled] {
+            let root = tmp(&format!("flush-{outcome:?}"));
+            let source = root.join("payload");
+            fs::write(&source, vec![7; 2 * 1024 * 1024]).unwrap();
+            let dest_dir = root.join("destination");
+            fs::create_dir(&dest_dir).unwrap();
+            let final_path = dest_dir.join("payload");
+            let progress = Arc::new(Mutex::new(JobProgress::new("flush".into(), JobKind::Copy)));
+            let token = CancelToken::new();
+            let (entered, waiting) = mpsc::channel();
+            let (release, resume) = mpsc::channel();
+            let worker = std::thread::spawn({
+                let progress = progress.clone();
+                let token = token.clone();
+                move || {
+                    crate::engine::flush_tests::BEFORE.with(|hook| {
+                        *hook.borrow_mut() = Some(Box::new(move || {
+                            entered.send(()).unwrap();
+                            resume.recv().unwrap();
+                            if outcome == JobState::Failed {
+                                return Err(rustix::io::Errno::IO.into());
+                            }
+                            Ok(())
+                        }));
+                    });
+                    run(
+                        Request::Copy {
+                            sources: vec![source],
+                            dest_dir,
+                        },
+                        ConflictPolicy::Ask,
+                        Default::default(),
+                        progress,
+                        token,
+                        Arc::new(Mutex::new(crate::journal::Job::new("flush", JobKind::Copy))),
+                        None,
+                        None,
+                    );
+                }
+            });
+            waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+            {
+                let snapshot = progress.lock().unwrap();
+                assert_eq!(snapshot.state, JobState::Running);
+                assert_eq!(snapshot.bytes_done, snapshot.bytes_total);
+                assert!(snapshot.writing_to_disk);
+                assert!(!final_path.exists());
+            }
+            if outcome == JobState::Cancelled {
+                token.cancel();
+                assert!(progress.lock().unwrap().writing_to_disk);
+            }
+            release.send(()).unwrap();
+            worker.join().unwrap();
+            let snapshot = progress.lock().unwrap();
+            assert_eq!(snapshot.state, outcome);
+            assert!(!snapshot.writing_to_disk);
+            assert_eq!(final_path.exists(), outcome == JobState::Confirmed);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
 
     fn tmp(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!(

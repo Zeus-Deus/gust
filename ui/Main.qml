@@ -47,6 +47,7 @@ Window {
             onTabPathChanged: win.refreshTabLabels()
             onTabLabelChanged: win.refreshTabLabels()
             onLocationChanged: {
+                cancel_bookmark_connect()
                 if (clipboard_busy()) {
                     cancel_clip_paste()
                     hints.message = qsTr("Paste cancelled")
@@ -60,6 +61,11 @@ Window {
             }
             // Mounts and connections finish on a worker; every tab reports
             // here, so a result still lands if the user switched tabs.
+            onBookmarks_ready: (revision, rows) => {
+                if (revision !== win.bookmarkRevision) return
+                win.applyBookmarks(rows)
+                win.qaDump("bookmarks-ready")
+            }
             onPlace_done: (op, name, message) => win.placeDone(op, name, message, tabModel)
             onDelete_plan_ready: (plan) => {
                 if (win.deleteModel === tabModel) win.showDeletePlan(plan)
@@ -69,6 +75,14 @@ Window {
             onTrash_list_ready: (items, message) => {
                 if (win.trashPanelModel === tabModel) trashPanel.applyList(items, message)
             }
+            onEmpty_trash_ready: (summary) => win.showEmptyTrashPlan(tabModel, summary)
+            onEmpty_trash_progress: (progress) => {
+                if (win.emptyTrashModel === tabModel && win.emptyTrashState === "running") {
+                    win.emptyTrashProgress = progress
+                    win.qaDump("empty-trash-progress")
+                }
+            }
+            onEmpty_trash_done: (message, error) => win.finishEmptyTrash(tabModel, message, error)
             onTrash_restore_done: (label, message) => {
                 if (message === "") hints.message = qsTr("Restored %1").arg(label)
                 if (win.trashPanelModel === tabModel) {
@@ -86,6 +100,7 @@ Window {
                 win.qaDump("launch-done")
             }
             onPaste_ready: (message, allowImage) => win.pasteFinished(tabModel, message, allowImage)
+            onTemplate_created: (name, error) => win.templateFinished(tabModel, name, error)
             onPermissions_done: (token, error, message, partial) => {
                 if (token !== 0) return
                 if (error !== "") win.alertText = error
@@ -159,6 +174,7 @@ Window {
     }
 
     onClosing: (close) => {
+        if (confirm.visible && confirm.purpose === "empty-trash") confirm.close()
         // Running work is always settled first: its confirm (or the user's
         // choice not to wait) comes before anything else. Then preferences.
         const busy = win.closeNow ? [] : win.busyModels()
@@ -184,11 +200,18 @@ Window {
             win.qaDump("close-still-stopping")
             return
         }
-        const running = busy.filter(m => m.job_running() || m.sharing_busy)
+        const running = busy.filter(m => m.job_running() || m.sharing_busy || m === win.emptyTrashModel)
         const archiving = busy.some(m => m.archive_running())
         const permissions = busy.some(m => m.permissions_running())
         const trashing = busy.some(m => m.trash_busy)
         confirm.purpose = "close"
+        if (win.emptyTrashModel) {
+            confirm.open(qsTr("Empty Trash is still running"),
+                qsTr("Closing asks it to stop. Items already removed cannot be restored."),
+                qsTr("Stop and close"), true)
+            win.qaDump("close-blocked")
+            return
+        }
         if (busy.some(m => m.sharing_busy)) {
             confirm.open(qsTr("File sharing is still running"),
                 qsTr("Closing asks it to stop. Changes may already have been accepted."),
@@ -444,9 +467,40 @@ Window {
     // the next start or pin.
     property var bookmarkList: []
     property string bookmarkMenuPath: ""
-    function refreshBookmarks() {
-        try { win.bookmarkList = JSON.parse(dirModel.bookmarks_json()) }
+    property int bookmarkRevision: 0
+    function applyBookmarks(raw) {
+        try { win.bookmarkList = JSON.parse(raw) }
         catch (e) { win.bookmarkList = [] }
+    }
+    function refreshBookmarks() {
+        win.bookmarkRevision += 1
+        dirModel.request_bookmarks(win.bookmarkRevision)
+    }
+    function openNetworkBookmark(bookmark) {
+        const scheme = bookmark.scheme
+        if (scheme !== "sftp" && scheme !== "ssh" && scheme !== "smb") {
+            win.alertText = qsTr("Gust cannot open this kind of bookmark (%1).").arg(scheme)
+            win.qaDump("bookmark-unsupported")
+            return
+        }
+        if (!bookmark.uri) {
+            win.alertText = qsTr("This bookmark must have an address without embedded credentials.")
+            return
+        }
+        if (scheme === "smb") {
+            if (!/^smb:\/\/[^/]+\/.+/i.test(bookmark.uri)) {
+                win.alertText = qsTr("This SMB bookmark needs a server and share.")
+                return
+            }
+            const address = bookmark.uri.replace(/^(smb:\/\/)[^/]*@/i, "$1")
+            win.shareAddressEntered(address)
+            return
+        }
+        if (!win.requireSupport("ssh")) return
+        if (!win.beginPlaceFeedback("bookmark-connect", bookmark.label, qsTr("Connecting to %1…").arg(bookmark.label))) return
+        connectPanel.supportKey = "ssh"
+        const error = win.connectionOwner.bookmark_connect(bookmark.uri, bookmark.label)
+        if (error !== "") win.finishPlaceFeedback("bookmark-connect", bookmark.label, error, win.connectionOwner)
     }
 
     // --- settings --------------------------------------------------------
@@ -829,8 +883,10 @@ Window {
         }
         if (op === "device-unlock" && message.indexOf("passphrase did not unlock") >= 0) {
             // Wrong passphrase: ask again, saying why. Nothing changed.
-            win.askUnlock(name)
-            prompt.showError(message)
+            if (owner === dirModel) {
+                win.askUnlock(name, 0)
+                if (prompt.visible && prompt.mode === "unlock") prompt.showError(message)
+            }
             dirModel.request_devices()
             win.qaDump("place-device-unlock-failed")
             return
@@ -1150,13 +1206,15 @@ Window {
 
     /// Eject a device. Refused while a transfer is running, because pulling
     /// a filesystem out from under a copy is how people lose data.
-    function ejectDevice(path) {
-        const err = dirModel.device_unmount(path)
+    function ejectDevice(path, revision) {
+        const row = win.deviceList.find(d => d.path === path)
+        const err = dirModel.device_unmount(path, revision || (row ? row.revision : 0))
         if (err !== "") win.alertText = err
     }
 
     /// The drive a sidebar menu was opened on.
     property string deviceMenuPath: ""
+    property int deviceMenuRevision: 0
     /// The phone a sidebar menu was opened on.
     property string phoneMenuId: ""
     /// A phone row was clicked: browse it if it is open; while it waits for
@@ -1196,35 +1254,38 @@ Window {
 
     /// A device row was clicked: browse it if it is mounted, otherwise
     /// mount it. Gust never mounts anything on its own.
-    function openDevice(path, mounted) {
-        const dev = win.deviceList.find((x) => x.path === path)
-        if (dev && dev.locked) { win.askUnlock(path); return }
-        if (mounted) {
-            const d = win.deviceList.find((x) => x.path === path)
-            if (d && d.mountPoint) dirModel.navigate(d.mountPoint)
-            else win.alertText = qsTr("Mounted, but its folder is unknown")
+    function openDevice(path, revision) {
+        const dev = win.deviceList.find(x => x.path === path)
+        if (!dev || !dev.canAct) {
+            win.alertText = qsTr("This drive or its identity is unavailable.")
             return
         }
-        const err = dirModel.device_mount(path)
+        if (dev.locked) { win.askUnlock(path, revision || dev.revision); return }
+        const err = dirModel.device_mount(path, revision || dev.revision)
         if (err !== "") win.alertText = err
     }
 
-    /// The encrypted drive whose passphrase the prompt is asking for.
     property string unlockPath: ""
-    /// Ask for an encrypted drive's passphrase (DESIGN §6.13.2).
-    function askUnlock(path) {
-        const d = win.deviceList.find((x) => x.path === path)
+    property var unlockModel: null
+    function askUnlock(path, revision) {
+        const d = win.deviceList.find(x => x.path === path)
+        if (!d || !dirModel.device_prepare_unlock(path, revision)) {
+            win.alertText = qsTr("The device list changed. Choose the drive again.")
+            return
+        }
+        win.unlockModel = dirModel
         win.unlockPath = path
         prompt.secret = true
         prompt.mode = "unlock"
-        prompt.openWith(qsTr("Unlock %1").arg(d ? d.label : qsTr("drive")), "",
-                        qsTr("Never stored"))
+        prompt.openWith(qsTr("Unlock %1").arg(d.label), "", qsTr("Never stored"))
         win.qaDump("unlock-prompt")
     }
     function unlockEntered(text) {
-        const path = win.unlockPath
-        const err = dirModel.device_unlock(path, text)
+        const model = win.unlockModel
+        win.unlockModel = null
         prompt.secret = false
+        if (!model || model !== dirModel) return
+        const err = model.device_unlock(win.unlockPath, text)
         if (err !== "") win.alertText = err
     }
 
@@ -1376,6 +1437,7 @@ Window {
             win.shareBrowseServer = ""
         }
         if (win.connectionOwner !== model) return
+        model.cancel_bookmark_connect()
         const pending = connectPanel.operation
         if (pending) connectPanel.completeFeedback(pending.op, pending.name,
             qsTr("Its tab was closed; the outcome is unknown."))
@@ -1991,7 +2053,11 @@ Window {
             // first, exactly as closing the window does.
             win.pendingCloseTab = i
             confirm.purpose = "closetab"
-            if (m.sharing_busy)
+            if (m === win.emptyTrashModel)
+                confirm.open(qsTr("Empty Trash is still running"),
+                    qsTr("Closing asks it to stop. Items already removed cannot be restored."),
+                    qsTr("Stop and close"), true)
+            else if (m.sharing_busy)
                 confirm.open(qsTr("File sharing is still running"),
                     qsTr("Closing asks it to stop. Changes may already have been accepted."),
                     qsTr("Stop and close"), true)
@@ -2410,7 +2476,7 @@ Window {
     /// What a dialog must not offer: a surface it cannot show (tabs, panes,
     /// Settings, panels) or a launch, when the job here is to pick.
     readonly property var chooserRefused: [
-        "settings", "trash-view", "recent", "new-tab", "open-tab", "bm-open-tab", "rp-open-tab",
+        "settings", "trash-view", "empty-trash", "recent", "new-tab", "open-tab", "bm-open-tab", "rp-open-tab",
         "open-other-pane", "split", "unsplit", "toggle-split", "send-copy", "send-move",
         "open-with", "run", "terminal", "open-admin", "cloud-setup", "device-share-here",
         "device-share-folder", "device-send", "device-sharing"
@@ -2480,6 +2546,12 @@ Window {
 
     function runKeyAction(a) {
         if (!win.chooserFits(a)) return false
+        if (a === "columns-up" || a === "columns-enter") {
+            if (win.viewMode !== "columns") return false
+            if (a === "columns-up") dirModel.navigate_up()
+            else dirModel.columns_enter()
+            return true
+        }
         if (a.startsWith("tag-")) {
             win.applyTag(a.substring(4))
             return true
@@ -2516,7 +2588,7 @@ Window {
             const dev = dirModel.device_here()
             if (dev === "") hints.message = qsTr("This folder is not on a removable drive")
             else {
-                const err = dirModel.device_unmount(dev)
+                const err = dirModel.device_unmount(dev, 0)
                 if (err !== "") win.alertText = err
             }
             win.qaDump("eject")
@@ -2598,6 +2670,57 @@ Window {
         win.qaDump("prompt")
     }
 
+    readonly property var templateList: {
+        if (!dirModel || win.chooserMode !== "" || win.adminMode || dirModel.finding) return []
+        try { return JSON.parse(dirModel.template_items) } catch (e) { return [] }
+    }
+    property var templateMenuModel: null
+    property var templateIntent: null
+    onTemplateListChanged: {
+        if (contextMenu.open && win.templateMenuModel === dirModel)
+            contextMenu.refreshRoot(win.chooserMenu(win.contextItems(-1)))
+    }
+
+    function templateChoices() {
+        return win.templateList.map(item => ({ label: item.label, action: "template:" + item.token }))
+    }
+
+    function openTemplateMenu() {
+        const choices = win.templateChoices()
+        if (choices.length === 0) return
+        const p = win.activePaneItem().cursorAnchor()
+        contextMenu.popup(p.x, p.y, choices)
+        contextMenu.current = contextMenu.step(-1, 1)
+        win.qaDump("template-menu")
+    }
+
+    function askTemplate(token) {
+        const item = win.templateList.find(entry => entry.token === token)
+        if (!item) {
+            win.alertText = qsTr("The templates changed. Choose the template again.")
+            return
+        }
+        win.templateIntent = { model: dirModel, destination: dirModel.location_token(), token: token, submitted: false }
+        prompt.mode = "template"
+        prompt.openWith(qsTr("New from template"), item.label,
+                        qsTr("Create a copy of %1 in this folder.").arg(item.label), -1)
+        win.qaDump("prompt")
+    }
+
+    function templateFinished(model, name, error) {
+        const intent = win.templateIntent
+        if (intent && intent.model === model && intent.submitted
+                && prompt.mode === "template" && prompt.claimingFocus) {
+            intent.submitted = false
+            if (error === "") prompt.close()
+            else prompt.showError(error)
+        } else if (error !== "") {
+            win.alertText = error
+        }
+        if (error === "" && model === dirModel) hints.message = qsTr("Created %1").arg(name)
+        win.qaDump("template-created")
+    }
+
     /// Middle-click on a folder: open it in a new tab behind this one, as a
     /// browser does (Flea #219). Appended, so no other tab index moves.
     function openRowInBackgroundTab(model, row) {
@@ -2630,6 +2753,7 @@ Window {
         }
         else if (a === "quicklook") win.toggleQuickLook()
         else if (a === "settings") win.openSettings()
+        else if (a === "empty-trash") win.askEmptyTrash()
         else if (a === "trash-view") {
             win.trashPanelModel = dirModel
             trashPanel.show()
@@ -2656,9 +2780,9 @@ Window {
         else if (a.startsWith("tag-")) win.applyTag(a.substring(4))
         else if (a === "dv-open") {
             const d = win.deviceList.find((x) => x.path === win.deviceMenuPath)
-            if (d) win.openDevice(d.path, d.mounted)
+            if (d) win.openDevice(d.path, win.deviceMenuRevision)
         }
-        else if (a === "dv-eject") win.ejectDevice(win.deviceMenuPath)
+        else if (a === "dv-eject") win.ejectDevice(win.deviceMenuPath, win.deviceMenuRevision)
         else if (a === "ph-open" || a === "ph-apps") {
             const phone = win.deviceList.find(d => d.name === win.phoneMenuId)
             win.openPhone(win.phoneMenuId, phone ? phone.stateKey : "", a === "ph-apps", true)
@@ -2753,6 +2877,8 @@ Window {
         }
         else if (a === "permissions") win.askPermissions()
         else if (a === "new-file") win.askNewFile()
+        else if (a === "template-menu") win.openTemplateMenu()
+        else if (a.startsWith("template:")) win.askTemplate(a.substring(9))
         else if (a === "select-all") { dirModel.sel_all(); win.qaDump("select") }
         else if (a === "undo") win.doUndo()
         else if (a === "new-tab") win.newTab("")
@@ -2836,7 +2962,7 @@ Window {
             deviceSharing.show(dirModel, "", folder, "", "folder")
         }
         else if (a.startsWith("device-mount:")) {
-            win.openDevice(a.substring(13), false)
+            win.openDevice(a.substring(13), 0)
         }
         else if (a.startsWith("device-eject:")) {
             win.ejectDevice(a.substring(13))
@@ -2892,9 +3018,12 @@ Window {
         const sep = { separator: true }
         const canPaste = dirModel.can_paste()
         if (row < 0) {
+            const templates = win.templateChoices()
             return [
                 { label: qsTr("New folder"), hint: "Ctrl+N", action: "new-folder" },
                 { label: qsTr("New file"), hint: "Ctrl+Shift+N", action: "new-file" },
+                ...(templates.length ? [{ label: qsTr("New from template"), action: "template-menu",
+                                          children: templates }] : []),
                 { label: qsTr("Paste"), hint: "Ctrl+V", action: "paste", enabled: canPaste },
                 sep,
                 { label: qsTr("Open terminal here"), hint: "", action: "terminal" },
@@ -2907,6 +3036,7 @@ Window {
                 sep,
                 { label: dirModel.show_hidden ? qsTr("Hide hidden files") : qsTr("Show hidden files"),
                   hint: "Ctrl+H", action: "toggle-hidden" },
+                { label: qsTr("Sort"), action: "sort-menu", children: win.sortMenuItems() },
                 { label: qsTr("Reload"), hint: "Ctrl+R", action: "reload" }
             ]
         }
@@ -2991,6 +3121,8 @@ Window {
         if (quickLook.open) quickLook.hide()
     }
     function popupContextMenu(row, x, y, fromKeyboard) {
+        win.templateMenuModel = row < 0 ? dirModel : null
+        if (row < 0) dirModel.refresh_templates()
         contextMenu.popup(x, y, win.chooserMenu(win.contextItems(row)))
         if (fromKeyboard) contextMenu.current = contextMenu.step(-1, 1)
         win.qaDump("context-menu")
@@ -3030,17 +3162,11 @@ Window {
         if (!ok) win.qaDump("context-menu-dropped")
     }
 
-    /// The toolbar's sort menu, under its button. The check marks what is
-    /// active now; choosing re-sorts this folder and is remembered for it.
-    function openSortMenu() {
-        if (!dirModel) return
-        if (quickLook.open) quickLook.hide()
+    function sortMenuItems() {
         const f = dirModel.sort_field
         const asc = dirModel.sort_ascending
         const mark = (on) => on ? "✓" : ""
-        const anchor = actionTools.visible ? sortButton : moreButton
-        const p = anchor.mapToItem(null, 0, anchor.height)
-        contextMenu.popup(p.x, p.y, [
+        return [
             { label: qsTr("Name"), hint: mark(f === "name"), action: "sortto-name" },
             { label: qsTr("Kind"), hint: mark(f === "kind"), action: "sortto-kind" },
             { label: qsTr("Size"), hint: mark(f === "size"), action: "sortto-size" },
@@ -3048,7 +3174,16 @@ Window {
             { separator: true },
             { label: qsTr("Ascending"), hint: mark(asc), action: "sortdir-asc" },
             { label: qsTr("Descending"), hint: mark(!asc), action: "sortdir-desc" }
-        ])
+        ]
+    }
+
+    /// The toolbar uses the same choices as the folder's context menu.
+    function openSortMenu() {
+        if (!dirModel) return
+        if (quickLook.open) quickLook.hide()
+        const anchor = actionTools.visible ? sortButton : moreButton
+        const p = anchor.mapToItem(null, 0, anchor.height)
+        contextMenu.popup(p.x, p.y, win.sortMenuItems())
         win.qaDump("sort-menu")
     }
 
@@ -3410,6 +3545,57 @@ Window {
         if (error !== "") win.alertText = error
         else if (!permanent) hints.message = model.undo_label() + "  (Ctrl+Z)"
         win.qaDump(permanent ? "delete-permanent" : "trashed")
+    }
+
+    property var emptyTrashModel: null
+    property string emptyTrashState: ""
+    property string emptyTrashProgress: ""
+    function askEmptyTrash() {
+        if (win.emptyTrashModel || confirm.visible || win.chooserMode) return
+        if (!trashPanel.open) win.runAction("trash-view")
+        const owner = win.trashPanelModel
+        win.emptyTrashModel = owner
+        win.emptyTrashState = "preparing"
+        win.emptyTrashProgress = qsTr("Checking Trash…")
+        trashPanel.error = ""
+        const error = owner.request_empty_trash()
+        if (error !== "") win.finishEmptyTrash(owner, "", error)
+    }
+    function showEmptyTrashPlan(owner, raw) {
+        if (win.emptyTrashModel !== owner || win.emptyTrashState !== "preparing"
+                || confirm.visible || win.trashPanelModel !== owner) {
+            owner.cancel_empty_trash()
+            return
+        }
+        const scope = JSON.parse(raw)
+        win.emptyTrashState = "confirming"
+        win.emptyTrashProgress = ""
+        confirm.purpose = "empty-trash"
+        const count = scope.items === 1 ? qsTr("1 item") : qsTr("%1 items").arg(scope.items)
+        let body = qsTr("Permanently delete %1 from Trash? This cannot be undone.").arg(count)
+        if (scope.retained > 0) {
+            body += "\n\n" + (scope.retained === 1 ? qsTr("1 entry will be kept.")
+                : qsTr("%1 entries will be kept.").arg(scope.retained))
+        }
+        confirm.open(qsTr("Empty Trash permanently?"), body, qsTr("Empty Trash"), true)
+    }
+    function cancelEmptyTrash() {
+        if (!win.emptyTrashModel) return
+        win.emptyTrashState = "stopping"
+        win.emptyTrashProgress = qsTr("Stopping Empty Trash…")
+        win.emptyTrashModel.cancel_empty_trash()
+    }
+    function finishEmptyTrash(owner, message, error) {
+        if (win.emptyTrashModel !== owner) return
+        win.emptyTrashModel = null
+        win.emptyTrashState = ""
+        win.emptyTrashProgress = ""
+        if (win.trashPanelModel === owner) {
+            win.refreshTrashPanel()
+            trashPanel.operationResult = error || message
+        } else if (error) win.alertText = error
+        else if (message) hints.message = message
+        win.qaDump("empty-trash-finished")
     }
 
     function refreshTrashPanel() {
@@ -3934,10 +4120,12 @@ Window {
                     win.qaDump("remote-menu")
                 }
                 devices: win.deviceList
-                bookmarks: win.bookmarkList
-                onDeviceChosen: (path, mounted) => win.openDevice(path, mounted)
-                onDeviceMenu: (path, mounted, encrypted, locked, x, y) => {
+                bookmarks: win.chooserMode === "" ? win.bookmarkList : win.bookmarkList.filter(b => !b.scheme)
+                onNetworkBookmarkChosen: (bookmark) => win.openNetworkBookmark(bookmark)
+                onDeviceChosen: (path, revision) => win.openDevice(path, revision)
+                onDeviceMenu: (path, revision, mounted, encrypted, locked, x, y) => {
                     win.deviceMenuPath = path
+                    win.deviceMenuRevision = revision
                     const items = [{ label: locked ? qsTr("Unlock…") : qsTr("Open"), hint: "", action: "dv-open" }]
                     // A locked drive has nothing mounted and nothing to eject.
                     if (!locked && (mounted || encrypted)) {
@@ -3959,6 +4147,13 @@ Window {
                     win.qaDump("phone-menu")
                 }
                 onTrashChosen: win.runAction("trash-view")
+                onTrashMenu: (x, y) => {
+                    contextMenu.popup(x, y, [
+                        { label: qsTr("Open Trash"), hint: "", action: "trash-view" },
+                        { label: qsTr("Empty Trash…"), hint: "", action: "empty-trash", danger: true }
+                    ])
+                    win.qaDump("trash-menu")
+                }
                 onRecentChosen: win.runAction("recent")
                 onBookmarkMenu: (path, x, y) => {
                     win.bookmarkMenuPath = path
@@ -3998,6 +4193,7 @@ Window {
                     // when this pane was already active (e.g. from a text
                     // field such as the Save name).
                     onSelectionTouched: { win.menuIntent = null; win.focusPane(0); win.focusList(); win.qaDump("select") }
+                    onScrollObserved: { if (win.activePane === 0 && win.qaStatePath !== "") qaSettle.restart() }
                     onDragBegan: { win.focusPane(0); win.qaDump("drag-begin") }
                     onDropPreview: (t) => { hints.message = t }
                     onDropFailed: (owner, message) => { win.transferStarted(owner, message, "drop") }
@@ -4036,6 +4232,7 @@ Window {
                         onActivated: (r) => { win.focusPane(1); win.activateRow(r) }
                     onOpenInNewTab: (r) => win.openRowInBackgroundTab(win.paneBModel, r)
                         onSelectionTouched: { win.menuIntent = null; win.focusPane(1); win.focusList(); win.qaDump("select") }
+                        onScrollObserved: { if (win.activePane === 1 && win.qaStatePath !== "") qaSettle.restart() }
                         onDragBegan: { win.focusPane(1); win.qaDump("drag-begin") }
                         onDropPreview: (t) => { hints.message = t }
                         onDropFailed: (owner, message) => { win.transferStarted(owner, message, "drop") }
@@ -4363,6 +4560,16 @@ Window {
                 }
             }
         }
+    }
+
+    // Let modal content scroll first, then consume any wheel event it leaves
+    // behind, including wheel gestures over the scrim and at scroll limits.
+    MouseArea {
+        anchors.fill: parent
+        z: 2
+        visible: win.overlayUp || keyMapPanel.open || quickLook.open
+        acceptedButtons: Qt.NoButton
+        onWheel: (wheel) => { wheel.accepted = true }
     }
 
     // --- keyboard ----------------------------------------------------------
@@ -4813,6 +5020,19 @@ Window {
             if (win.pendingShareOpen) Qt.callLater(win.offerPendingShareOpen)
         }
         onAccepted: (text) => {
+            if (prompt.mode === "template") {
+                const intent = win.templateIntent
+                if (!intent || intent.submitted) return
+                if (intent.model !== dirModel) {
+                    prompt.showError(qsTr("The destination changed. Choose the template again."))
+                    return
+                }
+                const error = intent.model.create_from_template(intent.token, intent.destination, text)
+                if (error !== "") prompt.showError(error)
+                else intent.submitted = true
+                win.qaDump("template-submit")
+                return
+            }
             // The share steps chain: each one opens the next rather than
             // finishing, so they return early.
             if (prompt.mode === "bulk") {
@@ -4872,7 +5092,11 @@ Window {
         id: palette
         picker: win.chooserMode !== ""
         model: dirModel
-        onVisibleChanged: win.qaDump("palette")
+        canUseTemplates: win.templateList.length > 0
+        onVisibleChanged: {
+            if (visible && dirModel) dirModel.refresh_templates()
+            win.qaDump("palette")
+        }
         // Also dump when the RESULTS change, not only when the palette
         // opens and closes: a test that reads the state file after typing
         // was seeing the snapshot from before anything was typed.
@@ -4919,6 +5143,8 @@ Window {
             if (connectPanel.operation && connectPanel.operation.op === "share-browse" && win.connectionOwner)
                 win.connectionOwner.cancel_connect_work()
             connectPanel.shareChoices = null
+            if (win.connectionOwner && connectPanel.operation && connectPanel.operation.op === "bookmark-connect")
+                win.connectionOwner.cancel_bookmark_connect()
             win.finishShareOpen(false)
             win.focusList()
             win.qaDump("connect-closed")
@@ -4947,7 +5173,12 @@ Window {
 
     TrashPanel {
         id: trashPanel
-        restoring: win.trashPanelModel ? !!win.trashPanelModel.trash_busy : false
+        restoring: win.trashPanelModel && win.trashPanelModel !== win.emptyTrashModel ? !!win.trashPanelModel.trash_busy : false
+        emptying: win.emptyTrashModel !== null
+        hideEmptyAction: win.emptyTrashState === "confirming" || win.emptyTrashState === "stopping"
+        emptyProgress: win.emptyTrashProgress
+        onEmptyRequested: win.askEmptyTrash()
+        onCancelEmptyRequested: win.cancelEmptyTrash()
         onRestoreRequested: (token) => {
             if (win.trashPanelModel) trashPanel.error = win.trashPanelModel.trash_restore(token)
         }
@@ -4957,6 +5188,9 @@ Window {
             if (model) model.navigate_token(token)
         }
         onClosed: {
+            if (win.emptyTrashState === "confirming" && confirm.visible && confirm.purpose === "empty-trash")
+                confirm.close()
+            else if (win.emptyTrashState === "preparing") win.cancelEmptyTrash()
             win.trashPanelModel = null
             win.focusList()
             win.qaDump("trash-closed")
@@ -4972,6 +5206,7 @@ Window {
     SettingsPanel {
         id: settingsPanel
         onCurrentChanged: win.qaDump("settings-row")
+        onScrollYChanged: { if (open && win.qaStatePath !== "") qaSettle.restart() }
         // Bound, never assigned: every published snapshot reaches the panel.
         s: win.prefs
         status: win.prefsStatus
@@ -4988,6 +5223,12 @@ Window {
             // since the user just asked for it.
             if (err === "" && key === "show_hidden" && (value === "true") !== dirModel.show_hidden)
                 dirModel.toggle_hidden()
+            if (err === "" && key === "folders_first") {
+                for (let i = 0; i < tabList.count; i++) {
+                    const model = tabs.objectAt(i)
+                    if (model) model.apply_folders_first(value === "true")
+                }
+            }
             win.applySettings()
             win.qaDump("settings-changed")
         }
@@ -5063,7 +5304,12 @@ Window {
         onChosen: (a) => win.runAction(a)
         onFinished: (a) => { if (win.dropMenuModel) win.releaseDropDrag() }
         onHighlightMoved: win.qaDump("context-menu")
-        onClosed: { win.focusList(); win.qaDump("context-menu") }
+        onPageChanged: win.qaDump("context-menu")
+        onClosed: {
+            win.templateMenuModel = null
+            win.focusList()
+            win.qaDump("context-menu")
+        }
     }
 
     PermissionsDialog {
@@ -5159,7 +5405,10 @@ Window {
         preferCancel: purpose === "share-open"
         onVisibleChanged: win.qaDump("confirm")
         onClosed: {
+            if (confirm.purpose === "empty-trash" && win.emptyTrashState === "confirming")
+                win.cancelEmptyTrash()
             win.shareDialogClosed()
+            if (trashPanel.open && confirm.purpose === "empty-trash") trashPanel.refocus()
             // The keyboard returns to the panel the question was asked over;
             // focusList() leaves an open panel alone on purpose.
             if (confirm.purpose === "chooser-replace") chooserFooter.focusName()
@@ -5173,6 +5422,15 @@ Window {
             if (win.conflictQueue.length) Qt.callLater(win.drainConflicts)
         }
         onAccepted: {
+            if (confirm.purpose === "empty-trash") {
+                const model = win.emptyTrashModel
+                if (!model || win.emptyTrashState !== "confirming") return
+                win.emptyTrashState = "running"
+                win.emptyTrashProgress = qsTr("Emptying Trash…")
+                const error = model.confirm_empty_trash()
+                if (error !== "") win.finishEmptyTrash(model, "", error)
+                return
+            }
             if (confirm.purpose === "share-open") {
                 win.finishShareOpen(true)
                 return
@@ -5225,6 +5483,7 @@ Window {
                 if (!m) return
                 // Archive work has no cancel; it is only waited for.
                 if (m.job_running() || m.sharing_busy) m.cancel_job()
+                if (m === win.emptyTrashModel) win.cancelEmptyTrash()
                 // The tab stays, showing "Stopping", until its worker has
                 // actually stopped — the same wait the window close makes.
                 closeTabAfterCancel.wait(m)
@@ -5236,6 +5495,7 @@ Window {
                 // and close once each worker has actually stopped; whatever
                 // cleanup it manages is its own business, not promised here.
                 win.runningJobModels().forEach(m => m.cancel_job())
+                win.cancelEmptyTrash()
                 win.closing = true
                 win.qaDump("close-confirmed")
                 closeAfterCancel.start()
@@ -5271,6 +5531,10 @@ Window {
             win.qaDump("delete-confirmed")
         }
         onRejected: {
+            if (confirm.purpose === "empty-trash") {
+                win.cancelEmptyTrash()
+                return
+            }
             if (confirm.purpose === "share-open") {
                 win.finishShareOpen(false)
                 return
@@ -5621,6 +5885,10 @@ Window {
             recentItems: recentPanel.items.slice(0, 5).map(i => i.name + "|" + i.folder),
             trashItems: trashPanel.items.map(i => i.shown + "|" + i.from),
             trashError: trashPanel.error,
+            trashStatus: trashPanel.statusText,
+            emptyTrashResult: trashPanel.operationResult,
+            emptyTrashState: win.emptyTrashState,
+            trashEmptyPoint: trashPanel.open ? trashPanel.emptyPoint() : null,
             settings: settingsPanel.s,
             prefsReady: win.prefsReady,
             prefsPending: win.prefsPending,
@@ -5639,6 +5907,7 @@ Window {
             density: Tokens.density,
             spacingScale: Tokens.spacingScale,
             bookmarks: win.bookmarkList.map(b => b.label + "=" + b.path),
+            bookmarkAvailability: win.bookmarkList.map(b => b.exists === undefined ? null : b.exists),
             jobState: win.job ? win.job.state : "",
             jobBytes: win.job ? (win.job.bytes_text || "") : "",
             jobSpeed: win.job ? (win.job.speed || "") : "",
@@ -5715,6 +5984,9 @@ Window {
                 const it = win.activePaneItem()
                 return it && it.scrollTop ? it.scrollTop() : -1
             })(),
+            scrollbar: win.currentView().scrollbarMetrics ? win.currentView().scrollbarMetrics() : {},
+            columnsGutterX: win.currentView().bandGutterX ? win.currentView().bandGutterX() : null,
+            modifiedLabels: win.currentView().modifiedLabels ? win.currentView().modifiedLabels() : {},
             nerdGlyphs: Tokens.nerdGlyphs,
             icons: (function () {
                 const it = win.activePaneItem()

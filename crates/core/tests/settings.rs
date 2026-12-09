@@ -11,6 +11,7 @@ fn defaults_are_the_safe_ones() {
     let s = Settings::default();
     assert_eq!(s.key_preset, KeyPreset::Standard);
     assert!(!s.show_hidden);
+    assert!(s.folders_first);
     assert!(s.sidebar);
     assert_eq!(s.density, Density::Normal);
     assert_eq!(s.renderer, RendererChoice::Auto);
@@ -21,6 +22,7 @@ fn a_round_trip_keeps_every_value() {
     let s = Settings {
         key_preset: KeyPreset::Vim,
         show_hidden: true,
+        folders_first: false,
         sidebar: false,
         density: Density::Compact,
         renderer: RendererChoice::Software,

@@ -17,6 +17,7 @@ MouseArea {
     property real cellWidth: 1
     property real cellHeight: 1
     property int columns: 1
+    property real leadingGutter: 0
 
     readonly property bool active: dragging
     property bool dragging: false
@@ -30,7 +31,8 @@ MouseArea {
 
     onPressed: (mouse) => {
         // A press on an item belongs to the item (click, drag-to-move).
-        if (!view || view.indexAt(mouse.x + view.contentX, mouse.y + view.contentY) >= 0) {
+        if (!view || (mouse.x >= leadingGutter
+                && view.indexAt(mouse.x + view.contentX, mouse.y + view.contentY) >= 0)) {
             mouse.accepted = false; return
         }
         // No forceActiveFocus() here: the window's key handler owns the

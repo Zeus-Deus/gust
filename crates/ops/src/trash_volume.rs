@@ -1288,7 +1288,55 @@ pub fn locations(home: &TrashDir) -> io::Result<Vec<TrashLocation>> {
     existing_locations(Some(home))
 }
 pub fn existing_locations(home: Option<&TrashDir>) -> io::Result<Vec<TrashLocation>> {
+    #[cfg(debug_assertions)]
+    if let Some(fixture) = std::env::var_os("GUST_QA_TRASH_FIXTURE") {
+        return fixture_locations(home, Path::new(&fixture));
+    }
     locations_with_home(home, &mounts()?)
+}
+
+#[cfg(debug_assertions)]
+fn fixture_locations(home: Option<&TrashDir>, fixture: &Path) -> io::Result<Vec<TrashLocation>> {
+    let bad_fixture =
+        || invalid("Empty Trash QA requires a private synthetic home and Trash scope");
+    let Some(run) = fixture
+        .parent()
+        .filter(|p| p.parent() == Some(Path::new("/tmp")))
+    else {
+        return Err(bad_fixture());
+    };
+    if fixture.file_name() != Some(OsStr::new("home"))
+        || !run
+            .file_name()
+            .is_some_and(|s| s.as_bytes().starts_with(b"gust-sidebar-qa-"))
+        || std::env::var_os("HOME").as_deref() != Some(fixture.as_os_str())
+        || std::env::var_os("GUST_QA_STATE").as_deref() != Some(run.join("state.json").as_os_str())
+    {
+        return Err(bad_fixture());
+    }
+    private(&history_tree::open_dir(run)?)?;
+    private(&history_tree::open_dir(fixture)?)?;
+    let home = home
+        .filter(|home| home.root() == fixture.join(".local/share/Trash"))
+        .ok_or_else(bad_fixture)?;
+    let volume = fixture.join("volume");
+    let uid = rustix::process::geteuid().as_raw();
+    let locations = vec![
+        TrashLocation {
+            trash: home.clone(),
+            topdir: None,
+        },
+        TrashLocation {
+            trash: TrashDir::at(volume.join(format!(".Trash-{uid}"))),
+            topdir: Some(volume),
+        },
+    ];
+    // Validate every exact candidate before returning any. No global
+    // inventory or fallback discovery is allowed in this fixture.
+    for location in &locations {
+        location.handles(false)?;
+    }
+    Ok(locations)
 }
 #[cfg(test)]
 fn locations_with(home: &TrashDir, mounts: &MountInfo) -> io::Result<Vec<TrashLocation>> {
@@ -1970,6 +2018,46 @@ mod tests {
             SHARED_OPEN_PROBE.with(|probe| probe.replace(None)),
             Some(false)
         );
+    }
+    #[test]
+    fn empty_trash_discovers_and_executes_home_and_private_volume_scopes() {
+        let (root, home, file) = fixture();
+        let volume = root.join("volume");
+        fs::create_dir(&volume).unwrap();
+        let volume_file = volume.join("volume-file");
+        fs::write(&volume_file, b"volume fixture").unwrap();
+        let volume_trash = TrashLocation {
+            trash: TrashDir::at(
+                volume.join(format!(".Trash-{}", rustix::process::geteuid().as_raw())),
+            ),
+            topdir: Some(volume.clone()),
+        };
+        let cancel = CancelToken::new();
+        home.trash_path(&file, &cancel).unwrap();
+        volume_trash.trash_path(&volume_file, &cancel).unwrap();
+        let mounts = parse_mounts(&table(
+            &[
+                (1, 0, "/", "autofs"),
+                (2, 1, root.to_str().unwrap(), "ext4"),
+                (3, 2, volume.to_str().unwrap(), "ext4"),
+            ],
+            false,
+        ))
+        .unwrap();
+        // Limit the fake inventory to paths wholly inside this fixture.
+        let locations = locations_with(&home.trash, &mounts).unwrap();
+        assert_eq!(locations, [home.clone(), volume_trash.clone()]);
+        let plan = prepare_empty(&locations, &cancel).unwrap();
+        assert_eq!(plan.summary().items, 2);
+        let mut history = crate::history::History::open(root.join("state/history")).unwrap();
+        let outcome = plan
+            .confirm_irreversible()
+            .execute(&mut history, &cancel, |_| {})
+            .unwrap();
+        assert_eq!(outcome.items_completed, 2);
+        assert!(home.list().unwrap().is_empty());
+        assert!(volume_trash.list().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn local_over_autofs_stays_available_without_record_order_assumptions() {
