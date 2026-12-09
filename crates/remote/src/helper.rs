@@ -171,11 +171,14 @@ pub(crate) fn run_borrowed(
     )
 }
 
+type StderrObserver<'a> = &'a mut dyn FnMut(&[u8]) -> Option<Duration>;
+
 /// SSHFS's successful starter hands off both a daemon in a new session and an
 /// SSH transport in the starter's group. Neither may be killed on acceptance.
 pub(crate) fn run_daemon_startup(
     mut command: Command,
     ctx: &CallContext<'_>,
+    observe: Option<StderrObserver<'_>>,
 ) -> Result<Output, RemoteError> {
     run_inner(
         &mut command,
@@ -184,14 +187,13 @@ pub(crate) fn run_daemon_startup(
         &|| ctx.cancel.is_cancelled(),
         false,
         &mut |_| None,
-        Completion::DaemonStartup,
+        Completion::DaemonStartup(observe),
     )
 }
 
-#[derive(Clone, Copy)]
-enum Completion {
+enum Completion<'a> {
     Terminate,
-    DaemonStartup,
+    DaemonStartup(Option<StderrObserver<'a>>),
 }
 
 /// Interactive adapter for the existing phone question protocol. The callback
@@ -220,7 +222,7 @@ fn run_inner(
     cancelled: &dyn Fn() -> bool,
     interactive: bool,
     respond: &mut dyn FnMut(&[u8]) -> Option<Vec<u8>>,
-    completion: Completion,
+    mut completion: Completion<'_>,
 ) -> Result<Output, RemoteError> {
     let started = Instant::now();
     if cancelled() {
@@ -309,6 +311,7 @@ fn run_inner(
         let mut out = Vec::new();
         let mut err = Vec::new();
         let mut cancellation_started: Option<Instant> = None;
+        let mut deadline = timeout;
         loop {
             if cancelled()
                 && (!interactive
@@ -319,7 +322,7 @@ fn run_inner(
             {
                 return Err(RemoteError::new(ErrorCode::Cancelled));
             }
-            if started.elapsed() >= timeout {
+            if started.elapsed() >= deadline {
                 return Err(RemoteError::new(ErrorCode::Timeout));
             }
             if written < pending.len() {
@@ -339,7 +342,16 @@ fn run_inner(
             }
             let previous = out.len();
             let out_done = drain(&mut stdout, &mut out)?;
+            let previous_err = err.len();
             let err_done = drain(&mut stderr, &mut err)?;
+            if err.len() != previous_err {
+                if let Completion::DaemonStartup(observer) = &mut completion {
+                    if let Some(wait) = observer.as_mut().and_then(|observe| observe(&err)) {
+                        deadline = started.elapsed() + wait;
+                        *observer = None;
+                    }
+                }
+            }
             if interactive && out.len() != previous {
                 if let Some(answer) = respond(&out[previous..]) {
                     if pending.len() + answer.len() > 1024 * 1024 {
@@ -390,7 +402,7 @@ fn run_inner(
             } else {
                 Duration::from_millis(20)
             };
-            let wait = wait.min(timeout.saturating_sub(started.elapsed()));
+            let wait = wait.min(deadline.saturating_sub(started.elapsed()));
             let timespec = rustix::event::Timespec {
                 tv_sec: 0,
                 tv_nsec: wait.as_nanos() as _,
@@ -398,7 +410,7 @@ fn run_inner(
             let _ = rustix::event::poll(&mut fds, Some(&timespec));
         }
     }));
-    if matches!(completion, Completion::DaemonStartup)
+    if matches!(completion, Completion::DaemonStartup(_))
         && matches!(&result, Ok(Ok(output)) if output.status.success())
     {
         // try_wait already reaped the starter; release its admission slot only.
@@ -520,6 +532,7 @@ sys.exit(7 if mode == 'failure' else 0)
                 cancel: &CancelToken::new(),
                 timeout: Duration::from_secs(3),
             },
+            None,
         );
         let alive = [
             responds(&mut fixture.accept()),
@@ -546,6 +559,7 @@ sys.exit(7 if mode == 'failure' else 0)
                             Duration::from_secs(3)
                         },
                     },
+                    None,
                 )
             });
             let mut stream = fixture.accept();
