@@ -952,9 +952,11 @@ pub mod qobject {
         #[qinvokable]
         fn bulk_apply_names(self: Pin<&mut DirModel>, row: i32, names: &QString) -> QString;
 
-        /// The clash the conflict dialog should show now, as JSON, or "".
+        /// The current clash as JSON, "?conflict" while reading it, or "".
         #[qinvokable]
         fn conflict_json(self: &DirModel) -> QString;
+        #[qsignal]
+        fn conflict_display_changed(self: Pin<&mut DirModel>);
         /// Answer the current clash: "replace", "keep-both" or "skip", for
         /// this item or (`all`) every clash still unanswered. Returns
         /// "?conflict" while more questions remain, "" once the job has
@@ -1026,9 +1028,13 @@ pub mod qobject {
         /// The `?` key map for a preset, as JSON rows {group, keys, does}.
         #[qinvokable]
         fn keymap_json(self: &DirModel, preset: &QString) -> QString;
-        /// Create an empty file here, never replacing one. "" or why not.
+        /// Start creating an empty file here. "" on admission, or why not.
         #[qinvokable]
-        fn new_file(self: Pin<&mut DirModel>, name: &QString) -> QString;
+        fn new_file(self: Pin<&mut DirModel>, name: &QString, ticket: i32) -> QString;
+        #[qsignal]
+        fn new_file_finished(self: Pin<&mut DirModel>, ticket: i32, error: QString);
+        #[qsignal]
+        fn new_file_cancelled(self: Pin<&mut DirModel>, ticket: i32);
         #[qinvokable]
         fn refresh_templates(self: Pin<&mut DirModel>);
         #[qinvokable]
@@ -1341,6 +1347,11 @@ pub struct DirModelRust {
     archive_work: crate::place_work::ArchiveWork,
     /// A copy/move waiting for the user to answer its name clashes.
     pending: Option<PendingTransfer>,
+    new_file_work: Option<(i32, CancelToken)>,
+    #[cfg(test)]
+    new_file_before_io: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    conflict_before_io: Option<Box<dyn FnOnce() + Send>>,
     /// Speed of the running job, sampled on each poll.
     job_rate: gust_ops::rate::RateMeter,
     job_clock: Option<std::time::Instant>,
@@ -1461,6 +1472,12 @@ impl std::ops::Deref for DirModelRust {
 }
 impl Drop for DirModelRust {
     fn drop(&mut self) {
+        if let Some((_, cancel)) = &self.new_file_work {
+            cancel.cancel();
+        }
+        if let Some(pending) = &self.pending {
+            pending.display_cancel.cancel();
+        }
         self.peek_visual_cancel.cancel();
         self.connect_cancel.cancel();
         self.bookmark_connect_cancel.cancel();
@@ -1481,6 +1498,8 @@ struct PendingTransfer {
     req: gust_ops::jobs::Request,
     clashes: Vec<gust_ops::jobs::Clash>,
     answers: std::collections::HashMap<PathBuf, gust_ops::journal::ConflictPolicy>,
+    display: QString,
+    display_cancel: CancelToken,
     /// The paste came from a cut: the clipboard is consumed only when the
     /// job really starts, so a cancelled dialog leaves it pasteable.
     consumes_cut: bool,
@@ -1786,6 +1805,11 @@ impl DirModelRust {
             clipboard: None,
             clipboard_read: Default::default(),
             pending: None,
+            new_file_work: None,
+            #[cfg(test)]
+            new_file_before_io: None,
+            #[cfg(test)]
+            conflict_before_io: None,
             job_rate: gust_ops::rate::RateMeter::new(),
             job_clock: None,
             job: None,
@@ -2337,6 +2361,17 @@ impl qobject::DirModel {
     }
 
     fn load_current_cached(mut self: Pin<&mut Self>, reuse: bool, keep: i32) {
+        if self.as_ref().key != self.as_ref().requested_key {
+            let work = self.as_mut().rust_mut().new_file_work.take();
+            if let Some((ticket, cancel)) = work {
+                cancel.cancel();
+                self.as_mut().new_file_cancelled(ticket);
+            }
+            if self.as_ref().pending.is_some() {
+                self.as_mut().conflict_cancel();
+                self.as_mut().conflict_display_changed();
+            }
+        }
         // Requested navigation precedes displayed-location publication. Retire
         // its Save check now, before a late answer can hold up the new rows.
         let checked = self
@@ -8478,7 +8513,7 @@ impl qobject::DirModel {
         consumes_cut: bool,
     ) -> QString {
         self.as_mut().rust_mut().clipboard_read.cancel();
-        if self.as_ref().job.is_some() {
+        if self.as_ref().job.is_some() || self.as_ref().pending.is_some() {
             return QString::from("another operation is still running");
         }
         // Finding name clashes stats every source and destination. On a
@@ -8493,13 +8528,14 @@ impl qobject::DirModel {
             req,
             clashes,
             answers: std::collections::HashMap::new(),
+            display: QString::default(),
+            display_cancel: CancelToken::new(),
             consumes_cut,
         };
         if pending.clashes.is_empty() {
             return self.launch(pending);
         }
-        self.as_mut().rust_mut().pending = Some(pending);
-        QString::from(NEEDS_ANSWERS)
+        self.show_transfer_conflict(pending)
     }
 
     /// The first folder of a transfer that sits on a network place and does
@@ -8555,18 +8591,73 @@ impl qobject::DirModel {
     }
 
     fn conflict_json(&self) -> QString {
-        let Some(p) = self.pending.as_ref() else {
-            return QString::default();
-        };
-        let Some(i) = p
+        self.pending
+            .as_ref()
+            .map(|pending| pending.display.clone())
+            .unwrap_or_default()
+    }
+
+    fn show_transfer_conflict(mut self: Pin<&mut Self>, mut pending: PendingTransfer) -> QString {
+        let Some((index, clash)) = pending
             .clashes
             .iter()
-            .position(|c| !p.answers.contains_key(&c.source))
+            .enumerate()
+            .find(|(_, clash)| !pending.answers.contains_key(&clash.source))
         else {
             return QString::default();
         };
+        let clash = clash.clone();
+        let count = pending.clashes.len();
+        let verb = if matches!(pending.req, gust_ops::jobs::Request::Move { .. }) {
+            "move"
+        } else {
+            "copy"
+        };
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return QString::from("nothing is waiting for an answer");
+        };
+        self.as_mut().conflict_cancel();
+        let cancel = CancelToken::new();
+        pending.display_cancel = cancel.clone();
+        pending.display = QString::from(NEEDS_ANSWERS);
+        let epoch = self.as_ref().navigation_epoch;
+        #[cfg(test)]
+        let before_io = self.as_mut().rust_mut().conflict_before_io.take();
+        let spawned = std::thread::Builder::new()
+            .name("gust-transfer-conflict".into())
+            .spawn(move || {
+                if cancel.is_cancelled() {
+                    return;
+                }
+                #[cfg(test)]
+                if let Some(before_io) = before_io {
+                    before_io();
+                }
+                let display = Self::read_conflict_display(&clash, index, count, verb);
+                let _ = thread.queue(move |mut model| {
+                    if cancel.is_cancelled() || model.as_ref().navigation_epoch != epoch {
+                        return;
+                    }
+                    if let Some(pending) = model.as_mut().rust_mut().pending.as_mut() {
+                        pending.display = QString::from(&display);
+                    }
+                    model.conflict_display_changed();
+                });
+            });
+        if spawned.is_err() {
+            return QString::from("nothing is waiting for an answer");
+        }
+        self.as_mut().rust_mut().pending = Some(pending);
+        QString::from(NEEDS_ANSWERS)
+    }
+
+    fn read_conflict_display(
+        c: &gust_ops::jobs::Clash,
+        index: usize,
+        count: usize,
+        verb: &str,
+    ) -> String {
         use std::os::unix::fs::MetadataExt;
-        let c = &p.clashes[i];
         let facts = |path: &std::path::Path| match path.symlink_metadata() {
             Ok(m) if m.is_dir() => (
                 true,
@@ -8587,20 +8678,16 @@ impl qobject::DirModel {
                 gust_ops::trash::trash_capability(&c.existing, &t) == gust_core::location::Cap::Yes
             })
             .unwrap_or(false);
-        let verb = match p.req {
-            gust_ops::jobs::Request::Move { .. } => "move",
-            _ => "copy",
-        };
         // Offered only for a real folder landing on a real folder.
         let can_merge = gust_ops::merge::can_merge(&c.source, &c.existing);
-        QString::from(&format!(
+        format!(
             concat!(
                 "{{\"index\":{},\"count\":{},\"name\":{},\"isDir\":{},",
                 "\"existingSize\":{},\"existingTime\":{},\"incomingSize\":{},\"incomingTime\":{},",
                 "\"canReplace\":{},\"canMerge\":{},\"verb\":\"{}\",\"into\":{}}}"
             ),
-            i,
-            p.clashes.len(),
+            index,
+            count,
             Self::json_str(
                 &c.existing
                     .file_name()
@@ -8621,7 +8708,7 @@ impl qobject::DirModel {
                     .map(|d| d.display().to_string())
                     .unwrap_or_default()
             ),
-        ))
+        )
     }
 
     fn conflict_answer(mut self: Pin<&mut Self>, choice: &QString, all: bool) -> QString {
@@ -8633,9 +8720,17 @@ impl qobject::DirModel {
             "merge" => ConflictPolicy::Merge,
             other => return QString::from(&format!("unknown answer {other:?}")),
         };
+        if self.as_ref().job.is_some() {
+            self.conflict_cancel();
+            return QString::from("another operation is still running");
+        }
+        if self.as_ref().conflict_json().to_string() == NEEDS_ANSWERS {
+            return QString::from(NEEDS_ANSWERS);
+        }
         let Some(mut p) = self.as_mut().rust_mut().pending.take() else {
             return QString::from("nothing is waiting for an answer");
         };
+        p.display_cancel.cancel();
         let open: Vec<PathBuf> = p
             .clashes
             .iter()
@@ -8648,12 +8743,13 @@ impl qobject::DirModel {
         if p.clashes.iter().all(|c| p.answers.contains_key(&c.source)) {
             return self.launch(p);
         }
-        self.as_mut().rust_mut().pending = Some(p);
-        QString::from(NEEDS_ANSWERS)
+        self.show_transfer_conflict(p)
     }
 
     fn conflict_cancel(mut self: Pin<&mut Self>) {
-        self.as_mut().rust_mut().pending = None;
+        if let Some(pending) = self.as_mut().rust_mut().pending.take() {
+            pending.display_cancel.cancel();
+        }
     }
 
     // --- drag and drop ---------------------------------------------------
@@ -9557,24 +9653,64 @@ impl qobject::DirModel {
         QString::from(&keymap_json(p))
     }
 
-    fn new_file(mut self: Pin<&mut Self>, name: &QString) -> QString {
+    fn new_file(mut self: Pin<&mut Self>, name: &QString, ticket: i32) -> QString {
         if self.as_mut().refuse_pending_selection() {
             return QString::from("Selection is still being applied; wait and try again.");
         }
-        let Some(dir) = self.as_ref().key.as_path().map(|p| p.to_path_buf()) else {
+        let model = self.as_ref();
+        let Some(dir) = model
+            .key
+            .as_path()
+            .filter(|_| model.key == model.requested_key)
+            .map(Path::to_path_buf)
+        else {
             return QString::from("cannot create a file here");
         };
         let raw = std::ffi::OsString::from(name.to_string());
         if let Err(e) = gust_ops::recursive::validate_name(&raw) {
             return QString::from(&format!("{e}"));
         }
-        match gust_ops::create::new_empty_file(&dir, &raw) {
-            Ok(()) => {
-                self.as_mut().relist_focusing(raw);
-                QString::default()
-            }
-            Err(e) => QString::from(&e),
+        if self.as_ref().new_file_work.is_some() {
+            return QString::from("another operation is still running");
         }
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return QString::from("cannot create a file here");
+        };
+        let cancel = CancelToken::new();
+        let worker_cancel = cancel.clone();
+        let epoch = self.as_ref().navigation_epoch;
+        #[cfg(test)]
+        let before_io = self.as_mut().rust_mut().new_file_before_io.take();
+        let spawned = std::thread::Builder::new()
+            .name("gust-create-file".into())
+            .spawn(move || {
+                if worker_cancel.is_cancelled() {
+                    return;
+                }
+                #[cfg(test)]
+                if let Some(before_io) = before_io {
+                    before_io();
+                }
+                let result = gust_ops::create::new_empty_file(&dir, &raw);
+                let _ = thread.queue(move |mut model| {
+                    if worker_cancel.is_cancelled() || model.as_ref().navigation_epoch != epoch {
+                        return;
+                    }
+                    model.as_mut().rust_mut().new_file_work = None;
+                    if result.is_ok() {
+                        model.as_mut().relist_focusing(raw);
+                    }
+                    model.new_file_finished(
+                        ticket,
+                        QString::from(&result.err().unwrap_or_default()),
+                    );
+                });
+            });
+        if spawned.is_err() {
+            return QString::from("cannot create a file here");
+        }
+        self.as_mut().rust_mut().new_file_work = Some((ticket, cancel));
+        QString::default()
     }
 
     fn refresh_templates(mut self: Pin<&mut Self>) {

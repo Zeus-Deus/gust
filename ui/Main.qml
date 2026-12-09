@@ -100,6 +100,12 @@ Window {
                 win.qaDump("launch-done")
             }
             onPaste_ready: (message, allowImage) => win.pasteFinished(tabModel, message, allowImage)
+            onConflict_display_changed: {
+                if (win.conflictModel === tabModel) win.showNextConflict()
+                else win.drainConflicts()
+            }
+            onNew_file_finished: (ticket, error) => win.finishNewFile(tabModel, ticket, error, false)
+            onNew_file_cancelled: (ticket) => win.finishNewFile(tabModel, ticket, "", true)
             onTemplate_created: (name, error) => win.templateFinished(tabModel, name, error)
             onPermissions_done: (token, error, message, partial) => {
                 if (token !== 0) return
@@ -2664,10 +2670,31 @@ Window {
         win.qaDump("run-confirm-open")
     }
 
+    property int newFileTicket: 0
+    property var newFileIntent: null
+
     function askNewFile() {
+        win.newFileIntent = null
         prompt.mode = "newfile"
         prompt.openWith(qsTr("New file"), qsTr("untitled.txt"), qsTr("An empty file, created in this folder."), -1)
         win.qaDump("prompt")
+    }
+
+    function finishNewFile(model, ticket, error, cancelled) {
+        const intent = win.newFileIntent
+        if (!intent || intent.model !== model || intent.ticket !== ticket
+                || prompt.mode !== "newfile" || !prompt.claimingFocus) return
+        win.newFileIntent = null
+        if (cancelled) {
+            prompt.close()
+        } else if (error === "") {
+            hints.message = qsTr("Created ") + intent.name
+            prompt.close()
+            win.qaDump("prompt-ok")
+        } else {
+            prompt.showError(error)
+            win.qaDump("prompt-error")
+        }
     }
 
     readonly property var templateList: {
@@ -3457,8 +3484,10 @@ Window {
         if (win.conflictModel || conflictDialog.visible || confirm.visible) return
         while (win.conflictQueue.length > 0) {
             const m = win.conflictQueue[0]
+            const raw = win.conflictOwnerLive(m) ? m.conflict_json() : ""
+            if (raw === "?conflict") return
             win.conflictQueue = win.conflictQueue.slice(1)
-            if (!win.conflictOwnerLive(m) || m.conflict_json() === "") continue
+            if (raw === "") continue
             win.conflictModel = m
             win.showNextConflict()
             return
@@ -3476,6 +3505,7 @@ Window {
     function showNextConflict() {
         const raw = win.conflictOwnerLive(win.conflictModel) ? win.conflictModel.conflict_json() : ""
         if (raw === "") { win.conflictModel = null; conflictDialog.close(); return }
+        if (raw === "?conflict") { conflictDialog.waiting = true; return }
         conflictDialog.show(JSON.parse(raw))
         win.qaDump("conflict")
     }
@@ -5009,6 +5039,7 @@ Window {
         onVisibleChanged: win.qaDump("prompt")
         onClosed: {
             if (prompt.claimingFocus) return
+            if (prompt.mode === "newfile") win.newFileIntent = null
             if (win.shareBrowseServer !== "" && (prompt.mode === "share-user" || prompt.mode === "share-password")) {
                 win.shareBrowseServer = ""
                 win.shareBrowseOwner = null
@@ -5031,6 +5062,17 @@ Window {
                 if (error !== "") prompt.showError(error)
                 else intent.submitted = true
                 win.qaDump("template-submit")
+                return
+            }
+            if (prompt.mode === "newfile") {
+                if (win.newFileIntent) return
+                const ticket = ++win.newFileTicket
+                const error = dirModel.new_file(text, ticket)
+                if (error === "") win.newFileIntent = { model: dirModel, ticket: ticket, name: text }
+                else {
+                    prompt.showError(error)
+                    win.qaDump("prompt-error")
+                }
                 return
             }
             // The share steps chain: each one opens the next rather than
@@ -5067,8 +5109,6 @@ Window {
                 err = dirModel.rename_row(prompt.targetRow, text)
             else if (prompt.mode === "newfolder")
                 err = dirModel.new_folder(text)
-            else if (prompt.mode === "newfile")
-                err = dirModel.new_file(text)
             else if (prompt.mode === "owner") {
                 err = dirModel.set_owner(text)
                 if (err === "") { prompt.close(); win.qaDump("prompt-ok"); return }
@@ -5356,7 +5396,9 @@ Window {
         objectName: "conflictDialog"
         onAnswered: (choice, all) => {
             const m = win.conflictModel
-            if (!win.conflictOwnerLive(m) || m.conflict_json() === "") {
+            const raw = win.conflictOwnerLive(m) ? m.conflict_json() : ""
+            if (raw === "?conflict") return
+            if (raw === "") {
                 win.conflictModel = null
                 conflictDialog.close()
                 return

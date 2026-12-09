@@ -577,9 +577,67 @@ def new_template(lab):
     assert lab.state()["menuItems"] == ["override-000.txt"], "XDG_TEMPLATES_DIR overrides the config"
 
 
+def empty_file_creation(lab):
+    folder = lab.fixture / "empty-file"
+    folder.mkdir()
+    lab.launch(folder)
+
+    def submit(name):
+        lab.run("wtype", "-s", "55", "-M", "ctrl", "-M", "shift", "-k", "n")
+        wait(lambda: lab.state().get("promptOpen") and lab.state().get("promptMode") == "newfile",
+             "New file prompt opens")
+        lab.key("a", "ctrl")
+        lab.type(name)
+        lab.key("Return")
+
+    submit("blank.txt")
+    lab.ready(folder, 1)
+    wait(lambda: not lab.state().get("promptOpen"), "successful creation closes the prompt")
+    assert (folder / "blank.txt").read_bytes() == b"", "empty file was created"
+    assert lab.model()["cursor_name"] == "blank.txt", "cursor follows the new file"
+    lab.shot("empty-file")
+    submit("blank.txt")
+    wait(lambda: "a file with that name already exists" == lab.state().get("promptError"),
+         "existing-name error reaches the open prompt")
+    lab.key("Escape")
+    assert (folder / "blank.txt").read_bytes() == b""
+
+
+def transfer_conflict_display(lab):
+    source = lab.fixture / "conflict-source"
+    dest = lab.fixture / "conflict-dest"
+    source.mkdir()
+    dest.mkdir()
+    for name in ("first.txt", "second.txt"):
+        (source / name).write_bytes(b"incoming")
+        (dest / name).write_bytes(b"old")
+    lab.launch(source)
+    lab.key("F3")
+    wait(lambda: lab.state().get("paneCount") == 2 and lab.state().get("activePane") == 1,
+         "destination pane opens")
+    lab.jump(dest)
+    wait(lambda: lab.state().get("focusOwner") == "listFocus", "destination pane has focus")
+    lab.key("Tab")
+    wait(lambda: lab.state().get("activePane") == 0, "source pane is active")
+    lab.key("a", "ctrl")
+    wait(lambda: lab.state().get("selCount") == 2, "both conflict sources selected")
+    lab.key("F5")
+    wait(lambda: lab.state().get("tag") == "settle" and lab.state().get("conflictName") == "first.txt",
+         "first conflict details arrive")
+    lab.key("k")
+    wait(lambda: lab.state().get("tag") == "settle" and lab.state().get("conflictName") == "second.txt",
+         "second conflict details arrive")
+    lab.shot("transfer-conflict")
+    lab.key("Escape")
+    wait(lambda: not lab.state().get("conflictOpen"), "the second conflict can cancel")
+    assert sorted(p.name for p in dest.iterdir()) == ["first.txt", "second.txt"]
+    assert all(p.read_bytes() == b"old" for p in dest.iterdir()), "no writes before all answers"
+
+
 CASES = {case.__name__: case for case in (
     up_history, background_sort, locale_dates, folders_first, scroll_track,
     modal_wheel, columns_selection, columns_arrows, new_template,
+    empty_file_creation, transfer_conflict_display,
 )}
 
 
