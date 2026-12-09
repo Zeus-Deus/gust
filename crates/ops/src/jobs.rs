@@ -20,6 +20,8 @@ pub struct JobProgress {
     pub entries_total: usize,
     pub bytes_done: u64,
     pub bytes_total: u64,
+    /// Some entries advance the transfer without adding bytes.
+    pub item_progress: bool,
     /// Destination durability work is in flight on the worker.
     pub writing_to_disk: bool,
     /// What the user is told. Never a raw errno.
@@ -41,6 +43,7 @@ impl JobProgress {
             entries_total: 0,
             bytes_done: 0,
             bytes_total: 0,
+            item_progress: false,
             writing_to_disk: false,
             message: String::new(),
             refused: Vec::new(),
@@ -122,6 +125,7 @@ pub struct JobHandle {
     /// The journal record, filled in as the job runs. Read after completion
     /// to plan an undo.
     record: Arc<Mutex<crate::journal::Job>>,
+    stop_shortcut_at: Option<std::time::Instant>,
 }
 
 /// A cloneable in-memory view; the worker owner retains the join handle.
@@ -171,6 +175,23 @@ impl JobObserver {
 }
 
 impl JobHandle {
+    /// Confirm only a second press on this job within the shortcut window.
+    /// A press consumed by another layer clears the pending confirmation.
+    pub fn confirm_stop_shortcut(&mut self, now: Option<std::time::Instant>) -> bool {
+        use std::time::Duration;
+        let previous = self.stop_shortcut_at.take();
+        if let Some(now) = now {
+            if previous
+                .and_then(|first| now.checked_duration_since(first))
+                .is_some_and(|elapsed| elapsed <= Duration::from_secs(2))
+            {
+                return true;
+            }
+            self.stop_shortcut_at = Some(now);
+        }
+        false
+    }
+
     pub fn start_error(&self) -> Option<JobStartError> {
         self.start_error
     }
@@ -402,6 +423,7 @@ fn start_full(
         join,
         record,
         start_error,
+        stop_shortcut_at: None,
     }
 }
 
@@ -522,6 +544,7 @@ fn run(
     // Plan first so the total is known before anything is written.
     let mut total_entries = 0usize;
     let mut total_bytes = 0u64;
+    let mut item_progress = false;
     // Each source's planned size, so a move that is a mere rename (and so
     // reports no bytes) still advances the byte count by its share.
     let mut source_bytes: Vec<u64> = Vec::new();
@@ -540,6 +563,9 @@ fn run(
             Ok(plan) => {
                 total_entries += plan.entry_count().max(1);
                 total_bytes += plan.total_bytes;
+                item_progress |= !plan.dirs.is_empty()
+                    || !plan.symlinks.is_empty()
+                    || plan.files.iter().any(|(_, size)| *size == 0);
                 source_bytes.push(plan.total_bytes);
                 if fat_names {
                     // Paths as they will appear under the destination: a
@@ -609,6 +635,7 @@ fn run(
     set(&progress, |p| {
         p.entries_total = total_entries;
         p.bytes_total = total_bytes;
+        p.item_progress = item_progress || total_bytes == 0;
         p.message = match p.kind {
             JobKind::Move => "Moving…".into(),
             _ => "Copying…".into(),
@@ -1101,6 +1128,62 @@ mod publication_tests;
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn empty_copy_keeps_item_progress_outside_flushes() {
+        let root = tmp("empty-item-progress");
+        let source = root.join("source");
+        let dest_dir = root.join("destination");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&dest_dir).unwrap();
+        for name in ["a", "b"] {
+            fs::write(source.join(name), b"").unwrap();
+        }
+        let progress = Arc::new(Mutex::new(JobProgress::new("empty".into(), JobKind::Copy)));
+        assert!(!progress.lock().unwrap().writing_to_disk);
+        crate::engine::flush_tests::BEFORE.with(|hook| {
+            let progress = progress.clone();
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let snapshot = progress.lock().unwrap();
+                assert_eq!(snapshot.state, JobState::Running);
+                assert_eq!(snapshot.bytes_total, 0);
+                assert_eq!(snapshot.bytes_done, 0);
+                assert_eq!(snapshot.entries_total, 2);
+                assert!(snapshot.entries_done > 0);
+                assert!(snapshot.item_progress);
+                assert!(snapshot.writing_to_disk);
+                Ok(())
+            }));
+        });
+        crate::engine::publication_tests::at_publication({
+            let progress = progress.clone();
+            move || {
+                let snapshot = progress.lock().unwrap();
+                assert_eq!(snapshot.state, JobState::Running);
+                assert!(snapshot.item_progress);
+                assert!(!snapshot.writing_to_disk);
+            }
+        });
+        run(
+            Request::Copy {
+                sources: vec![source],
+                dest_dir,
+            },
+            ConflictPolicy::Ask,
+            Default::default(),
+            progress.clone(),
+            CancelToken::new(),
+            Arc::new(Mutex::new(crate::journal::Job::new("empty", JobKind::Copy))),
+            None,
+            None,
+        );
+        let snapshot = progress.lock().unwrap();
+        assert_eq!(snapshot.state, JobState::Confirmed);
+        assert_eq!(snapshot.entries_done, 2);
+        assert!(!snapshot.writing_to_disk);
+        assert!(crate::engine::flush_tests::BEFORE.with(|hook| hook.borrow().is_none()));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn job_reports_writing_until_flush_finishes() {
