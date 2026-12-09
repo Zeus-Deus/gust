@@ -26,6 +26,23 @@ Rectangle {
     }
     readonly property bool paused: active && !!job.paused
     readonly property bool writingToDisk: active && !!job.writing_to_disk
+    readonly property bool itemProgress: active && (!!job.item_progress || job.bytes_total <= 0)
+
+    function expireStopHint(clear) {
+        stopHintTimeout.clearHint = clear
+        stopHintTimeout.restart()
+    }
+
+    Timer {
+        id: stopHintTimeout
+        interval: 2000
+        property var clearHint: null
+        onTriggered: {
+            const clear = clearHint
+            clearHint = null
+            clear()
+        }
+    }
 
     // When the stop was asked for. A stop waits for the read or write in
     // flight, which on a dropped connection can take many seconds; counting
@@ -160,18 +177,20 @@ Rectangle {
                     if (!root.active)
                         return ""
                     var parts = []
-                    // Bytes when there are any worth counting; a batch of
-                    // empty files or folders is better told in items.
                     if (root.stopping)
                         return root.stoppingFor >= 2 ? qsTr("waiting %1 s").arg(root.stoppingFor) : ""
                     if (root.writingToDisk)
                         return ""
-                    if (root.job.paused)
-                        return root.job.bytes_text ? root.job.bytes_text + qsTr("  ·  paused") : qsTr("paused")
-                    if (root.job.bytes_text && root.job.state === "Running")
+                    if (!root.itemProgress && root.job.bytes_text && root.job.state === "Running")
                         parts.push(root.job.bytes_text)
                     else if (root.job.total > 0)
-                        parts.push(root.job.done + " / " + root.job.total + qsTr(" items"))
+                        parts.push(qsTr("%1 / %2 items")
+                                   .arg(Number(root.job.done).toLocaleString(Qt.locale(), "f", 0))
+                                   .arg(Number(root.job.total).toLocaleString(Qt.locale(), "f", 0)))
+                    if (root.job.paused) {
+                        parts.push(qsTr("paused"))
+                        return parts.join("  ·  ")
+                    }
                     if (root.job.speed) parts.push(root.job.speed)
                     if (root.job.eta) parts.push(root.job.eta)
                     if (root.job.refused > 0)
@@ -267,13 +286,10 @@ Rectangle {
                 width: {
                     if (!root.active || (root.job.total <= 0 && root.job.bytes_total <= 0))
                         return 0
-                    // Bytes are the honest measure WHILE running: one 4 GB
-                    // file among ten small ones is not 10 % of the work.
-                    // Once it has ended, show what actually landed — a
-                    // cancelled copy's partial file was removed, so the bar
-                    // must not stay 90 % full.
+                    // Item counts track transfers with entries that take no bytes.
+                    // After a transfer ends, they show how many items landed.
                     var running = root.job.state === "Running"
-                    var f = running && root.job.bytes_total > 0
+                    var f = running && !root.itemProgress
                             ? root.job.bytes_done / root.job.bytes_total
                             : (root.job.total > 0 ? root.job.done / root.job.total : 0)
                     f = Math.max(0, Math.min(1, f))

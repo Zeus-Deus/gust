@@ -835,11 +835,21 @@ fn write_stage(
         if cancel.checkpoint() {
             return Err(OpError::Cancelled);
         }
-        on_flush(true);
-        flush(|| rustix::fs::fsync(dst))?;
+        during_flush(on_flush, || flush(|| rustix::fs::fsync(dst)))?;
     }
     reader.finish()?;
     Ok(())
+}
+
+/// Keep the progress phase bounded to the durability call, even on failure.
+pub(crate) fn during_flush(
+    on_flush: &mut dyn FnMut(bool),
+    run: impl FnOnce() -> OpResult<()>,
+) -> OpResult<()> {
+    on_flush(true);
+    let result = run();
+    on_flush(false);
+    result
 }
 
 pub(crate) fn flush(run: impl FnOnce() -> rustix::io::Result<()>) -> OpResult<()> {

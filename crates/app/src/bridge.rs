@@ -971,6 +971,8 @@ pub mod qobject {
         #[qinvokable]
         fn cancel_job(self: Pin<&mut DirModel>);
         #[qinvokable]
+        fn job_stop_shortcut(self: Pin<&mut DirModel>, arm: bool) -> QString;
+        #[qinvokable]
         fn job_running(self: &DirModel) -> bool;
         /// Cancel was asked for and the worker has not stopped yet. It may be
         /// waiting on a slow drive or a remote call that has not returned.
@@ -11095,6 +11097,30 @@ impl qobject::DirModel {
         }
     }
 
+    fn job_stop_shortcut(mut self: Pin<&mut Self>, arm: bool) -> QString {
+        use gust_ops::journal::{JobKind, JobState};
+        let mut model = self.as_mut().rust_mut();
+        let Some(job) = model.job.as_mut() else {
+            return QString::default();
+        };
+        if !arm {
+            job.confirm_stop_shortcut(None);
+            return QString::default();
+        }
+        let snap = job.snapshot();
+        if job.cancel_requested() || !matches!(snap.state, JobState::Planned | JobState::Running) {
+            return QString::default();
+        }
+        if job.confirm_stop_shortcut(Some(std::time::Instant::now())) {
+            return QString::from("stop");
+        }
+        QString::from(if snap.kind == JobKind::Move {
+            "move"
+        } else {
+            "copy"
+        })
+    }
+
     fn poll_job(mut self: Pin<&mut Self>) -> QString {
         let Some(snap) = self.as_ref().job.as_ref().map(|j| j.snapshot()) else {
             return QString::default();
@@ -11121,13 +11147,13 @@ impl qobject::DirModel {
             let speed = r
                 .job_rate
                 .bytes_per_sec()
-                .filter(|_| running)
+                .filter(|_| running && snap.bytes_done < snap.bytes_total)
                 .map(gust_ops::rate::format_rate)
                 .unwrap_or_default();
             let eta = r
                 .job_rate
                 .eta_secs(snap.bytes_total.saturating_sub(snap.bytes_done))
-                .filter(|_| running && snap.bytes_total > 0)
+                .filter(|_| running && !snap.item_progress && snap.bytes_done < snap.bytes_total)
                 .map(gust_ops::rate::format_eta)
                 .unwrap_or_default();
             (speed, eta)
@@ -11137,7 +11163,7 @@ impl qobject::DirModel {
                 "{{\"id\":\"{}\",\"state\":\"{:?}\",\"done\":{},\"total\":{},",
                 "\"bytes_done\":{},\"bytes_total\":{},\"message\":\"{}\",\"refused\":{},",
                 "\"bytes_text\":\"{}\",\"speed\":\"{}\",\"eta\":\"{}\",\"stopping\":{},\"paused\":{},",
-                "\"writing_to_disk\":{}}}"
+                "\"writing_to_disk\":{},\"item_progress\":{}}}"
             ),
             esc(&snap.id),
             snap.state,
@@ -11161,6 +11187,7 @@ impl qobject::DirModel {
             stopping,
             paused,
             snap.writing_to_disk,
+            snap.item_progress,
         );
 
         if snap.is_finished() || snap.state == gust_ops::journal::JobState::Conflict {

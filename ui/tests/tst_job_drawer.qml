@@ -7,6 +7,7 @@ TestCase {
     name: "JobDrawer"
     width: 900
     height: 120
+    visible: true
     when: windowShown
 
     JobDrawer { id: drawer; width: 900 }
@@ -34,6 +35,20 @@ TestCase {
         compare(drawer.stateText, "Cancelled")
         compare(message(), "Cancelled — finished items were kept")
         compare(drawer.stoppingFor, 0)
+    }
+
+    function test_item_progress_for_empty_and_mixed_copies() {
+        const detail = findChild(drawer, "jobDetail")
+        const fill = findChild(drawer, "jobProgressFill")
+        for (const byteTotal of [0, 4194304]) {
+            drawer.job = snapshot({done: 12345, total: 150000, bytes_done: 0,
+                                   bytes_total: byteTotal, item_progress: true,
+                                   bytes_text: byteTotal > 0 ? "0 bytes of 4 MB" : ""})
+            compare(drawer.stateText, "Working")
+            compare(detail.text, Number(12345).toLocaleString(Qt.locale(), "f", 0) + " / "
+                                 + Number(150000).toLocaleString(Qt.locale(), "f", 0) + " items")
+            tryVerify(() => fill.visible && Math.abs(fill.width / fill.parent.width - 12345 / 150000) < 0.001)
+        }
     }
 
     function test_writes_at_full_bytes_show_flush_without_progress_or_eta() {

@@ -6,7 +6,7 @@
 
 use crate::anchor::{mount_id, resolve_parent, CopyMount, DirHandle, FileIdentity};
 use crate::engine::{
-    classify, copy_symlink_with_policy, flush, open_regular_source, stage_open_file,
+    classify, copy_symlink_with_policy, during_flush, flush, open_regular_source, stage_open_file,
     stage_regular_file_cached, BatchCopy, FileClass, OpError, OpResult, Staged,
 };
 use crate::journal::ConflictPolicy;
@@ -274,7 +274,6 @@ pub(crate) fn copy_tree_with_sources(
             }
             let (sd, sn) = resolve_parent(&src_root.join(rel))?;
             let (dd, dn) = resolve_parent(&out(rel))?;
-            on_flush(false);
             copy_symlink_with_policy(&sd, &sn, &dd, &dn, policy)?;
             done += 1;
             progress(done, total, bytes_done, plan.total_bytes);
@@ -382,12 +381,13 @@ impl CopyBatch {
 
     fn flush_names(&mut self, on_flush: &mut dyn FnMut(bool)) -> OpResult<()> {
         if !self.receipts.is_empty() {
-            on_flush(true);
-            if let Some(parent) = &self.published_parent {
-                flush(|| rustix::fs::fsync(parent.as_fd()))?;
-            } else {
-                flush(|| self.mount.as_ref().unwrap().sync())?;
-            }
+            during_flush(on_flush, || {
+                if let Some(parent) = &self.published_parent {
+                    flush(|| rustix::fs::fsync(parent.as_fd()))
+                } else {
+                    flush(|| self.mount.as_ref().unwrap().sync())
+                }
+            })?;
             self.release_receipts();
         }
         Ok(())
@@ -420,8 +420,9 @@ impl CopyBatch {
             }
             copy.reserve(claims)?;
         }
-        (progress.on_flush)(true);
-        claims.sync_records().map_err(OpError::Recovery)?;
+        during_flush(progress.on_flush, || {
+            claims.sync_records().map_err(OpError::Recovery)
+        })?;
 
         let mut confirmations = Vec::with_capacity(files.len());
         for (copy, _) in &mut files {
@@ -430,11 +431,15 @@ impl CopyBatch {
             }
             confirmations.push(copy.prepare(claims, mount, cancel)?);
         }
-        claims.sync_records().map_err(OpError::Recovery)?;
+        during_flush(progress.on_flush, || {
+            claims.sync_records().map_err(OpError::Recovery)
+        })?;
         for confirmation in confirmations {
             confirmation.publish().map_err(OpError::Recovery)?;
         }
-        claims.sync_names().map_err(OpError::Recovery)?;
+        during_flush(progress.on_flush, || {
+            claims.sync_names().map_err(OpError::Recovery)
+        })?;
 
         let mut first = 0;
         let mut bytes = 0u64;
@@ -442,7 +447,6 @@ impl CopyBatch {
         for next in 0..files.len() {
             let (copy, size) = &mut files[next];
             let planned_size = *size;
-            (progress.on_flush)(false);
             let written = copy.copy(cancel, &mut |written| progress.report_bytes(written));
             match written {
                 Ok(written) => bytes = bytes.saturating_add(written),
@@ -474,10 +478,9 @@ impl CopyBatch {
         if files.is_empty() {
             return Ok(());
         }
-        on_flush(true);
         // This barrier covers the new bytes and any previous batch's
         // directory entries on the same held mount.
-        flush(|| self.mount.as_ref().unwrap().sync())?;
+        during_flush(on_flush, || flush(|| self.mount.as_ref().unwrap().sync()))?;
         self.release_receipts();
         let parent = files[0].0.parent();
         if files
@@ -563,7 +566,6 @@ fn copy_tree_files(
             dest_parent = None;
             batch.copy(claims.as_ref(), cancel, progress)?;
             batch.flush_names(progress.on_flush)?;
-            (progress.on_flush)(false);
             let mut on_bytes = |written| {
                 (progress.progress)(
                     progress.done,
@@ -728,7 +730,6 @@ pub(crate) fn move_tree_with_sources(
             plan.refused.len()
         )));
     }
-    on_flush(true);
     // The per-file path flushes bytes. A move also needs all directory
     // entries to survive before it can delete the source.
     for rel in plan.dirs.iter().rev() {
@@ -742,14 +743,14 @@ pub(crate) fn move_tree_with_sources(
         };
         let dir = destination_dir(&dst_root.join(rel))?;
         crate::engine::require_move_durability(&dir)?;
-        flush(|| rustix::fs::fsync(dir.as_fd()))?;
+        during_flush(on_flush, || flush(|| rustix::fs::fsync(dir.as_fd())))?;
     }
     if classify(&source_stat) == FileClass::Directory {
         let root = dd.open_child_dir(&dn)?;
         crate::engine::require_move_durability(&root)?;
-        flush(|| rustix::fs::fsync(root.as_fd()))?;
+        during_flush(on_flush, || flush(|| rustix::fs::fsync(root.as_fd())))?;
     }
-    flush(|| rustix::fs::fsync(dd.as_fd()))?;
+    during_flush(on_flush, || flush(|| rustix::fs::fsync(dd.as_fd())))?;
     if cancel.checkpoint() {
         return Err(OpError::Cancelled);
     }

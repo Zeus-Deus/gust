@@ -4769,19 +4769,12 @@ Window {
                 win.sendToOtherPane(true); event.accepted = true; return
             case Qt.Key_Delete:
                 win.askTrash(); event.accepted = true; return
-            case Qt.Key_Escape:
-                // Escape unwinds one layer at a time: a running job first,
-                // then the selection, then the filter. The plan's mockup
-                // shows "esc cancel" against a transfer, and a keyboard user
-                // otherwise has no way to stop one.
-                //
-                // It cancels only THIS window's job — never a globally
-                // pressed Escape reaching some unrelated transfer.
-                //
+            case Qt.Key_Escape: {
                 // Quick Look comes first: it is the most recently opened
                 // thing, so Escape must close it before touching a job or
                 // the selection (DESIGN §6.9 rule 4).
                 if (quickLook.open) {
+                    dirModel.job_stop_shortcut(false)
                     quickLook.hide()
                     win.focusList()
                     win.qaDump("quicklook")
@@ -4790,17 +4783,13 @@ Window {
                 // Settings opened by mouse may not hold the keyboard yet;
                 // Escape still closes it rather than acting underneath.
                 if (settingsPanel.open) {
+                    dirModel.job_stop_shortcut(false)
                     settingsPanel.hide()
                     win.qaDump("settings-closed")
                     event.accepted = true; return
                 }
-                if (dirModel.job_running()) {
-                    dirModel.cancel_job()
-                    hints.message = qsTr("Cancelling…")
-                    win.qaDump("job-cancel")
-                    event.accepted = true; return
-                }
                 if (dirModel.clipboard_busy()) {
+                    dirModel.job_stop_shortcut(false)
                     dirModel.cancel_clip_paste()
                     hints.message = qsTr("Paste cancelled")
                     win.qaDump("clipboard-cancelled")
@@ -4810,27 +4799,50 @@ Window {
                         || (dirModel.sel_count() === 0 && dirModel.filter === ""
                             && !dirModel.finding && !filterBar.filterActive))) {
                     // Escape in an Open/Save dialog is Cancel, as everywhere.
+                    dirModel.job_stop_shortcut(false)
                     win.chooserCancel()
                     event.accepted = true; return
                 }
                 if (dirModel.finding) {
                     // Leaving search results returns to the folder the user
                     // was browsing, not to wherever a result happened to be.
+                    dirModel.job_stop_shortcut(false)
                     dirModel.find_clear()
                     win.qaDump("find-clear")
                     event.accepted = true; return
                 }
                 if (dirModel.sel_count() > 0) {
+                    dirModel.job_stop_shortcut(false)
                     dirModel.sel_clear()
                     win.qaDump("select")
                     event.accepted = true; return
                 }
                 if (filterBar.filterActive || dirModel.filter !== "") {
+                    dirModel.job_stop_shortcut(false)
                     filterInput.text = ""
                     dirModel.set_filter_text("")
                     filterBar.filterActive = false
                     hints.message = ""
                     win.qaDump("filter-cleared")
+                    event.accepted = true; return
+                }
+                if (dirModel.job_running()) {
+                    if (!event.isAutoRepeat) {
+                        const action = dirModel.job_stop_shortcut(true)
+                        if (action === "stop") {
+                            dirModel.cancel_job()
+                            hints.message = qsTr("Cancelling…")
+                            win.qaDump("job-cancel")
+                        } else if (action !== "") {
+                            const hint = action === "move" ? qsTr("Press Esc again to stop moving")
+                                                           : qsTr("Press Esc again to stop copying")
+                            hints.message = hint
+                            jobDrawer.expireStopHint(() => {
+                                if (hints.message === hint) hints.message = ""
+                            })
+                            win.qaDump("job-stop-hint")
+                        }
+                    }
                     event.accepted = true; return
                 }
                 // Last rung: abandon a pending copy or cut. Without this a
@@ -4843,6 +4855,7 @@ Window {
                     event.accepted = true; return
                 }
                 break
+            }
             case Qt.Key_F1:
                 win.showKeyMap()
                 event.accepted = true; return
