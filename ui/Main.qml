@@ -47,6 +47,7 @@ Window {
             onTabPathChanged: win.refreshTabLabels()
             onTabLabelChanged: win.refreshTabLabels()
             onLocationChanged: {
+                cancel_bookmark_connect()
                 if (clipboard_busy()) {
                     cancel_clip_paste()
                     hints.message = qsTr("Paste cancelled")
@@ -60,6 +61,11 @@ Window {
             }
             // Mounts and connections finish on a worker; every tab reports
             // here, so a result still lands if the user switched tabs.
+            onBookmarks_ready: (revision, rows) => {
+                if (revision !== win.bookmarkRevision) return
+                win.applyBookmarks(rows)
+                win.qaDump("bookmarks-ready")
+            }
             onPlace_done: (op, name, message) => win.placeDone(op, name, message, tabModel)
             onDelete_plan_ready: (plan) => {
                 if (win.deleteModel === tabModel) win.showDeletePlan(plan)
@@ -442,9 +448,40 @@ Window {
     // the next start or pin.
     property var bookmarkList: []
     property string bookmarkMenuPath: ""
-    function refreshBookmarks() {
-        try { win.bookmarkList = JSON.parse(dirModel.bookmarks_json()) }
+    property int bookmarkRevision: 0
+    function applyBookmarks(raw) {
+        try { win.bookmarkList = JSON.parse(raw) }
         catch (e) { win.bookmarkList = [] }
+    }
+    function refreshBookmarks() {
+        win.bookmarkRevision += 1
+        dirModel.request_bookmarks(win.bookmarkRevision)
+    }
+    function openNetworkBookmark(bookmark) {
+        const scheme = bookmark.scheme
+        if (scheme !== "sftp" && scheme !== "ssh" && scheme !== "smb") {
+            win.alertText = qsTr("Gust cannot open this kind of bookmark (%1).").arg(scheme)
+            win.qaDump("bookmark-unsupported")
+            return
+        }
+        if (!bookmark.uri) {
+            win.alertText = qsTr("This bookmark must have an address without embedded credentials.")
+            return
+        }
+        if (scheme === "smb") {
+            if (!/^smb:\/\/[^/]+\/.+/i.test(bookmark.uri)) {
+                win.alertText = qsTr("This SMB bookmark needs a server and share.")
+                return
+            }
+            const address = bookmark.uri.replace(/^(smb:\/\/)[^/]*@/i, "$1")
+            win.shareAddressEntered(address)
+            return
+        }
+        if (!win.requireSupport("ssh")) return
+        if (!win.beginPlaceFeedback("bookmark-connect", bookmark.label, qsTr("Connecting to %1…").arg(bookmark.label))) return
+        connectPanel.supportKey = "ssh"
+        const error = win.connectionOwner.bookmark_connect(bookmark.uri, bookmark.label)
+        if (error !== "") win.finishPlaceFeedback("bookmark-connect", bookmark.label, error, win.connectionOwner)
     }
 
     // --- settings --------------------------------------------------------
@@ -1299,6 +1336,7 @@ Window {
         }
         if (win.pendingTailnet && win.pendingTailnet.model === model) win.pendingTailnet = null
         if (win.connectionOwner !== model) return
+        model.cancel_bookmark_connect()
         const pending = connectPanel.operation
         if (pending) connectPanel.completeFeedback(pending.op, pending.name,
             qsTr("Its tab was closed; the outcome is unknown."))
@@ -3856,7 +3894,8 @@ Window {
                     win.qaDump("remote-menu")
                 }
                 devices: win.deviceList
-                bookmarks: win.bookmarkList
+                bookmarks: win.chooserMode === "" ? win.bookmarkList : win.bookmarkList.filter(b => !b.scheme)
+                onNetworkBookmarkChosen: (bookmark) => win.openNetworkBookmark(bookmark)
                 onDeviceChosen: (path, mounted) => win.openDevice(path, mounted)
                 onDeviceMenu: (path, mounted, encrypted, locked, x, y) => {
                     win.deviceMenuPath = path
@@ -4826,6 +4865,8 @@ Window {
             else win.runAction(a)
         }
         onClosed: {
+            if (win.connectionOwner && connectPanel.operation && connectPanel.operation.op === "bookmark-connect")
+                win.connectionOwner.cancel_bookmark_connect()
             win.finishShareOpen(false)
             win.focusList()
             win.qaDump("connect-closed")
@@ -5546,6 +5587,7 @@ Window {
             density: Tokens.density,
             spacingScale: Tokens.spacingScale,
             bookmarks: win.bookmarkList.map(b => b.label + "=" + b.path),
+            bookmarkAvailability: win.bookmarkList.map(b => b.exists === undefined ? null : b.exists),
             jobState: win.job ? win.job.state : "",
             jobBytes: win.job ? (win.job.bytes_text || "") : "",
             jobSpeed: win.job ? (win.job.speed || "") : "",

@@ -155,6 +155,7 @@ Rectangle {
     property var bookmarks: []
     /// Right-click on a bookmark: Main shows its menu (Remove).
     signal bookmarkMenu(string path, real x, real y)
+    signal networkBookmarkChosen(var bookmark)
     signal trashChosen()
     signal recentChosen()
 
@@ -370,8 +371,8 @@ Rectangle {
                 required property int index
                 required property var modelData
                 placeKey: "bookmark:" + index
-                icon: "bookmark"
-                dimmed: !modelData.exists
+                icon: modelData.scheme ? "computer" : "bookmark"
+                dimmed: modelData.exists === false
                 width: column.width
                 height: Tokens.rowHeight
                 hovered: bmMouse.containsMouse
@@ -383,7 +384,7 @@ Rectangle {
                     text: modelData.label
                     // A pinned folder that is gone (unplugged drive, deleted)
                     // is dimmed rather than hidden: it may come back.
-                    color: modelData.exists ? Tokens.foreground : Tokens.foregroundDim
+                    color: modelData.exists === false ? Tokens.foregroundDim : Tokens.foreground
                     font.family: Tokens.fontFamily
                     font.pixelSize: Tokens.fontBody
                     elide: Text.ElideRight
@@ -392,7 +393,7 @@ Rectangle {
                     receiver: root.model
                     anchors.fill: parent
                     z: 1
-                    path: modelData.exists ? modelData.path : ""
+                    path: modelData.exists === true ? modelData.path : ""
                     onHover: (t) => root.dragHover(t)
                     onLanded: (m, e) => root.dragLanded(m, e)
                 }
@@ -404,14 +405,18 @@ Rectangle {
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     preventStealing: true
                     onPressed: (mouse) => root.placePressed(mouse)
-                    onPositionChanged: (mouse) => root.placeMoved(bmMouse, mouse, modelData.exists ? modelData.path : "", modelData.label)
+                    onPositionChanged: (mouse) => root.placeMoved(bmMouse, mouse, modelData.exists === true ? modelData.path : "", modelData.label)
                     onReleased: (mouse) => root.placeReleased(bmMouse, mouse, modelData.path)
                     onCanceled: root.placeCanceled()
                     onClicked: (mouse) => {
                         if (root.placeSwallowClick) { root.placeSwallowClick = false; return }
                         if (mouse.button === Qt.RightButton) {
-                            const g = mapToItem(null, mouse.x, mouse.y)
-                            root.bookmarkMenu(modelData.path, g.x, g.y)
+                            if (!modelData.scheme) {
+                                const g = mapToItem(null, mouse.x, mouse.y)
+                                root.bookmarkMenu(modelData.path, g.x, g.y)
+                            }
+                        } else if (modelData.scheme) {
+                            root.networkBookmarkChosen(modelData)
                         } else {
                             root.placeChosen(modelData.path)
                         }

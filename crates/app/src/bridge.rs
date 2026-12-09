@@ -314,11 +314,15 @@ pub mod qobject {
         /// Answer other apps' Open/Save dialogs, or give them back.
         #[qinvokable]
         fn set_file_dialogs(self: &DirModel, on: bool) -> QString;
-        /// Bookmarks shared with the desktop (GTK format), as a JSON list of
-        /// label, path and exists. Only local folders; other entries in the
-        /// file are kept but not listed.
+        /// Publish GTK bookmark rows, followed by worker-checked availability.
         #[qinvokable]
-        fn bookmarks_json(self: &DirModel) -> QString;
+        fn request_bookmarks(self: Pin<&mut DirModel>, revision: u32);
+        #[qsignal]
+        fn bookmarks_ready(self: Pin<&mut DirModel>, revision: u32, rows: QString);
+        #[qinvokable]
+        fn bookmark_connect(self: Pin<&mut DirModel>, uri: QString, label: QString) -> QString;
+        #[qinvokable]
+        fn cancel_bookmark_connect(self: &DirModel);
         /// Pin a folder. Returns "" or why it could not be saved.
         #[qinvokable]
         fn bookmark_add(self: &DirModel, path: &QString) -> QString;
@@ -1191,6 +1195,7 @@ pub struct DirModelRust {
     delete_request_gen: u64,
     delete_request: Option<crate::trash_work::DeleteRequest>,
     trash_busy: bool,
+    bookmark_connect_cancel: gust_core::lister::CancelToken,
     trash_paths: Vec<PathBuf>,
     trash_list_gen: u64,
     trash_rows: Vec<crate::trash_work::ListedTrash>,
@@ -1383,6 +1388,7 @@ impl std::ops::Deref for DirModelRust {
 }
 impl Drop for DirModelRust {
     fn drop(&mut self) {
+        self.bookmark_connect_cancel.cancel();
         // Runtime retains the displayed owner until this GUI reference leaves.
         let empty = crate::projection::Frame::empty(self.key.clone());
         let old = std::mem::replace(&mut self.frame, empty);
@@ -1637,6 +1643,7 @@ impl DirModelRust {
             delete_request_gen: 0,
             delete_request: None,
             trash_busy: false,
+            bookmark_connect_cancel: Default::default(),
             trash_paths: Vec::new(),
             trash_list_gen: 0,
             trash_rows: Vec::new(),
@@ -3464,26 +3471,181 @@ impl qobject::DirModel {
         }
     }
 
-    fn bookmarks_json(&self) -> QString {
-        let Some(file) = gust_core::bookmarks::default_path() else {
-            return QString::from("[]");
+    fn request_bookmarks(self: Pin<&mut Self>, revision: u32) {
+        use gust_core::{bookmarks, mount_table};
+        use std::io::Read;
+
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return;
         };
-        let items: Vec<String> = gust_core::bookmarks::load(&file)
-            .into_iter()
-            .filter(|b| b.uri.is_none())
-            .map(|b| {
-                format!(
-                    "{{\"label\":{},\"path\":{},\"exists\":{}}}",
-                    Self::json_str(&b.display()),
-                    Self::json_str(&b.path.to_string_lossy()),
-                    // Never stat a network mount here (it can hang the
-                    // window); those are listed as present and a click
-                    // goes through the normal stall-guarded navigation.
-                    gust_core::stall::needs_probe(&b.path) || b.path.is_dir()
-                )
-            })
-            .collect();
-        QString::from(&format!("[{}]", items.join(",")))
+        let _ = std::thread::Builder::new()
+            .name("gust-bookmarks".into())
+            .spawn(move || {
+                let mut rows = Vec::new();
+                let mut local = Vec::new();
+                for bookmark in bookmarks::default_path()
+                    .map(|p| bookmarks::load(&p))
+                    .unwrap_or_default()
+                {
+                    if let Some((uri, label)) = bookmark.remote() {
+                        let (scheme, address) = uri.split_once(':').expect("validated bookmark scheme");
+                        let authority = address.trim_start_matches("//")
+                            .split(['/', '?', '#']).next().unwrap_or("");
+                        let host = authority.rsplit('@').next().unwrap_or("");
+                        let name = label.unwrap_or(if host.is_empty() { scheme } else { host });
+                        // A password-bearing URI stays in the GTK file only.
+                        let safe_uri = (!uri.chars().any(char::is_control)
+                            && !authority.split_once('@')
+                                .is_some_and(|(user, _)| user.contains(':') || user.contains('%'))
+                            && !address.contains(['?', '#'])).then_some(uri);
+                        rows.push(serde_json::json!({
+                            "label": name, "path": "", "scheme": scheme.to_ascii_lowercase(), "uri": safe_uri,
+                        }));
+                    } else if bookmark.uri.is_none() {
+                        local.push((rows.len(), bookmark.path.clone()));
+                        rows.push(serde_json::json!({
+                            "label": bookmark.display(), "path": bookmark.path.to_string_lossy(), "exists": null,
+                        }));
+                    }
+                }
+                let initial = serde_json::Value::Array(rows.clone()).to_string();
+                let _ = thread.queue(move |mut model| {
+                    model.as_mut().bookmarks_ready(revision, QString::from(&initial));
+                });
+                if local.is_empty() {
+                    return;
+                }
+                let mut bytes = Vec::new();
+                let mounts = std::fs::File::open("/proc/self/mountinfo").ok()
+                    .and_then(|file| file.take(mount_table::MAX_MOUNTINFO_BYTES as u64 + 1)
+                        .read_to_end(&mut bytes).ok())
+                    .and_then(|_| mount_table::MountInfo::parse(&bytes).ok());
+                if let Some(mounts) = mounts {
+                    for (index, path) in local {
+                        rows[index]["exists"] = serde_json::json!(bookmarks::directory_available(&path, &mounts));
+                    }
+                }
+                let rows = serde_json::Value::Array(rows).to_string();
+                let _ = thread.queue(move |mut model| {
+                    model.as_mut().bookmarks_ready(revision, QString::from(&rows));
+                });
+            });
+    }
+
+    fn bookmark_connect(mut self: Pin<&mut Self>, uri: QString, label: QString) -> QString {
+        use gust_remote::{helper::CallContext, mount, tailscale};
+
+        let uri = uri.to_string();
+        let Some((scheme, target)) = uri.split_once("://") else {
+            return QString::from("This SSH bookmark has an invalid address.");
+        };
+        let invalid = || QString::from("This SSH bookmark has an invalid address.");
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "sftp" | "ssh")
+            || target.contains(['?', '#'])
+            || target.chars().any(char::is_control)
+        {
+            return invalid();
+        }
+        let authority = target.split('/').next().unwrap_or("");
+        let path = target.strip_prefix(authority).unwrap_or("");
+        let (user, server) = match authority.split_once('@') {
+            Some((user, server)) if tailscale::safe_user(user) => (Some(user.to_string()), server),
+            Some(_) => return invalid(),
+            None => (None, authority),
+        };
+        let (host, port) = if let Some(ipv6) = server.strip_prefix('[') {
+            let Some((address, rest)) = ipv6.split_once(']') else {
+                return invalid();
+            };
+            if address.parse::<std::net::Ipv6Addr>().is_err() {
+                return invalid();
+            }
+            (
+                format!("[{address}]"),
+                if rest.is_empty() {
+                    None
+                } else {
+                    let Some(port) = rest.strip_prefix(':') else {
+                        return invalid();
+                    };
+                    Some(port)
+                },
+            )
+        } else {
+            let (host, port) = server
+                .split_once(':')
+                .map_or((server, None), |(h, p)| (h, Some(p)));
+            if !tailscale::safe_target(host) {
+                return invalid();
+            }
+            (host.to_string(), port)
+        };
+        let port = match port {
+            Some(port) => match port.parse::<u16>() {
+                Ok(port) if port != 0 => Some(port),
+                _ => return invalid(),
+            },
+            None => None,
+        };
+        let path = if path.is_empty() {
+            None
+        } else {
+            let Some(decoded) = gust_core::clipboard::uri_to_path(&format!("file://{path}")) else {
+                return invalid();
+            };
+            let Some(decoded) = decoded
+                .to_str()
+                .filter(|p| !p.chars().any(char::is_control))
+            else {
+                return invalid();
+            };
+            Some(decoded.to_string())
+        };
+        let mut hash = gust_core::hash::Sha256::new();
+        hash.update(uri.as_bytes());
+        let alias = format!("bookmark-{}", gust_core::hash::hex(&hash.finish()));
+        let mut spec = mount::RemoteSpec::new(&alias, host);
+        spec.user = user;
+        spec.port = port;
+        spec.remote_path = path;
+        let Some(mount_point) = mount::mount_point_for(&alias) else {
+            return invalid();
+        };
+        let label = label.to_string();
+        if self.as_ref().place_busy {
+            return QString::from("Another connection is still in progress.");
+        }
+        let cancel = gust_core::lister::CancelToken::new();
+        self.as_mut().rust_mut().bookmark_connect_cancel = cancel.clone();
+        self.place_op(
+            "bookmark-connect",
+            label.clone(),
+            format!("Connecting to {label}…"),
+            move || {
+                let context = CallContext {
+                    cancel: &cancel,
+                    timeout: std::time::Duration::from_secs(20),
+                };
+                match mount::mount_recovering_with_context(&spec, &mount_point, &context) {
+                    Ok(recovered) if !cancel.is_cancelled() => Self::opened(
+                        mount_point,
+                        format!("Connected to {label}"),
+                        &label,
+                        recovered,
+                    ),
+                    Ok(_) => PlaceOutcome::Failed(
+                        "Connection cancelled. Check whether the place is mounted before retrying."
+                            .into(),
+                    ),
+                    Err(error) => PlaceOutcome::Failed(error.message()),
+                }
+            },
+        );
+        QString::default()
+    }
+
+    fn cancel_bookmark_connect(&self) {
+        self.bookmark_connect_cancel.cancel();
     }
 
     fn bookmark_add(&self, path: &QString) -> QString {
