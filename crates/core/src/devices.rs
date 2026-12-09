@@ -533,7 +533,11 @@ fn sidebar_offers(
             };
             if matched {
                 matches = true;
-                protected.insert(i);
+                if system_target(target) {
+                    protected.insert(i);
+                } else {
+                    internal_in_use.insert(i);
+                }
                 if target == Path::new("/") {
                     root.insert(i);
                 }
@@ -1116,7 +1120,59 @@ mod tests {
     }
 
     #[test]
-    fn noauto_fstab_partition_stays_hidden_before_and_after_mounting() {
+    fn noauto_fstab_entries_keep_removable_and_optical_rows_visible() {
+        use serde_json::json;
+        let mut usb = partition("sda1", 1, "ext4", "usb");
+        usb["hotplug"] = json!(true);
+        let disc = json!({
+            "name": "sr0", "kname": "sr0", "path": "/dev/sr0", "type": "rom",
+            "fstype": "iso9660", "mountpoints": [null], "maj:min": "11:0",
+        });
+        let rows = observed_sidebar(
+            json!([disk("sda", json!([usb])), disc]),
+            b"UUID=usb /mnt/usb ext4 noauto,nofail,user 0 0\n/dev/sr0 /media/cdrom0 udf,iso9660 user,noauto 0 0\n",
+            b"1 0 0:1 / / rw - overlay overlay rw\n",
+            10,
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.device().name.as_str())
+                .collect::<Vec<_>>(),
+            ["sda1", "sr0"]
+        );
+    }
+
+    #[test]
+    fn fstab_root_and_home_stay_hidden_even_on_removable_drives() {
+        use serde_json::json;
+        let mut root = partition("sda1", 1, "btrfs", "root");
+        root["hotplug"] = json!(true);
+        let mut root_sibling = partition("sda2", 2, "ext4", "root-sibling");
+        root_sibling["hotplug"] = json!(true);
+        let mut home = partition("sdb1", 3, "btrfs", "home");
+        home["rm"] = json!(true);
+        let mut other = partition("sdc1", 4, "ext4", "other");
+        other["rm"] = json!(true);
+        let rows = observed_sidebar(
+            json!([
+                disk("sda", json!([root, root_sibling])),
+                disk("sdb", json!([home])),
+                disk("sdc", json!([other])),
+            ]),
+            b"UUID=root / btrfs defaults 0 0\nUUID=home /home btrfs defaults 0 0\n",
+            b"1 0 0:1 / / rw - btrfs /dev/sda1 rw\n2 1 0:2 / /home rw - btrfs /dev/sdb1 rw\n",
+            10,
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.device().name.as_str())
+                .collect::<Vec<_>>(),
+            ["sdc1"]
+        );
+    }
+
+    #[test]
+    fn internal_noauto_fstab_partition_stays_hidden_before_and_after_mounting() {
         use serde_json::json;
         let mut root = partition("nvme0n1p1", 1, "ext4", "root");
         root["mountpoints"] = json!(["/"]);
