@@ -75,6 +75,14 @@ Window {
             onTrash_list_ready: (items, message) => {
                 if (win.trashPanelModel === tabModel) trashPanel.applyList(items, message)
             }
+            onEmpty_trash_ready: (summary) => win.showEmptyTrashPlan(tabModel, summary)
+            onEmpty_trash_progress: (progress) => {
+                if (win.emptyTrashModel === tabModel && win.emptyTrashState === "running") {
+                    win.emptyTrashProgress = progress
+                    win.qaDump("empty-trash-progress")
+                }
+            }
+            onEmpty_trash_done: (message, error) => win.finishEmptyTrash(tabModel, message, error)
             onTrash_restore_done: (label, message) => {
                 if (message === "") hints.message = qsTr("Restored %1").arg(label)
                 if (win.trashPanelModel === tabModel) {
@@ -163,6 +171,7 @@ Window {
     }
 
     onClosing: (close) => {
+        if (confirm.visible && confirm.purpose === "empty-trash") confirm.close()
         // Running work is always settled first: its confirm (or the user's
         // choice not to wait) comes before anything else. Then preferences.
         const busy = win.closeNow ? [] : win.busyModels()
@@ -188,11 +197,18 @@ Window {
             win.qaDump("close-still-stopping")
             return
         }
-        const running = busy.filter(m => m.job_running() || m.sharing_busy)
+        const running = busy.filter(m => m.job_running() || m.sharing_busy || m === win.emptyTrashModel)
         const archiving = busy.some(m => m.archive_running())
         const permissions = busy.some(m => m.permissions_running())
         const trashing = busy.some(m => m.trash_busy)
         confirm.purpose = "close"
+        if (win.emptyTrashModel) {
+            confirm.open(qsTr("Empty Trash is still running"),
+                qsTr("Closing asks it to stop. Items already removed cannot be restored."),
+                qsTr("Stop and close"), true)
+            win.qaDump("close-blocked")
+            return
+        }
         if (busy.some(m => m.sharing_busy)) {
             confirm.open(qsTr("File sharing is still running"),
                 qsTr("Closing asks it to stop. Changes may already have been accepted."),
@@ -1958,7 +1974,11 @@ Window {
             // first, exactly as closing the window does.
             win.pendingCloseTab = i
             confirm.purpose = "closetab"
-            if (m.sharing_busy)
+            if (m === win.emptyTrashModel)
+                confirm.open(qsTr("Empty Trash is still running"),
+                    qsTr("Closing asks it to stop. Items already removed cannot be restored."),
+                    qsTr("Stop and close"), true)
+            else if (m.sharing_busy)
                 confirm.open(qsTr("File sharing is still running"),
                     qsTr("Closing asks it to stop. Changes may already have been accepted."),
                     qsTr("Stop and close"), true)
@@ -2377,7 +2397,7 @@ Window {
     /// What a dialog must not offer: a surface it cannot show (tabs, panes,
     /// Settings, panels) or a launch, when the job here is to pick.
     readonly property var chooserRefused: [
-        "settings", "trash-view", "recent", "new-tab", "open-tab", "bm-open-tab", "rp-open-tab",
+        "settings", "trash-view", "empty-trash", "recent", "new-tab", "open-tab", "bm-open-tab", "rp-open-tab",
         "open-other-pane", "split", "unsplit", "toggle-split", "send-copy", "send-move",
         "open-with", "run", "terminal", "open-admin", "cloud-setup", "device-share-here",
         "device-share-folder", "device-send", "device-sharing"
@@ -2597,6 +2617,7 @@ Window {
         }
         else if (a === "quicklook") win.toggleQuickLook()
         else if (a === "settings") win.openSettings()
+        else if (a === "empty-trash") win.askEmptyTrash()
         else if (a === "trash-view") {
             win.trashPanelModel = dirModel
             trashPanel.show()
@@ -3379,6 +3400,55 @@ Window {
         win.qaDump(permanent ? "delete-permanent" : "trashed")
     }
 
+    property var emptyTrashModel: null
+    property string emptyTrashState: ""
+    property string emptyTrashProgress: ""
+    function askEmptyTrash() {
+        if (win.emptyTrashModel || confirm.visible || win.chooserMode) return
+        if (!trashPanel.open) win.runAction("trash-view")
+        const owner = win.trashPanelModel
+        win.emptyTrashModel = owner
+        win.emptyTrashState = "preparing"
+        win.emptyTrashProgress = qsTr("Checking Trash…")
+        trashPanel.error = ""
+        const error = owner.request_empty_trash()
+        if (error !== "") win.finishEmptyTrash(owner, "", error)
+    }
+    function showEmptyTrashPlan(owner, raw) {
+        if (win.emptyTrashModel !== owner || win.emptyTrashState !== "preparing"
+                || confirm.visible || win.trashPanelModel !== owner) {
+            owner.cancel_empty_trash()
+            return
+        }
+        const scope = JSON.parse(raw)
+        win.emptyTrashState = "confirming"
+        confirm.purpose = "empty-trash"
+        const count = scope.items === 1 ? qsTr("1 item") : qsTr("%1 items").arg(scope.items)
+        const details = qsTr("%1 files and folders · %2 existing entries will be retained.")
+            .arg(scope.entries).arg(scope.retained)
+        confirm.open(qsTr("Empty Trash permanently?"),
+            qsTr("Permanently delete %1 from Trash? This cannot be undone.").arg(count) + "\n\n" + details,
+            qsTr("Empty Trash"), true)
+    }
+    function cancelEmptyTrash() {
+        if (!win.emptyTrashModel) return
+        win.emptyTrashState = "stopping"
+        win.emptyTrashProgress = qsTr("Stopping Empty Trash…")
+        win.emptyTrashModel.cancel_empty_trash()
+    }
+    function finishEmptyTrash(owner, message, error) {
+        if (win.emptyTrashModel !== owner) return
+        win.emptyTrashModel = null
+        win.emptyTrashState = ""
+        win.emptyTrashProgress = ""
+        if (win.trashPanelModel === owner) {
+            win.refreshTrashPanel()
+            trashPanel.operationResult = error || message
+        } else if (error) win.alertText = error
+        else if (message) hints.message = message
+        win.qaDump("empty-trash-finished")
+    }
+
     function refreshTrashPanel() {
         trashPanel.loading = true
         const error = win.trashPanelModel.request_trash_list()
@@ -3928,6 +3998,13 @@ Window {
                     win.qaDump("phone-menu")
                 }
                 onTrashChosen: win.runAction("trash-view")
+                onTrashMenu: (x, y) => {
+                    contextMenu.popup(x, y, [
+                        { label: qsTr("Open Trash"), hint: "", action: "trash-view" },
+                        { label: qsTr("Empty Trash…"), hint: "", action: "empty-trash", danger: true }
+                    ])
+                    win.qaDump("trash-menu")
+                }
                 onRecentChosen: win.runAction("recent")
                 onBookmarkMenu: (path, x, y) => {
                     win.bookmarkMenuPath = path
@@ -4903,7 +4980,12 @@ Window {
 
     TrashPanel {
         id: trashPanel
-        restoring: win.trashPanelModel ? !!win.trashPanelModel.trash_busy : false
+        restoring: win.trashPanelModel && win.trashPanelModel !== win.emptyTrashModel ? !!win.trashPanelModel.trash_busy : false
+        emptying: win.emptyTrashModel !== null
+        stopping: win.emptyTrashState === "stopping"
+        emptyProgress: win.emptyTrashProgress
+        onEmptyRequested: win.askEmptyTrash()
+        onCancelEmptyRequested: win.cancelEmptyTrash()
         onRestoreRequested: (token) => {
             if (win.trashPanelModel) trashPanel.error = win.trashPanelModel.trash_restore(token)
         }
@@ -4913,6 +4995,9 @@ Window {
             if (model) model.navigate_token(token)
         }
         onClosed: {
+            if (win.emptyTrashState === "confirming" && confirm.visible && confirm.purpose === "empty-trash")
+                confirm.close()
+            else if (win.emptyTrashState === "preparing") win.cancelEmptyTrash()
             win.trashPanelModel = null
             win.focusList()
             win.qaDump("trash-closed")
@@ -5115,7 +5200,10 @@ Window {
         preferCancel: purpose === "share-open"
         onVisibleChanged: win.qaDump("confirm")
         onClosed: {
+            if (confirm.purpose === "empty-trash" && win.emptyTrashState === "confirming")
+                win.cancelEmptyTrash()
             win.shareDialogClosed()
+            if (trashPanel.open && confirm.purpose === "empty-trash") trashPanel.refocus()
             // The keyboard returns to the panel the question was asked over;
             // focusList() leaves an open panel alone on purpose.
             if (confirm.purpose === "chooser-replace") chooserFooter.focusName()
@@ -5129,6 +5217,15 @@ Window {
             if (win.conflictQueue.length) Qt.callLater(win.drainConflicts)
         }
         onAccepted: {
+            if (confirm.purpose === "empty-trash") {
+                const model = win.emptyTrashModel
+                if (!model || win.emptyTrashState !== "confirming") return
+                win.emptyTrashState = "running"
+                win.emptyTrashProgress = qsTr("Emptying Trash…")
+                const error = model.confirm_empty_trash()
+                if (error !== "") win.finishEmptyTrash(model, "", error)
+                return
+            }
             if (confirm.purpose === "share-open") {
                 win.finishShareOpen(true)
                 return
@@ -5181,6 +5278,7 @@ Window {
                 if (!m) return
                 // Archive work has no cancel; it is only waited for.
                 if (m.job_running() || m.sharing_busy) m.cancel_job()
+                if (m === win.emptyTrashModel) win.cancelEmptyTrash()
                 // The tab stays, showing "Stopping", until its worker has
                 // actually stopped — the same wait the window close makes.
                 closeTabAfterCancel.wait(m)
@@ -5192,6 +5290,7 @@ Window {
                 // and close once each worker has actually stopped; whatever
                 // cleanup it manages is its own business, not promised here.
                 win.runningJobModels().forEach(m => m.cancel_job())
+                win.cancelEmptyTrash()
                 win.closing = true
                 win.qaDump("close-confirmed")
                 closeAfterCancel.start()
@@ -5227,6 +5326,10 @@ Window {
             win.qaDump("delete-confirmed")
         }
         onRejected: {
+            if (confirm.purpose === "empty-trash") {
+                win.cancelEmptyTrash()
+                return
+            }
             if (confirm.purpose === "share-open") {
                 win.finishShareOpen(false)
                 return
@@ -5577,6 +5680,9 @@ Window {
             recentItems: recentPanel.items.slice(0, 5).map(i => i.name + "|" + i.folder),
             trashItems: trashPanel.items.map(i => i.shown + "|" + i.from),
             trashError: trashPanel.error,
+            emptyTrashResult: trashPanel.operationResult,
+            emptyTrashState: win.emptyTrashState,
+            trashEmptyPoint: trashPanel.open ? trashPanel.emptyPoint() : null,
             settings: settingsPanel.s,
             prefsReady: win.prefsReady,
             prefsPending: win.prefsPending,

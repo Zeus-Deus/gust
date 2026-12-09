@@ -157,6 +157,7 @@ Rectangle {
     signal bookmarkMenu(string path, real x, real y)
     signal networkBookmarkChosen(var bookmark)
     signal trashChosen()
+    signal trashMenu(real x, real y)
     signal recentChosen()
 
     /// Removable devices the kernel reports. Refreshed by Main; never
@@ -174,6 +175,10 @@ Rectangle {
     /// Centre of each place row by label, in window coordinates (qa).
     function placePoints() {
         const out = {}
+        if (trashPlace.visible) {
+            const point = trashPlace.mapToItem(null, trashPlace.width / 2, trashPlace.height / 2)
+            out["Trash"] = [Math.round(point.x), Math.round(point.y)]
+        }
         for (let i = 0; i < placeRepeater.count; i++) {
             const it = placeRepeater.itemAt(i)
             if (!it) continue
@@ -328,6 +333,7 @@ Rectangle {
 
         // Trash: what was deleted, and a way back.
         PlaceRow {
+            id: trashPlace
             placeKey: "trash"
             visible: !root.picker
             icon: "trash"
@@ -347,7 +353,13 @@ Rectangle {
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.trashChosen()
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onClicked: (mouse) => {
+                    if (mouse.button === Qt.RightButton) {
+                        const point = mapToItem(null, mouse.x, mouse.y)
+                        root.trashMenu(point.x, point.y)
+                    } else root.trashChosen()
+                }
             }
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Open the Trash")

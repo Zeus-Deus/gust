@@ -3871,6 +3871,13 @@ same-user mutation inside a newly created private namespace.
 
 ## 7.6 Confirmed Empty Trash
 
+The Trash panel and sidebar menu use the same confirmation and worker. The
+window holds an opaque plan owner, reports progress and provides cancellation
+while retaining the worker through its terminal acknowledgement. The
+irreversible job retains the journal record and the worker owns the History
+lock. Private UI tests admit only their synthetic Trash inventory.
+
+
 `trash::prepare_empty(locations, cancel)` runs on a worker over the complete
 explicit location scope from checked mount discovery, never visible/cache rows.
 It returns an opaque plan with memory-only summary/cache accounting. Aggregate

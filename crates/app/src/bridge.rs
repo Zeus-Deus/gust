@@ -235,6 +235,18 @@ pub mod qobject {
         fn reveal(self: Pin<&mut DirModel>, path: &QString);
         #[qinvokable]
         fn request_trash_list(self: Pin<&mut DirModel>) -> QString;
+        #[qinvokable]
+        fn request_empty_trash(self: Pin<&mut DirModel>) -> QString;
+        #[qinvokable]
+        fn cancel_empty_trash(self: Pin<&mut DirModel>);
+        #[qinvokable]
+        fn confirm_empty_trash(self: Pin<&mut DirModel>) -> QString;
+        #[qsignal]
+        fn empty_trash_ready(self: Pin<&mut DirModel>, summary: QString);
+        #[qsignal]
+        fn empty_trash_progress(self: Pin<&mut DirModel>, progress: QString);
+        #[qsignal]
+        fn empty_trash_done(self: Pin<&mut DirModel>, message: QString, error: QString);
         #[qsignal]
         fn trash_list_ready(self: Pin<&mut DirModel>, items: QString, message: QString);
         #[qinvokable]
@@ -1197,6 +1209,8 @@ pub struct DirModelRust {
     delete_request_gen: u64,
     delete_request: Option<crate::trash_work::DeleteRequest>,
     trash_busy: bool,
+    empty_trash_cancel: gust_core::lister::CancelToken,
+    empty_trash_plan: Option<gust_ops::trash::EmptyTrashPlan>,
     bookmark_connect_cancel: gust_core::lister::CancelToken,
     trash_paths: Vec<PathBuf>,
     trash_list_gen: u64,
@@ -1393,6 +1407,7 @@ impl std::ops::Deref for DirModelRust {
 impl Drop for DirModelRust {
     fn drop(&mut self) {
         self.bookmark_connect_cancel.cancel();
+        self.empty_trash_cancel.cancel();
         self.device_action_cancel.cancel();
         // Runtime retains the displayed owner until this GUI reference leaves.
         let empty = crate::projection::Frame::empty(self.key.clone());
@@ -1648,6 +1663,8 @@ impl DirModelRust {
             delete_request_gen: 0,
             delete_request: None,
             trash_busy: false,
+            empty_trash_cancel: Default::default(),
+            empty_trash_plan: None,
             bookmark_connect_cancel: Default::default(),
             trash_paths: Vec::new(),
             trash_list_gen: 0,
@@ -2914,6 +2931,167 @@ impl qobject::DirModel {
             });
         if started.is_err() {
             return QString::from("Could not open Trash just now.");
+        }
+        QString::default()
+    }
+
+    fn request_empty_trash(mut self: Pin<&mut Self>) -> QString {
+        use gust_ops::trash::{existing_locations, prepare_empty, TrashDir};
+        if self.as_ref().trash_busy || self.as_ref().job.is_some() {
+            return QString::from("Another file operation is still running.");
+        }
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return QString::from("Could not prepare Empty Trash.");
+        };
+        let cancel = gust_core::lister::CancelToken::new();
+        self.as_mut().rust_mut().empty_trash_cancel = cancel.clone();
+        let started = std::thread::Builder::new().name("gust-prepare-empty-trash".into()).spawn(move || {
+            let result = existing_locations(TrashDir::home().as_ref()).map_err(|e| e.to_string()).and_then(|locations| {
+                let paths = locations.iter().map(|location| location.trash.root().to_path_buf()).collect::<Vec<_>>();
+                let plan = prepare_empty(&locations, &cancel).map_err(|e| e.to_string())?;
+                Ok((plan, paths))
+            });
+            let _ = thread.queue(move |mut model| {
+                if cancel.is_cancelled() {
+                    model.as_mut().end_trash_work();
+                    model.as_mut().empty_trash_done(QString::default(), QString::default());
+                    return;
+                }
+                match result {
+                    Ok((plan, paths)) => {
+                        let summary = plan.summary();
+                        if summary.items == 0 {
+                            model.as_mut().end_trash_work();
+                            model.as_mut().empty_trash_done(QString::from("There are no items ready to empty."), QString::default());
+                            return;
+                        }
+                        model.as_mut().rust_mut().trash_paths = paths;
+                        model.as_mut().rust_mut().empty_trash_plan = Some(plan);
+                        let json = serde_json::json!({"items": summary.items, "entries": summary.data_entries, "retained": summary.retained_entries});
+                        model.as_mut().empty_trash_ready(QString::from(&json.to_string()));
+                    }
+                    Err(error) => {
+                        model.as_mut().end_trash_work();
+                        model.as_mut().empty_trash_done(QString::default(), QString::from(&error));
+                    }
+                }
+            });
+        });
+        if started.is_err() {
+            return QString::from("Could not prepare Empty Trash.");
+        }
+        self.as_mut().begin_trash_work(Vec::new());
+        QString::default()
+    }
+
+    fn cancel_empty_trash(mut self: Pin<&mut Self>) {
+        self.as_ref().empty_trash_cancel.cancel();
+        if self.as_mut().rust_mut().empty_trash_plan.take().is_some() {
+            self.as_mut().end_trash_work();
+            self.as_mut()
+                .empty_trash_done(QString::default(), QString::default());
+        }
+    }
+
+    fn confirm_empty_trash(mut self: Pin<&mut Self>) -> QString {
+        use gust_ops::{
+            history::History,
+            journal::{Job, JobKind, JobState},
+            trash::{EmptyTrashFailure, EmptyTrashPhase},
+        };
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            self.as_mut().cancel_empty_trash();
+            return QString::from("Could not start Empty Trash.");
+        };
+        let Some(plan) = self.as_mut().rust_mut().empty_trash_plan.take() else {
+            return QString::from("The Empty Trash confirmation expired.");
+        };
+        let cancel = self.as_ref().empty_trash_cancel.clone();
+        let paths = self.as_ref().trash_paths.clone();
+        let started = std::thread::Builder::new()
+            .name("gust-empty-trash".into())
+            .spawn(move || {
+                let result = (|| {
+                    if cancel.is_cancelled() {
+                        return Ok(String::from("Empty Trash cancelled."));
+                    }
+                    let journal =
+                        Self::production_journal().ok_or("Trash history is unavailable.")?;
+                    let mut history = History::open(journal.path().with_file_name("history.json"))
+                        .map_err(|e| e.to_string())?;
+                    let id = format!(
+                        "empty-trash-{}-{}",
+                        std::process::id(),
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos()
+                    );
+                    let mut marker = Job::new(id, JobKind::DeletePermanent);
+                    marker.planned = paths;
+                    marker.state = JobState::Running;
+                    journal.record(&marker).map_err(|e| e.to_string())?;
+
+                    let mut sent = None;
+                    let result =
+                        plan.confirm_irreversible()
+                            .execute(&mut history, &cancel, |progress| {
+                                let now = std::time::Instant::now();
+                                if progress.phase == EmptyTrashPhase::Finished
+                                    || sent.is_none_or(|last| {
+                                        now.duration_since(last)
+                                            >= std::time::Duration::from_millis(100)
+                                    })
+                                {
+                                    sent = Some(now);
+                                    let _ = thread.queue(move |mut model| {
+                                        let text = format!(
+                                            "{} of {} items · {} of {} files and folders",
+                                            progress.outcome.items_completed,
+                                            progress.total_items,
+                                            progress.outcome.removed.total(),
+                                            progress.total_data_entries
+                                        );
+                                        model.as_mut().empty_trash_progress(QString::from(&text));
+                                    });
+                                }
+                            });
+                    marker.state = match &result {
+                        Ok(_) => JobState::Confirmed,
+                        Err(error) if error.reason == EmptyTrashFailure::Cancelled => {
+                            JobState::Cancelled
+                        }
+                        Err(_) => JobState::Failed,
+                    };
+                    let record_error = journal.record(&marker).err();
+                    match result {
+                        Ok(outcome) if record_error.is_none() => Ok(format!(
+                            "Emptied {}. Retained {} existing entries and {} recovery records.",
+                            count_items(outcome.items_completed),
+                            outcome.retained_entries,
+                            outcome.information_retained
+                        )),
+                        Ok(outcome) => Err(format!(
+                            "Emptied {}, but could not save the final history record.",
+                            count_items(outcome.items_completed)
+                        )),
+                        Err(error) => Err(error.to_string()),
+                    }
+                })();
+                let _ = thread.queue(move |mut model| {
+                    model.as_mut().end_trash_work();
+                    let (message, error) = match result {
+                        Ok(message) => (message, String::new()),
+                        Err(error) => (String::new(), error),
+                    };
+                    model
+                        .as_mut()
+                        .empty_trash_done(QString::from(&message), QString::from(&error));
+                });
+            });
+        if started.is_err() {
+            self.as_mut().end_trash_work();
+            return QString::from("Could not start Empty Trash.");
         }
         QString::default()
     }
