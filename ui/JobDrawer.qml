@@ -25,6 +25,7 @@ Rectangle {
         return [Math.round(p.x), Math.round(p.y)]
     }
     readonly property bool paused: active && !!job.paused
+    readonly property bool writingToDisk: active && !!job.writing_to_disk
 
     // When the stop was asked for. A stop waits for the read or write in
     // flight, which on a dropped connection can take many seconds; counting
@@ -55,6 +56,8 @@ Rectangle {
             return ""
         if (root.job.stopping)
             return qsTr("Stopping")
+        if (root.writingToDisk)
+            return qsTr("Writing to disk…")
         if (root.job.paused)
             return qsTr("Paused")
         switch (root.job.state) {
@@ -104,13 +107,19 @@ Rectangle {
             Text {
                 textFormat: Text.PlainText
                 id: stateText
+                objectName: "jobPhase"
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.stateText
                 color: root.stateColour
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontSmall
                 font.bold: true
-                width: Math.round(96 * Tokens.spacingScale)
+                width: {
+                    const base = Math.round(96 * Tokens.spacingScale)
+                    if (root.writingToDisk && !root.stopping)
+                        return Math.max(base, Math.min(implicitWidth, detailText.x - Tokens.spaceLg))
+                    return base
+                }
                 elide: Text.ElideRight
             }
 
@@ -119,6 +128,7 @@ Rectangle {
                 id: messageText
                 objectName: "jobMessage"
                 anchors.left: stateText.right
+                anchors.leftMargin: root.writingToDisk && !root.stopping ? Tokens.spaceSm : 0
                 anchors.right: detailText.left
                 anchors.rightMargin: Tokens.spaceLg
                 anchors.verticalCenter: parent.verticalCenter
@@ -154,6 +164,8 @@ Rectangle {
                     // empty files or folders is better told in items.
                     if (root.stopping)
                         return root.stoppingFor >= 2 ? qsTr("waiting %1 s").arg(root.stoppingFor) : ""
+                    if (root.writingToDisk)
+                        return ""
                     if (root.job.paused)
                         return root.job.bytes_text ? root.job.bytes_text + qsTr("  ·  paused") : qsTr("paused")
                     if (root.job.bytes_text && root.job.state === "Running")
@@ -242,10 +254,13 @@ Rectangle {
         Rectangle {
             width: parent.width
             height: Math.max(3, Math.round(4 * Tokens.spacingScale))
+            opacity: root.writingToDisk ? 0 : 1
             color: Tokens.backgroundDark
             radius: Tokens.radius
 
             Rectangle {
+                objectName: "jobProgressFill"
+                visible: !root.writingToDisk
                 height: parent.height
                 radius: parent.radius
                 color: root.stateColour
