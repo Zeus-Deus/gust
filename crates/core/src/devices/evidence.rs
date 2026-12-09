@@ -18,6 +18,7 @@ pub struct DeviceNumber {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceEvidenceOrigin {
     LsblkKernelSysfsV1,
+    SidebarKernelSysfsV1,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +47,7 @@ impl std::fmt::Display for DeviceEvidenceUnavailable {
 pub struct KernelBlockInstance {
     number: DeviceNumber,
     disk_sequence: NonZeroU64,
+    partition_identity: Option<(u64, u64)>,
 }
 impl KernelBlockInstance {
     pub fn number(&self) -> DeviceNumber {
@@ -103,10 +105,15 @@ pub struct DeviceObservation {
     // Kept even when a child has insufficient evidence. Revalidation never uses
     // the display path to find a replacement for the retained source number.
     source_number: Option<DeviceNumber>,
+    internal: bool,
+    cleartext_kernel_path: Option<String>,
 }
 impl DeviceObservation {
     pub fn device(&self) -> &Device {
         &self.device
+    }
+    pub fn is_internal(&self) -> bool {
+        self.internal
     }
     pub fn evidence(&self) -> &DeviceEvidence {
         &self.evidence
@@ -121,18 +128,32 @@ pub enum DeviceRevalidation {
 }
 
 #[derive(Default)]
-struct KernelMetadata {
+struct KernelMetadata<const SIDEBAR: bool> {
     kname: Option<String>,
     number: Option<String>,
     disk_sequence: Option<u64>,
-    seen: u8,
+    sidebar: SidebarMetadata,
+    seen: u16,
 }
-impl MetadataFields for KernelMetadata {
+#[derive(Default)]
+pub(super) struct SidebarMetadata {
+    pub(super) mountpoints: Option<Vec<Option<String>>>,
+    pub(super) parttype: Option<String>,
+    pub(super) uuid: Option<String>,
+    pub(super) partuuid: Option<String>,
+    pub(super) partlabel: Option<String>,
+}
+impl<const SIDEBAR: bool> MetadataFields for KernelMetadata<SIDEBAR> {
     fn field<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<bool, A::Error> {
         let (bit, name) = match key {
             "kname" => (1, "kname"),
             "maj:min" => (2, "maj:min"),
             "disk-seq" => (4, "disk-seq"),
+            "mountpoints" if SIDEBAR => (8, "mountpoints"),
+            "parttype" if SIDEBAR => (16, "parttype"),
+            "uuid" if SIDEBAR => (32, "uuid"),
+            "partuuid" if SIDEBAR => (64, "partuuid"),
+            "partlabel" if SIDEBAR => (128, "partlabel"),
             _ => return Ok(false),
         };
         if self.seen & bit != 0 {
@@ -142,17 +163,76 @@ impl MetadataFields for KernelMetadata {
         match name {
             "kname" => self.kname = map.next_value()?,
             "maj:min" => self.number = map.next_value()?,
-            _ => self.disk_sequence = map.next_value()?,
+            "disk-seq" => self.disk_sequence = map.next_value()?,
+            "mountpoints" => {
+                self.sidebar.mountpoints = Some(map.next_value::<Option<_>>()?.unwrap_or_default())
+            }
+            "parttype" => self.sidebar.parttype = map.next_value()?,
+            "uuid" => self.sidebar.uuid = map.next_value()?,
+            "partuuid" => self.sidebar.partuuid = map.next_value()?,
+            _ => self.sidebar.partlabel = map.next_value()?,
         }
         Ok(true)
     }
 }
-struct Row {
-    block: RawBlock,
-    parent: Option<usize>,
-    kname: Option<String>,
-    number: Option<DeviceNumber>,
+pub(super) struct Row {
+    pub(super) block: RawBlock,
+    pub(super) parent: Option<usize>,
+    pub(super) kname: Option<String>,
+    pub(super) number: Option<DeviceNumber>,
+    pub(super) sidebar: SidebarMetadata,
+    kernel_path: Option<String>,
     instance: Option<KernelBlockInstance>,
+}
+
+fn parse_rows<const SIDEBAR: bool>(
+    json: &str,
+    partition_identity: impl Fn(DeviceNumber) -> Option<(NonZeroU64, (u64, u64))>,
+    kernel_path: impl Fn(DeviceNumber) -> Option<String>,
+) -> Result<Vec<Row>, LsblkParseError> {
+    parse_inventory::<KernelMetadata<SIDEBAR>>(json)?
+        .into_iter()
+        .map(|row| {
+            let number = row
+                .metadata
+                .number
+                .as_deref()
+                .map(parse_number)
+                .transpose()?;
+            let instance = number.and_then(|number| {
+                let reported = row.metadata.disk_sequence.and_then(NonZeroU64::new);
+                let partition = if SIDEBAR && row.block.kind == "part" {
+                    partition_identity(number)
+                } else {
+                    None
+                };
+                if let Some((seq, _)) = partition {
+                    if reported.is_some_and(|reported| reported != seq) {
+                        return None;
+                    }
+                }
+                Some(KernelBlockInstance {
+                    number,
+                    disk_sequence: reported.or(partition.map(|(seq, _)| seq))?,
+                    partition_identity: partition.map(|(_, id)| id),
+                })
+            });
+            let kernel_path = if SIDEBAR && row.block.kind == "crypt" {
+                number.and_then(&kernel_path)
+            } else {
+                None
+            };
+            Ok(Row {
+                kernel_path,
+                block: row.block,
+                parent: row.parent,
+                kname: row.metadata.kname.filter(|s| !s.is_empty()),
+                number,
+                instance,
+                sidebar: row.metadata.sidebar,
+            })
+        })
+        .collect()
 }
 
 /// The entire report is validated before offerable rows are projected. `None`
@@ -162,36 +242,35 @@ pub fn parse_lsblk_evidence_checked(
     json: &str,
     origin: Option<DeviceEvidenceOrigin>,
 ) -> Result<Vec<DeviceObservation>, LsblkParseError> {
-    let rows = parse_inventory::<KernelMetadata>(json)?
-        .into_iter()
-        .map(|row| {
-            let number = row
-                .metadata
-                .number
-                .as_deref()
-                .map(parse_number)
-                .transpose()?;
-            let instance = number
-                .zip(row.metadata.disk_sequence.and_then(NonZeroU64::new))
-                .map(|(number, disk_sequence)| KernelBlockInstance {
-                    number,
-                    disk_sequence,
-                });
-            Ok(Row {
-                block: row.block,
-                parent: row.parent,
-                kname: row.metadata.kname.filter(|s| !s.is_empty()),
-                number,
-                instance,
-            })
-        })
-        .collect::<Result<Vec<_>, LsblkParseError>>()?;
-    let index = Index::new(&rows);
-    Ok(rows
-        .iter()
+    let rows = parse_rows::<false>(json, |_| None, |_| None)?;
+    Ok(project(&rows, origin, |_, row| is_offerable(&row.block)))
+}
+
+pub(super) fn sidebar_observations(
+    json: &str,
+    partition_identity: impl Fn(DeviceNumber) -> Option<(NonZeroU64, (u64, u64))>,
+    kernel_path: impl Fn(DeviceNumber) -> Option<String>,
+    policy: impl FnOnce(&[Row]) -> Vec<bool>,
+) -> Result<Vec<DeviceObservation>, LsblkParseError> {
+    let rows = parse_rows::<true>(json, partition_identity, kernel_path)?;
+    let offers = policy(&rows);
+    Ok(project(
+        &rows,
+        Some(DeviceEvidenceOrigin::SidebarKernelSysfsV1),
+        |i, _| offers[i],
+    ))
+}
+
+fn project(
+    rows: &[Row],
+    origin: Option<DeviceEvidenceOrigin>,
+    offerable: impl Fn(usize, &Row) -> bool,
+) -> Vec<DeviceObservation> {
+    let index = Index::new(rows);
+    rows.iter()
         .enumerate()
-        .filter(|(_, row)| is_offerable(&row.block))
-        .map(|(i, row)| {
+        .filter(|(i, row)| offerable(*i, row))
+        .filter_map(|(i, row)| {
             let mut device = to_device(&row.block);
             let child = if device.encrypted {
                 index.child(i)
@@ -206,13 +285,24 @@ pub fn parse_lsblk_evidence_checked(
                 .binding(i, child, origin)
                 .map(DeviceEvidence::Available)
                 .unwrap_or_else(DeviceEvidence::Unavailable);
-            DeviceObservation {
+            if origin == Some(DeviceEvidenceOrigin::SidebarKernelSysfsV1)
+                && !is_offerable(&row.block)
+                && matches!(evidence, DeviceEvidence::Unavailable(_))
+            {
+                return None;
+            }
+            Some(DeviceObservation {
                 device: Box::new(device),
                 evidence,
                 source_number: row.number,
-            }
+                internal: !is_offerable(&row.block),
+                cleartext_kernel_path: child
+                    .ok()
+                    .flatten()
+                    .and_then(|i| rows[i].kernel_path.clone()),
+            })
         })
-        .collect())
+        .collect()
 }
 
 fn parse_number(text: &str) -> Result<DeviceNumber, LsblkParseError> {
@@ -275,14 +365,13 @@ impl<'a> Index<'a> {
         missing: DeviceEvidenceUnavailable,
     ) -> Result<KernelBlockInstance, DeviceEvidenceUnavailable> {
         let row = &self.rows[i];
-        // lsblk can inherit the containing gendisk's sequence for a partition.
-        // That token survives partition removal/recreation and cannot prove its
-        // own lifetime, even when all reported fields are positive and unique.
-        if row.block.kind == "part" {
-            return Err(missing);
-        }
         let name = row.kname.as_deref().ok_or(missing)?;
         let instance = row.instance.ok_or(missing)?;
+        // A partition can inherit its containing disk's sequence. Require its
+        // own sysfs directory identity from the sidebar capture.
+        if row.block.kind == "part" && instance.partition_identity.is_none() {
+            return Err(missing);
+        }
         if self.names.get(name) != Some(&1)
             || self.numbers.get(&instance.number) != Some(&1)
             || self.paths.get(row.block.path.as_str()) != Some(&1)
@@ -387,9 +476,9 @@ pub fn revalidate_device(
 
 /// Caller must have an actually successful accepted unlock of this retained
 /// selection. This is the sole intentional no-child -> child transition; the
-/// successful returned locator must equal the captured child's PATH exactly.
-/// Revalidate this fresh binding again before mount/navigation. An unproved
-/// alias refuses without I/O, canonicalization or an invented /dev/KNAME path.
+/// successful returned locator must equal the captured child's PATH or the
+/// sidebar capture's kernel-reported DEVNAME. Revalidate this fresh binding
+/// again before mount/navigation. Unproved aliases refuse.
 pub fn bind_cleartext_after_unlock(
     expected: &DeviceObservation,
     current: &[DeviceObservation],
@@ -409,7 +498,8 @@ pub fn bind_cleartext_after_unlock(
             return Err(DeviceEvidenceUnavailable::MissingCleartextInstance);
         }
         if returned_locator.is_empty()
-            || fresh.device.cleartext.as_deref() != Some(returned_locator)
+            || (fresh.device.cleartext.as_deref() != Some(returned_locator)
+                && fresh.cleartext_kernel_path.as_deref() != Some(returned_locator))
         {
             return Err(DeviceEvidenceUnavailable::UnverifiedLocator);
         }

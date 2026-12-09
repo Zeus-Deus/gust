@@ -239,6 +239,18 @@ pub mod qobject {
         fn reveal(self: Pin<&mut DirModel>, path: &QString);
         #[qinvokable]
         fn request_trash_list(self: Pin<&mut DirModel>) -> QString;
+        #[qinvokable]
+        fn request_empty_trash(self: Pin<&mut DirModel>) -> QString;
+        #[qinvokable]
+        fn cancel_empty_trash(self: Pin<&mut DirModel>);
+        #[qinvokable]
+        fn confirm_empty_trash(self: Pin<&mut DirModel>) -> QString;
+        #[qsignal]
+        fn empty_trash_ready(self: Pin<&mut DirModel>, summary: QString);
+        #[qsignal]
+        fn empty_trash_progress(self: Pin<&mut DirModel>, progress: QString);
+        #[qsignal]
+        fn empty_trash_done(self: Pin<&mut DirModel>, message: QString, error: QString);
         #[qsignal]
         fn trash_list_ready(self: Pin<&mut DirModel>, items: QString, message: QString);
         #[qinvokable]
@@ -320,11 +332,15 @@ pub mod qobject {
         /// Answer other apps' Open/Save dialogs, or give them back.
         #[qinvokable]
         fn set_file_dialogs(self: &DirModel, on: bool) -> QString;
-        /// Bookmarks shared with the desktop (GTK format), as a JSON list of
-        /// label, path and exists. Only local folders; other entries in the
-        /// file are kept but not listed.
+        /// Publish GTK bookmark rows, followed by worker-checked availability.
         #[qinvokable]
-        fn bookmarks_json(self: &DirModel) -> QString;
+        fn request_bookmarks(self: Pin<&mut DirModel>, revision: u32);
+        #[qsignal]
+        fn bookmarks_ready(self: Pin<&mut DirModel>, revision: u32, rows: QString);
+        #[qinvokable]
+        fn bookmark_connect(self: Pin<&mut DirModel>, uri: QString, label: QString) -> QString;
+        #[qinvokable]
+        fn cancel_bookmark_connect(self: &DirModel);
         /// Pin a folder. Returns "" or why it could not be saved.
         #[qinvokable]
         fn bookmark_add(self: &DirModel, path: &QString) -> QString;
@@ -512,6 +528,29 @@ pub mod qobject {
         /// Is the row something Gust would offer to extract?
         #[qinvokable]
         fn row_is_archive(self: &DirModel, row: i32) -> bool;
+        #[qinvokable]
+        fn share_server(self: &DirModel, address: QString) -> QString;
+        #[qinvokable]
+        fn share_browse(
+            self: Pin<&mut DirModel>,
+            server: QString,
+            user: QString,
+            password: QString,
+        );
+        #[qsignal]
+        fn share_list_ready(
+            self: Pin<&mut DirModel>,
+            server: QString,
+            choices: QString,
+            auth: bool,
+            error: QString,
+        );
+        #[qinvokable]
+        fn cancel_connect_work(self: &DirModel);
+        #[qsignal]
+        fn ssh_check_required(self: Pin<&mut DirModel>);
+        #[qinvokable]
+        fn open_ssh_check(self: &DirModel);
         /// Mount a network share. The password is handed to GIO on stdin and
         /// is never stored, logged or placed in argv (DESIGN §6.14).
         #[qinvokable]
@@ -533,13 +572,15 @@ pub mod qobject {
         fn share_check(self: &DirModel, address: QString) -> QString;
         /// Mount a device and browse it. A visible, deliberate action.
         #[qinvokable]
-        fn device_mount(self: Pin<&mut DirModel>, path: QString) -> QString;
+        fn device_mount(self: Pin<&mut DirModel>, path: QString, revision: u32) -> QString;
         /// Unmount a device. Refuses while a transfer is running.
         #[qinvokable]
-        fn device_unmount(self: Pin<&mut DirModel>, path: QString) -> QString;
+        fn device_unmount(self: Pin<&mut DirModel>, path: QString, revision: u32) -> QString;
         /// Unlock an encrypted drive with its passphrase, then mount and
         /// browse it. The passphrase goes to udisks on a pipe: never argv,
         /// env, a file or a log, and it is not kept (DESIGN §6.13.2).
+        #[qinvokable]
+        fn device_prepare_unlock(self: Pin<&mut DirModel>, path: QString, revision: u32) -> bool;
         #[qinvokable]
         fn device_unlock(self: Pin<&mut DirModel>, path: QString, passphrase: QString) -> QString;
         /// Mount a configured cloud remote and browse it.
@@ -1207,6 +1248,9 @@ pub struct DirModelRust {
     template_cancel: CancelToken,
     peek_visual: QString,
     peek_gen: u64,
+    connect_cancel: CancelToken,
+    ssh_check_url: Option<String>,
+    peek_visual_cancel: CancelToken,
     /// The file Quick Look shows, byte-exact. Rows move under an open
     /// preview (a chmod reloads the folder); this does not.
     preview_target: Option<std::path::PathBuf>,
@@ -1219,6 +1263,9 @@ pub struct DirModelRust {
     delete_request_gen: u64,
     delete_request: Option<crate::trash_work::DeleteRequest>,
     trash_busy: bool,
+    empty_trash_cancel: gust_core::lister::CancelToken,
+    empty_trash_plan: Option<gust_ops::trash::EmptyTrashPlan>,
+    bookmark_connect_cancel: gust_core::lister::CancelToken,
     trash_paths: Vec<PathBuf>,
     trash_list_gen: u64,
     trash_rows: Vec<crate::trash_work::ListedTrash>,
@@ -1307,6 +1354,8 @@ pub struct DirModelRust {
     /// Watches on udev's /dev/disk folders, so a stick plugged in or
     /// pulled out shows up without a restart.
     device_watches: Vec<gust_core::watch::DirWatch>,
+    unlock_device: Option<gust_core::devices::DeviceObservation>,
+    device_action_cancel: gust_core::lister::CancelToken,
     /// Which folder `watch` is on, so a same-folder reload keeps it.
     watch_key: Option<PathBuf>,
     /// Increments per watch, so a late change from a replaced watch is
@@ -1412,6 +1461,11 @@ impl std::ops::Deref for DirModelRust {
 }
 impl Drop for DirModelRust {
     fn drop(&mut self) {
+        self.peek_visual_cancel.cancel();
+        self.connect_cancel.cancel();
+        self.bookmark_connect_cancel.cancel();
+        self.empty_trash_cancel.cancel();
+        self.device_action_cancel.cancel();
         self.template_cancel.cancel();
         // Runtime retains the displayed owner until this GUI reference leaves.
         let empty = crate::projection::Frame::empty(self.key.clone());
@@ -1672,6 +1726,9 @@ impl DirModelRust {
             template_cancel: CancelToken::new(),
             peek_visual: QString::from(""),
             peek_gen: 0,
+            connect_cancel: CancelToken::new(),
+            ssh_check_url: None,
+            peek_visual_cancel: CancelToken::new(),
             preview_target: None,
             run_token: 0,
             pending_run: None,
@@ -1681,6 +1738,9 @@ impl DirModelRust {
             delete_request_gen: 0,
             delete_request: None,
             trash_busy: false,
+            empty_trash_cancel: Default::default(),
+            empty_trash_plan: None,
+            bookmark_connect_cancel: Default::default(),
             trash_paths: Vec::new(),
             trash_list_gen: 0,
             trash_rows: Vec::new(),
@@ -1735,6 +1795,8 @@ impl DirModelRust {
             watch_enabled: false,
             watch_subscribed: false,
             device_watches: Vec::new(),
+            unlock_device: None,
+            device_action_cancel: Default::default(),
             watch_key: None,
             watch_gen: 0,
             live_hold: false,
@@ -1903,9 +1965,22 @@ fn wipe(bytes: &mut Vec<u8>) {
     bytes.clear();
 }
 
-fn devices_cache() -> &'static std::sync::Mutex<String> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new("[]".to_string()))
+#[derive(Default)]
+struct SidebarDevices {
+    json: String,
+    revision: u32,
+    observed: Vec<gust_core::devices::DeviceObservation>,
+}
+
+fn devices_cache() -> &'static std::sync::Mutex<SidebarDevices> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<SidebarDevices>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        std::sync::Mutex::new(SidebarDevices {
+            json: "[]".into(),
+            ..Default::default()
+        })
+    })
 }
 
 /// "1 item", "12 items".
@@ -2173,6 +2248,9 @@ impl qobject::DirModel {
                 let _ = thread.queue(move |mut model| {
                     model.as_mut().set_place_busy(false);
                     let (opq, nameq) = (QString::from(op), QString::from(&name));
+                    if matches!(op, "remote-connect" | "tailnet-connect") {
+                        model.as_mut().rust_mut().ssh_check_url = None;
+                    }
                     match outcome {
                         PlaceOutcome::Open { path, status } => {
                             if model.as_ref().generation == gen {
@@ -2356,18 +2434,28 @@ impl qobject::DirModel {
 
         // Only the viewport and its prefetch margin, with on-screen rows
         // first. A late photo must not wait for the first 400 files.
-        let want: Vec<(std::ffi::OsString, &'static str)> = {
+        let (want, unknown) = {
             let r = self.as_ref();
             let first = (first.max(0) as usize).clamp(window.start, window.end);
-            r.visible[first..window.end]
+            let mut want = Vec::new();
+            let mut unknown = Vec::new();
+            for entry in r.visible[first..window.end]
                 .iter()
                 .chain(r.visible[window.start..first].iter())
                 .filter_map(|i| r.all.get(*i))
-                .filter_map(|e| crate::thumbnails::mime(e).map(|m| (e.name.clone(), m)))
-                .collect()
+            {
+                if let Some(mime) = crate::thumbnails::mime(entry) {
+                    want.push((entry.name.clone(), mime));
+                } else if entry.kind == gust_core::EntryKind::File
+                    && Self::unknown_preview_name(&entry.name)
+                {
+                    unknown.push(entry.name.clone());
+                }
+            }
+            (want, unknown)
         };
         self.as_mut().rust_mut().thumb_cancel.cancel();
-        if want.is_empty() {
+        if want.is_empty() && unknown.is_empty() {
             self.as_mut().rust_mut().thumb_work.finish();
             self.as_mut().thumbnail_pass_finished();
             return;
@@ -2394,12 +2482,28 @@ impl qobject::DirModel {
                         }
                     });
                 }
-                crate::thumbnails::run(&dir, want, &cancel, |batch| {
+                let publish = |batch| {
                     let publish_cancel = cancel.clone();
                     let _ = thread.queue(move |model| {
                         Self::publish_thumbnails(model, gen, listing, &publish_cancel, batch);
                     });
-                });
+                };
+                crate::thumbnails::run(&dir, want, &cancel, &publish);
+                let mut detected = Vec::new();
+                for name in unknown {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    match Self::preview_mime(&dir.join(&name), &name, &cancel) {
+                        Some(mime) if gust_thumbs::render::can_thumbnail(mime) => {
+                            detected.push((name, mime))
+                        }
+                        _ => publish(vec![(name, String::new())]),
+                    }
+                }
+                if !detected.is_empty() {
+                    crate::thumbnails::run(&dir, detected, &cancel, &publish);
+                }
                 let _ = thread.queue(move |mut model| {
                     if model.as_mut().rust_mut().thumb_work.finish() {
                         model.as_mut().start_thumbnails();
@@ -2649,7 +2753,13 @@ impl qobject::DirModel {
             return;
         }
         let gen = self.as_ref().peek_gen.wrapping_add(1);
-        self.as_mut().rust_mut().peek_gen = gen;
+        let cancel = CancelToken::new();
+        {
+            let mut model = self.as_mut().rust_mut();
+            model.peek_gen = gen;
+            model.peek_visual_cancel.cancel();
+            model.peek_visual_cancel = cancel.clone();
+        }
         // A page turn keeps the old page up until the new one is ready.
         if page == 1 {
             self.as_mut().set_peek_visual(QString::default());
@@ -2668,11 +2778,11 @@ impl qobject::DirModel {
                 if gust_core::stall::needs_probe(&path) {
                     return;
                 }
-                let Some(json) = Self::visual_json(&path, &name, page) else {
+                let Some(json) = Self::visual_json(&path, &name, page, &cancel) else {
                     return;
                 };
                 let _ = thread.queue(move |mut model| {
-                    if model.as_ref().peek_gen == gen {
+                    if model.as_ref().peek_gen == gen && !cancel.is_cancelled() {
                         model.as_mut().set_peek_visual(QString::from(&json));
                     }
                 });
@@ -2692,12 +2802,35 @@ impl qobject::DirModel {
             || gust_ops::archive::io::looks_like_archive(&lower)
     }
 
+    fn unknown_preview_name(name: &std::ffi::OsStr) -> bool {
+        gust_core::mime::category_for_name(name) == gust_core::mime::Category::Other
+            && !Self::expects_visual(name)
+    }
+
+    fn preview_mime(
+        path: &Path,
+        name: &std::ffi::OsStr,
+        cancel: &CancelToken,
+    ) -> Option<&'static str> {
+        gust_core::mime::thumbnail_mime(name).or_else(|| {
+            Self::unknown_preview_name(name)
+                .then(|| gust_core::mime::sniff_preview(path, cancel))
+                .flatten()
+        })
+    }
+
     /// The visual for one file, as JSON. Runs on a worker.
-    fn visual_json(path: &std::path::Path, name: &std::ffi::OsStr, page: u32) -> Option<String> {
+    fn visual_json(
+        path: &Path,
+        name: &std::ffi::OsStr,
+        page: u32,
+        cancel: &CancelToken,
+    ) -> Option<String> {
         use gust_core::mime::{category_for_name, Category};
         let lower = name.to_string_lossy().to_lowercase();
         let cat = category_for_name(name);
-        if cat == Category::Pdf {
+        let mime = Self::preview_mime(path, name, cancel);
+        if cat == Category::Pdf || mime == Some("application/pdf") {
             let pages = gust_thumbs::render::pdf_pages(path).unwrap_or(1);
             let page = page.min(pages);
             return Some(match gust_thumbs::render::pdf_page(path, page, 1024) {
@@ -2729,7 +2862,11 @@ impl qobject::DirModel {
                 truncated || buf.len() >= 256 * 1024
             ));
         }
-        if let Some(mime) = gust_core::mime::thumbnail_mime(name) {
+        if mime == Some("text/plain") {
+            let (lines, truncated) = gust_core::peek::peek_text_with_cancel(path, cancel)?;
+            return Some(serde_json::json!({"lines": lines, "truncated": truncated}).to_string());
+        }
+        if let Some(mime) = mime {
             let video = mime.starts_with("video/");
             return Some(
                 match gust_thumbs::render::thumbnail(
@@ -2962,6 +3099,167 @@ impl qobject::DirModel {
             });
         if started.is_err() {
             return QString::from("Could not open Trash just now.");
+        }
+        QString::default()
+    }
+
+    fn request_empty_trash(mut self: Pin<&mut Self>) -> QString {
+        use gust_ops::trash::{existing_locations, prepare_empty, TrashDir};
+        if self.as_ref().trash_busy || self.as_ref().job.is_some() {
+            return QString::from("Another file operation is still running.");
+        }
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return QString::from("Could not prepare Empty Trash.");
+        };
+        let cancel = gust_core::lister::CancelToken::new();
+        self.as_mut().rust_mut().empty_trash_cancel = cancel.clone();
+        let started = std::thread::Builder::new().name("gust-prepare-empty-trash".into()).spawn(move || {
+            let result = existing_locations(TrashDir::home().as_ref()).map_err(|e| e.to_string()).and_then(|locations| {
+                let paths = locations.iter().map(|location| location.trash.root().to_path_buf()).collect::<Vec<_>>();
+                let plan = prepare_empty(&locations, &cancel).map_err(|e| e.to_string())?;
+                Ok((plan, paths))
+            });
+            let _ = thread.queue(move |mut model| {
+                if cancel.is_cancelled() {
+                    model.as_mut().end_trash_work();
+                    model.as_mut().empty_trash_done(QString::default(), QString::default());
+                    return;
+                }
+                match result {
+                    Ok((plan, paths)) => {
+                        let summary = plan.summary();
+                        if summary.items == 0 {
+                            model.as_mut().end_trash_work();
+                            model.as_mut().empty_trash_done(QString::from("There are no items ready to empty."), QString::default());
+                            return;
+                        }
+                        model.as_mut().rust_mut().trash_paths = paths;
+                        model.as_mut().rust_mut().empty_trash_plan = Some(plan);
+                        let json = serde_json::json!({"items": summary.items, "entries": summary.data_entries, "retained": summary.retained_entries});
+                        model.as_mut().empty_trash_ready(QString::from(&json.to_string()));
+                    }
+                    Err(error) => {
+                        model.as_mut().end_trash_work();
+                        model.as_mut().empty_trash_done(QString::default(), QString::from(&error));
+                    }
+                }
+            });
+        });
+        if started.is_err() {
+            return QString::from("Could not prepare Empty Trash.");
+        }
+        self.as_mut().begin_trash_work(Vec::new());
+        QString::default()
+    }
+
+    fn cancel_empty_trash(mut self: Pin<&mut Self>) {
+        self.as_ref().empty_trash_cancel.cancel();
+        if self.as_mut().rust_mut().empty_trash_plan.take().is_some() {
+            self.as_mut().end_trash_work();
+            self.as_mut()
+                .empty_trash_done(QString::default(), QString::default());
+        }
+    }
+
+    fn confirm_empty_trash(mut self: Pin<&mut Self>) -> QString {
+        use gust_ops::{
+            history::History,
+            journal::{Job, JobKind, JobState},
+            trash::{EmptyTrashFailure, EmptyTrashPhase},
+        };
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            self.as_mut().cancel_empty_trash();
+            return QString::from("Could not start Empty Trash.");
+        };
+        let Some(plan) = self.as_mut().rust_mut().empty_trash_plan.take() else {
+            return QString::from("The Empty Trash confirmation expired.");
+        };
+        let cancel = self.as_ref().empty_trash_cancel.clone();
+        let paths = self.as_ref().trash_paths.clone();
+        let started = std::thread::Builder::new()
+            .name("gust-empty-trash".into())
+            .spawn(move || {
+                let result = (|| {
+                    if cancel.is_cancelled() {
+                        return Ok(String::from("Empty Trash cancelled."));
+                    }
+                    let journal =
+                        Self::production_journal().ok_or("Trash history is unavailable.")?;
+                    let mut history = History::open(journal.path().with_file_name("history.json"))
+                        .map_err(|e| e.to_string())?;
+                    let id = format!(
+                        "empty-trash-{}-{}",
+                        std::process::id(),
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos()
+                    );
+                    let mut marker = Job::new(id, JobKind::DeletePermanent);
+                    marker.planned = paths;
+                    marker.state = JobState::Running;
+                    journal.record(&marker).map_err(|e| e.to_string())?;
+
+                    let mut sent = None;
+                    let result =
+                        plan.confirm_irreversible()
+                            .execute(&mut history, &cancel, |progress| {
+                                let now = std::time::Instant::now();
+                                if progress.phase == EmptyTrashPhase::Finished
+                                    || sent.is_none_or(|last| {
+                                        now.duration_since(last)
+                                            >= std::time::Duration::from_millis(100)
+                                    })
+                                {
+                                    sent = Some(now);
+                                    let _ = thread.queue(move |mut model| {
+                                        let text = format!(
+                                            "{} of {} items · {} of {} files and folders",
+                                            progress.outcome.items_completed,
+                                            progress.total_items,
+                                            progress.outcome.removed.total(),
+                                            progress.total_data_entries
+                                        );
+                                        model.as_mut().empty_trash_progress(QString::from(&text));
+                                    });
+                                }
+                            });
+                    marker.state = match &result {
+                        Ok(_) => JobState::Confirmed,
+                        Err(error) if error.reason == EmptyTrashFailure::Cancelled => {
+                            JobState::Cancelled
+                        }
+                        Err(_) => JobState::Failed,
+                    };
+                    let record_error = journal.record(&marker).err();
+                    match result {
+                        Ok(outcome) if record_error.is_none() => Ok(format!(
+                            "Emptied {}. Retained {} existing entries and {} recovery records.",
+                            count_items(outcome.items_completed),
+                            outcome.retained_entries,
+                            outcome.information_retained
+                        )),
+                        Ok(outcome) => Err(format!(
+                            "Emptied {}, but could not save the final history record.",
+                            count_items(outcome.items_completed)
+                        )),
+                        Err(error) => Err(error.to_string()),
+                    }
+                })();
+                let _ = thread.queue(move |mut model| {
+                    model.as_mut().end_trash_work();
+                    let (message, error) = match result {
+                        Ok(message) => (message, String::new()),
+                        Err(error) => (String::new(), error),
+                    };
+                    model
+                        .as_mut()
+                        .empty_trash_done(QString::from(&message), QString::from(&error));
+                });
+            });
+        if started.is_err() {
+            self.as_mut().end_trash_work();
+            return QString::from("Could not start Empty Trash.");
         }
         QString::default()
     }
@@ -3547,26 +3845,181 @@ impl qobject::DirModel {
         }
     }
 
-    fn bookmarks_json(&self) -> QString {
-        let Some(file) = gust_core::bookmarks::default_path() else {
-            return QString::from("[]");
+    fn request_bookmarks(self: Pin<&mut Self>, revision: u32) {
+        use gust_core::{bookmarks, mount_table};
+        use std::io::Read;
+
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return;
         };
-        let items: Vec<String> = gust_core::bookmarks::load(&file)
-            .into_iter()
-            .filter(|b| b.uri.is_none())
-            .map(|b| {
-                format!(
-                    "{{\"label\":{},\"path\":{},\"exists\":{}}}",
-                    Self::json_str(&b.display()),
-                    Self::json_str(&b.path.to_string_lossy()),
-                    // Never stat a network mount here (it can hang the
-                    // window); those are listed as present and a click
-                    // goes through the normal stall-guarded navigation.
-                    gust_core::stall::needs_probe(&b.path) || b.path.is_dir()
-                )
-            })
-            .collect();
-        QString::from(&format!("[{}]", items.join(",")))
+        let _ = std::thread::Builder::new()
+            .name("gust-bookmarks".into())
+            .spawn(move || {
+                let mut rows = Vec::new();
+                let mut local = Vec::new();
+                for bookmark in bookmarks::default_path()
+                    .map(|p| bookmarks::load(&p))
+                    .unwrap_or_default()
+                {
+                    if let Some((uri, label)) = bookmark.remote() {
+                        let (scheme, address) = uri.split_once(':').expect("validated bookmark scheme");
+                        let authority = address.trim_start_matches("//")
+                            .split(['/', '?', '#']).next().unwrap_or("");
+                        let host = authority.rsplit('@').next().unwrap_or("");
+                        let name = label.unwrap_or(if host.is_empty() { scheme } else { host });
+                        // A password-bearing URI stays in the GTK file only.
+                        let safe_uri = (!uri.chars().any(char::is_control)
+                            && !authority.split_once('@')
+                                .is_some_and(|(user, _)| user.contains(':') || user.contains('%'))
+                            && !address.contains(['?', '#'])).then_some(uri);
+                        rows.push(serde_json::json!({
+                            "label": name, "path": "", "scheme": scheme.to_ascii_lowercase(), "uri": safe_uri,
+                        }));
+                    } else if bookmark.uri.is_none() {
+                        local.push((rows.len(), bookmark.path.clone()));
+                        rows.push(serde_json::json!({
+                            "label": bookmark.display(), "path": bookmark.path.to_string_lossy(), "exists": null,
+                        }));
+                    }
+                }
+                let initial = serde_json::Value::Array(rows.clone()).to_string();
+                let _ = thread.queue(move |mut model| {
+                    model.as_mut().bookmarks_ready(revision, QString::from(&initial));
+                });
+                if local.is_empty() {
+                    return;
+                }
+                let mut bytes = Vec::new();
+                let mounts = std::fs::File::open("/proc/self/mountinfo").ok()
+                    .and_then(|file| file.take(mount_table::MAX_MOUNTINFO_BYTES as u64 + 1)
+                        .read_to_end(&mut bytes).ok())
+                    .and_then(|_| mount_table::MountInfo::parse(&bytes).ok());
+                if let Some(mounts) = mounts {
+                    for (index, path) in local {
+                        rows[index]["exists"] = serde_json::json!(bookmarks::directory_available(&path, &mounts));
+                    }
+                }
+                let rows = serde_json::Value::Array(rows).to_string();
+                let _ = thread.queue(move |mut model| {
+                    model.as_mut().bookmarks_ready(revision, QString::from(&rows));
+                });
+            });
+    }
+
+    fn bookmark_connect(mut self: Pin<&mut Self>, uri: QString, label: QString) -> QString {
+        use gust_remote::{helper::CallContext, mount, tailscale};
+
+        let uri = uri.to_string();
+        let Some((scheme, target)) = uri.split_once("://") else {
+            return QString::from("This SSH bookmark has an invalid address.");
+        };
+        let invalid = || QString::from("This SSH bookmark has an invalid address.");
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "sftp" | "ssh")
+            || target.contains(['?', '#'])
+            || target.chars().any(char::is_control)
+        {
+            return invalid();
+        }
+        let authority = target.split('/').next().unwrap_or("");
+        let path = target.strip_prefix(authority).unwrap_or("");
+        let (user, server) = match authority.split_once('@') {
+            Some((user, server)) if tailscale::safe_user(user) => (Some(user.to_string()), server),
+            Some(_) => return invalid(),
+            None => (None, authority),
+        };
+        let (host, port) = if let Some(ipv6) = server.strip_prefix('[') {
+            let Some((address, rest)) = ipv6.split_once(']') else {
+                return invalid();
+            };
+            if address.parse::<std::net::Ipv6Addr>().is_err() {
+                return invalid();
+            }
+            (
+                format!("[{address}]"),
+                if rest.is_empty() {
+                    None
+                } else {
+                    let Some(port) = rest.strip_prefix(':') else {
+                        return invalid();
+                    };
+                    Some(port)
+                },
+            )
+        } else {
+            let (host, port) = server
+                .split_once(':')
+                .map_or((server, None), |(h, p)| (h, Some(p)));
+            if !tailscale::safe_target(host) {
+                return invalid();
+            }
+            (host.to_string(), port)
+        };
+        let port = match port {
+            Some(port) => match port.parse::<u16>() {
+                Ok(port) if port != 0 => Some(port),
+                _ => return invalid(),
+            },
+            None => None,
+        };
+        let path = if path.is_empty() {
+            None
+        } else {
+            let Some(decoded) = gust_core::clipboard::uri_to_path(&format!("file://{path}")) else {
+                return invalid();
+            };
+            let Some(decoded) = decoded
+                .to_str()
+                .filter(|p| !p.chars().any(char::is_control))
+            else {
+                return invalid();
+            };
+            Some(decoded.to_string())
+        };
+        let mut hash = gust_core::hash::Sha256::new();
+        hash.update(uri.as_bytes());
+        let alias = format!("bookmark-{}", gust_core::hash::hex(&hash.finish()));
+        let mut spec = mount::RemoteSpec::new(&alias, host);
+        spec.user = user;
+        spec.port = port;
+        spec.remote_path = path;
+        let Some(mount_point) = mount::mount_point_for(&alias) else {
+            return invalid();
+        };
+        let label = label.to_string();
+        if self.as_ref().place_busy {
+            return QString::from("Another connection is still in progress.");
+        }
+        let cancel = gust_core::lister::CancelToken::new();
+        self.as_mut().rust_mut().bookmark_connect_cancel = cancel.clone();
+        self.place_op(
+            "bookmark-connect",
+            label.clone(),
+            format!("Connecting to {label}…"),
+            move || {
+                let context = CallContext {
+                    cancel: &cancel,
+                    timeout: std::time::Duration::from_secs(20),
+                };
+                match mount::mount_recovering_with_context(&spec, &mount_point, &context) {
+                    Ok(recovered) if !cancel.is_cancelled() => Self::opened(
+                        mount_point,
+                        format!("Connected to {label}"),
+                        &label,
+                        recovered,
+                    ),
+                    Ok(_) => PlaceOutcome::Failed(
+                        "Connection cancelled. Check whether the place is mounted before retrying."
+                            .into(),
+                    ),
+                    Err(error) => PlaceOutcome::Failed(error.message()),
+                }
+            },
+        );
+        QString::default()
+    }
+
+    fn cancel_bookmark_connect(&self) {
+        self.bookmark_connect_cancel.cancel();
     }
 
     fn bookmark_add(&self, path: &QString) -> QString {
@@ -4174,15 +4627,84 @@ impl qobject::DirModel {
 
     // --- network shares (DESIGN §6.14) -----------------------------------
 
+    fn begin_connect_work(mut self: Pin<&mut Self>) -> CancelToken {
+        let cancel = CancelToken::new();
+        if self.as_ref().place_busy {
+            cancel.cancel();
+        } else {
+            self.as_mut().rust_mut().connect_cancel = cancel.clone();
+        }
+        cancel
+    }
+
+    fn cancel_connect_work(&self) {
+        self.connect_cancel.cancel();
+    }
+
+    fn share_server(&self, address: QString) -> QString {
+        let server = gust_remote::shares::browse_server(&address.to_string());
+        QString::from(server.as_deref().unwrap_or_default())
+    }
+
+    fn share_browse(mut self: Pin<&mut Self>, server: QString, user: QString, password: QString) {
+        use gust_remote::shares::{list_shares, ShareError};
+        let cancel = self.as_mut().begin_connect_work();
+        let server = server.to_string();
+        let user = user.to_string();
+        let password = password.to_string();
+        self.place_op(
+            "share-browse",
+            server.clone(),
+            format!("Listing shares on {server}…"),
+            move || {
+                let ctx = gust_remote::helper::CallContext {
+                    cancel: &cancel,
+                    timeout: std::time::Duration::from_secs(20),
+                };
+                let guest = user.is_empty();
+                let credentials = (!guest).then_some((user.as_str(), "", password));
+                let result = list_shares(&server, credentials, &ctx);
+                drop(user);
+                PlaceOutcome::Then(Box::new(move |mut model| {
+                    let server = QString::from(&server);
+                    if cancel.is_cancelled() {
+                        model.as_mut().set_status(QString::default());
+                        model.as_mut().place_done(
+                            QString::from("share-browse"),
+                            server,
+                            QString::default(),
+                        );
+                        return;
+                    }
+                    let (choices, auth, error) = match result {
+                        Ok(choices) => (
+                            serde_json::to_string(&choices).unwrap_or_default(),
+                            false,
+                            String::new(),
+                        ),
+                        Err(ShareError::AuthFailed) if guest => {
+                            (String::new(), true, String::new())
+                        }
+                        Err(error) => (String::new(), false, error.message()),
+                    };
+                    model.as_mut().set_status(QString::default());
+                    model.as_mut().share_list_ready(
+                        server,
+                        QString::from(&choices),
+                        auth,
+                        QString::from(&error),
+                    );
+                }))
+            },
+        );
+    }
+
     /// Validate an address without asking for a secret.
     ///
     /// Returns "" when it parses, or a sentence about what is wrong. A typo
     /// should be caught before the user types a password, not after.
     fn share_check(&self, address: QString) -> QString {
-        use gust_remote::shares::{gvfs_available, parse_address, ShareError, ShareKind};
-        if !gvfs_available() {
-            return QString::from(ShareError::NoGvfs.message());
-        }
+        use gust_remote::shares::parse_address;
         let text = address.to_string();
         match parse_address(&text, Self::share_kind_for(&text)) {
             Ok(_) => QString::default(),
@@ -4316,56 +4838,65 @@ impl qobject::DirModel {
     /// The last device list a worker built ("[]" until the first one).
     fn devices_json(&self) -> QString {
         QString::from(
-            devices_cache()
+            &devices_cache()
                 .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default()
-                .as_str(),
+                .unwrap_or_else(|e| e.into_inner())
+                .json,
         )
     }
 
     fn request_devices(self: Pin<&mut Self>) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+
         let Some(thread) = self.as_ref().qt_thread_handle() else {
             return;
         };
+        let revision = NEXT.fetch_add(1, Ordering::Relaxed);
         let _ = std::thread::Builder::new()
             .name("gust-devices".into())
             .spawn(move || {
-                let json = Self::build_devices_json();
-                if let Ok(mut g) = devices_cache().lock() {
-                    *g = json;
+                let observed =
+                    gust_core::devices::observe_sidebar(&Default::default()).unwrap_or_default();
+                let json = Self::build_devices_json(&observed, revision);
+                if let Ok(mut cache) = devices_cache().lock() {
+                    if revision > cache.revision {
+                        *cache = SidebarDevices {
+                            json,
+                            revision,
+                            observed,
+                        };
+                    }
                 }
                 let _ = thread.queue(|model| model.devices_changed());
             });
     }
 
-    /// lsblk and the udisks check: call on a worker.
-    fn build_devices_json() -> String {
-        let found = gust_core::devices::sidebar_devices(gust_core::devices::list_devices());
-        let can_act = gust_core::devices::udisks_available();
+    /// The caller is a worker; support checks never run in a click handler.
+    fn build_devices_json(
+        found: &[gust_core::devices::DeviceObservation],
+        revision: u32,
+    ) -> String {
+        use gust_core::devices::{udisks_available, DeviceEvidence};
+        let can_act = udisks_available();
         let mut out = String::from("[");
-        for (i, d) in found.iter().take(30).enumerate() {
+        for (i, row) in found
+            .iter()
+            .filter(|row| !row.device().is_empty_drive())
+            .take(30)
+            .enumerate()
+        {
             if i > 0 {
                 out.push(',');
             }
-            out.push_str(&format!(
-                r#"{{"name":{},"path":{},"label":{},"state":{},"mountPoint":{},"mounted":{},"empty":{},"canAct":{},"encrypted":{},"locked":{}}}"#,
-                Self::json_str(&d.name),
-                Self::json_str(&d.path),
-                Self::json_str(&d.display()),
-                Self::json_str(&d.state_text()),
-                Self::json_str(
-                    &d.mount_point
-                        .as_ref()
-                        .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or_default()
-                ),
-                d.is_mounted(),
-                d.is_empty_drive(),
-                can_act,
-                d.encrypted,
-                d.is_locked(),
-            ));
+            let d = row.device();
+            out.push_str(&serde_json::json!({
+                "name": d.name, "path": d.path, "label": d.display(), "state": d.state_text(),
+                "mountPoint": d.mount_point.as_ref().map(|p| p.to_string_lossy()).unwrap_or_default(),
+                "mounted": d.is_mounted(), "empty": d.is_empty_drive(),
+                "canAct": can_act && matches!(row.evidence(), DeviceEvidence::Available(_)),
+                "encrypted": d.encrypted, "locked": d.is_locked(), "revision": revision,
+            }).to_string());
         }
         // Phones and cameras (no block device; read from sysfs and udev).
         let phones = gust_remote::phones::scan();
@@ -4563,231 +5094,253 @@ impl qobject::DirModel {
         QString::default()
     }
 
-    fn device_mount(self: Pin<&mut Self>, path: QString) -> QString {
-        use gust_core::devices::{udisks_available, DeviceError};
-        if !udisks_available() {
-            return QString::from(DeviceError::NoUdisks.message());
+    fn device_selection(
+        path: &str,
+        revision: u32,
+    ) -> Option<gust_core::devices::DeviceObservation> {
+        let cache = devices_cache().lock().ok()?;
+        if revision != 0 && cache.revision != revision {
+            return None;
         }
+        cache
+            .observed
+            .iter()
+            .find(|row| row.device().path == path)
+            .cloned()
+    }
+
+    fn device_prepare_unlock(mut self: Pin<&mut Self>, path: QString, revision: u32) -> bool {
+        let path = path.to_string();
+        if revision == 0 {
+            return self
+                .as_ref()
+                .unlock_device
+                .as_ref()
+                .is_some_and(|row| row.device().path == path);
+        }
+        let selection =
+            Self::device_selection(&path, revision).filter(|row| row.device().is_locked());
+        let present = selection.is_some();
+        self.as_mut().rust_mut().unlock_device = selection;
+        present
+    }
+
+    fn device_mount(mut self: Pin<&mut Self>, path: QString, revision: u32) -> QString {
         let dev = path.to_string();
-        self.place_op(
-            "device-mount",
-            dev.clone(),
-            "Mounting…".into(),
-            move || {
-                // The device must be one the kernel actually reports, so a
-                // crafted path cannot be handed to udisks.
-                let Some(found) = gust_core::devices::list_devices()
-                    .into_iter()
-                    .find(|d| d.path == dev)
-                else {
-                    return PlaceOutcome::Failed("That device is no longer there.".into());
-                };
-                if found.is_locked() {
-                    return PlaceOutcome::Failed("Encrypted — click it to unlock".into());
-                }
-                Self::mount_and_open(found.mount_target())
-            },
-        );
+        let Some(expected) = Self::device_selection(&dev, revision) else {
+            return QString::from("The device list changed. Choose the drive again.");
+        };
+        if self.as_ref().place_busy {
+            return QString::from("Another connection is still in progress.");
+        }
+        let cancel = gust_core::lister::CancelToken::new();
+        self.as_mut().rust_mut().device_action_cancel = cancel.clone();
+        self.place_op("device-mount", dev, "Opening drive…".into(), move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            Self::mount_and_open(&expected, &cancel, deadline)
+        });
         QString::default()
     }
 
-    /// Mount a block device through udisks and browse it. On a worker.
-    fn mount_and_open(target: &str) -> PlaceOutcome {
-        use gust_core::devices::mount_args;
-        {
-            {
-                let out = std::process::Command::new("udisksctl")
-                    .args(mount_args(target))
-                    .stdin(std::process::Stdio::null())
-                    .output();
-                let out = match out {
-                    Ok(o) => o,
-                    Err(e) => return PlaceOutcome::Failed(format!("Could not mount: {e}")),
-                };
-                if !out.status.success() {
-                    let err = String::from_utf8_lossy(&out.stderr);
-                    return PlaceOutcome::Failed(gust_core::devices::mount_failure(&err));
-                }
-                // udisksctl prints "Mounted /dev/sdb1 at /run/media/...".
-                let said = String::from_utf8_lossy(&out.stdout);
-                if let Some(at) = said.rsplit_once(" at ") {
-                    let mount = at.1.trim().trim_end_matches('.').to_string();
-                    if std::path::Path::new(&mount).is_dir() {
-                        return PlaceOutcome::Open {
-                            path: mount.into(),
-                            status: String::new(),
-                        };
-                    }
-                }
-                // Mounted, but the path could not be read back: say so rather
-                // than claiming to have gone somewhere.
-                PlaceOutcome::Failed("Mounted, but its folder is unknown".into())
+    fn fresh_device(
+        expected: &gust_core::devices::DeviceObservation,
+        cancel: &gust_core::lister::CancelToken,
+    ) -> Result<gust_core::devices::DeviceObservation, PlaceOutcome> {
+        use gust_core::devices::{observe_sidebar, revalidate_device, DeviceRevalidation};
+        if let Some(rows) = observe_sidebar(cancel) {
+            if let DeviceRevalidation::Same(fresh) = revalidate_device(expected, &rows) {
+                return Ok(fresh);
             }
+        }
+        Err(PlaceOutcome::Failed(
+            "The drive changed or its identity could not be verified. Choose it again.".into(),
+        ))
+    }
+
+    fn mount_and_open(
+        expected: &gust_core::devices::DeviceObservation,
+        cancel: &gust_core::lister::CancelToken,
+        deadline: std::time::Instant,
+    ) -> PlaceOutcome {
+        use gust_remote::{block, helper::CallContext};
+        let found = match Self::fresh_device(expected, cancel) {
+            Ok(found) => found,
+            Err(error) => return error,
+        };
+        let device = found.device();
+        if let Some(path) = &device.mount_point {
+            return PlaceOutcome::Open {
+                path: path.clone(),
+                status: String::new(),
+            };
+        }
+        if device.is_locked() {
+            return PlaceOutcome::Failed("Encrypted — click it to unlock".into());
+        }
+        let context = CallContext {
+            cancel,
+            timeout: deadline.saturating_duration_since(std::time::Instant::now()),
+        };
+        let mounted = if found.is_internal() {
+            gust_core::devices::mount_internal(device.mount_target(), cancel, deadline)
+                .map_err(|error| error.message())
+        } else {
+            block::mount(device.mount_target(), &context).map_err(|error| error.to_string())
+        };
+        let path = match mounted {
+            Ok(path) => path,
+            Err(error) => return PlaceOutcome::Failed(error),
+        };
+        if Self::fresh_device(&found, cancel)
+            .is_ok_and(|fresh| fresh.device().mount_point.as_ref() == Some(&path))
+        {
+            PlaceOutcome::Open {
+                path,
+                status: "Drive mounted".into(),
+            }
+        } else {
+            PlaceOutcome::Failed(
+                "The drive was mounted, but its folder could not be verified. Choose it again."
+                    .into(),
+            )
         }
     }
 
-    fn device_unlock(self: Pin<&mut Self>, path: QString, passphrase: QString) -> QString {
+    fn device_unlock(mut self: Pin<&mut Self>, path: QString, passphrase: QString) -> QString {
         use gust_core::devices::{
-            udisks_available, unlock_args, unlock_failure, unlocked_as, DeviceError,
+            bind_cleartext_after_unlock, observe_sidebar, DeviceRevalidation,
         };
-        // Taken out of the QString at once; the bytes are wiped after use.
-        let mut secret = passphrase.to_string().into_bytes();
-        if !udisks_available() {
-            wipe(&mut secret);
-            return QString::from(DeviceError::NoUdisks.message());
+        use gust_remote::{
+            block,
+            helper::{CallContext, ErrorCode},
+        };
+        let dev = path.to_string();
+        let Some(mut expected) = self
+            .as_mut()
+            .rust_mut()
+            .unlock_device
+            .take()
+            .filter(|row| row.device().path == dev)
+        else {
+            return QString::from(
+                "The unlock selection is no longer current. Choose the drive again.",
+            );
+        };
+        if self.as_ref().place_busy {
+            return QString::from("Another connection is still in progress.");
         }
+        let mut secret = passphrase.to_string().into_bytes();
         if secret.is_empty() {
             return QString::from("Type the drive's passphrase to unlock it.");
         }
-        let dev = path.to_string();
-        self.place_op(
-            "device-unlock",
-            dev.clone(),
-            "Unlocking…".into(),
-            move || {
-                let mut secret = secret;
-                let Some(found) = gust_core::devices::list_devices()
-                    .into_iter()
-                    .find(|d| d.path == dev)
-                else {
-                    wipe(&mut secret);
-                    return PlaceOutcome::Failed("That drive is no longer there.".into());
-                };
-                if !found.encrypted {
-                    wipe(&mut secret);
-                    return Self::mount_and_open(found.mount_target());
+        let cancel = gust_core::lister::CancelToken::new();
+        self.as_mut().rust_mut().device_action_cancel = cancel.clone();
+        self.place_op("device-unlock", dev.clone(), "Unlocking…".into(), move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+            expected = match Self::fresh_device(&expected, &cancel) {
+                Ok(found) => found,
+                Err(error) => { wipe(&mut secret); return error; }
+            };
+            let context = CallContext { cancel: &cancel, timeout: deadline.saturating_duration_since(std::time::Instant::now()) };
+            let unlocked = if expected.is_internal() {
+                gust_core::devices::unlock_internal(&expected.device().path, &secret, &cancel, deadline)
+                    .map_err(|error| error.message())
+            } else {
+                block::unlock(&expected.device().path, &secret, &context).map_err(|error| {
+                    if error.error.code == ErrorCode::Authentication {
+                        "That passphrase did not unlock the drive.".into()
+                    } else {
+                        error.to_string()
+                    }
+                })
+            };
+            wipe(&mut secret);
+            let cleartext = match unlocked {
+                Ok(cleartext) => cleartext,
+                Err(error) if error.starts_with("That passphrase") => {
+                    return PlaceOutcome::Then(Box::new(move |mut model| {
+                        model.as_mut().rust_mut().unlock_device = Some(expected);
+                        model.as_mut().place_done(
+                            QString::from("device-unlock"), QString::from(&dev), QString::from(&error),
+                        );
+                    }));
                 }
-                let cleartext = if let Some(c) = found.cleartext.clone() {
-                    // Unlocked already (another window, or a terminal).
-                    wipe(&mut secret);
-                    c
-                } else {
-                    let child = std::process::Command::new("udisksctl")
-                        .args(unlock_args(&dev))
-                        .stdin(std::process::Stdio::piped())
-                        .stdout(std::process::Stdio::piped())
-                        .stderr(std::process::Stdio::piped())
-                        .spawn();
-                    let mut child = match child {
-                        Ok(c) => c,
-                        Err(e) => {
-                            wipe(&mut secret);
-                            return PlaceOutcome::Failed(format!("Could not unlock: {e}"));
-                        }
-                    };
-                    if let Some(mut stdin) = child.stdin.take() {
-                        use std::io::Write;
-                        let _ = stdin.write_all(&secret);
-                        // Dropping stdin closes it: udisksctl reads to EOF.
-                    }
-                    wipe(&mut secret);
-                    let out = match child.wait_with_output() {
-                        Ok(o) => o,
-                        Err(e) => return PlaceOutcome::Failed(format!("Could not unlock: {e}")),
-                    };
-                    if !out.status.success() {
-                        return PlaceOutcome::Failed(unlock_failure(&String::from_utf8_lossy(
-                            &out.stderr,
-                        )));
-                    }
-                    match unlocked_as(&String::from_utf8_lossy(&out.stdout)) {
-                        Some(c) => c,
-                        None => {
-                            return PlaceOutcome::Failed(
-                                "Unlocked — click the drive to open it".into(),
-                            )
-                        }
-                    }
-                };
-                Self::mount_and_open(&cleartext)
-            },
-        );
+                Err(error) => return PlaceOutcome::Failed(error),
+            };
+            let bound = observe_sidebar(&cancel).and_then(|rows| {
+                match bind_cleartext_after_unlock(&expected, &rows, &cleartext) {
+                    DeviceRevalidation::Same(bound) => Some(bound),
+                    _ => None,
+                }
+            });
+            match bound {
+                Some(bound) => Self::mount_and_open(&bound, &cancel, deadline),
+                None => PlaceOutcome::Failed("The drive was unlocked, but its contents could not be verified. Choose it again.".into()),
+            }
+        });
         QString::default()
     }
 
-    fn device_unmount(self: Pin<&mut Self>, path: QString) -> QString {
-        use gust_core::devices::{udisks_available, unmount_args, DeviceError};
-        if !udisks_available() {
-            return QString::from(DeviceError::NoUdisks.message());
-        }
+    fn device_unmount(mut self: Pin<&mut Self>, path: QString, revision: u32) -> QString {
+        use gust_remote::{block, helper::CallContext};
         let dev = path.to_string();
-
-        // Never pull a filesystem out from under a running transfer.
-        if self.as_ref().job.is_some() {
-            return QString::from(DeviceError::Busy("A transfer".into()).message());
+        let Some(expected) = Self::device_selection(&dev, revision) else {
+            return QString::from("The device list changed. Choose the drive again.");
+        };
+        if self.as_ref().job.is_some() || self.as_ref().trash_busy || self.as_ref().place_busy {
+            return QString::from("Another operation is still running.");
         }
+        let cancel = gust_core::lister::CancelToken::new();
+        self.as_mut().rust_mut().device_action_cancel = cancel.clone();
         self.place_op(
             "device-eject",
             dev.clone(),
             "Ejecting…".into(),
             move || {
-                let found = gust_core::devices::list_devices()
-                    .into_iter()
-                    .find(|d| d.path == dev);
-                let mount = found.as_ref().and_then(|d| d.mount_point.clone());
-                // An encrypted drive: unmount what is inside, then lock it,
-                // so it is safe to unplug and asks again next time.
-                let target = found
-                    .as_ref()
-                    .map(|d| d.mount_target().to_string())
-                    .unwrap_or_else(|| dev.clone());
-                let lock = found
-                    .as_ref()
-                    .is_some_and(|d| d.encrypted && !d.is_locked());
-                // Back on the GUI thread: leave the device if the pane is on it,
-                // then eject on a worker again.
+                let found = match Self::fresh_device(&expected, &cancel) {
+                    Ok(found) => found,
+                    Err(error) => return error,
+                };
                 PlaceOutcome::Then(Box::new(move |mut model| {
-                    if let Some(mp) = &mount {
+                    if model.as_ref().job.is_some() || model.as_ref().trash_busy {
+                        model.as_mut().place_done(
+                            QString::from("device-eject"),
+                            QString::from(&dev),
+                            QString::from("Another operation is still running."),
+                        );
+                        return;
+                    }
+                    if let Some(mp) = &found.device().mount_point {
                         model.as_mut().leave_if_inside(mp);
                     }
-                    model.place_op(
-                        "device-eject",
-                        dev.clone(),
-                        "Ejecting…".into(),
-                        move || {
-                            let out = if mount.is_some() {
-                                std::process::Command::new("udisksctl")
-                                    .args(unmount_args(&target))
-                                    .stdin(std::process::Stdio::null())
-                                    .output()
-                            } else {
-                                // Unlocked but never mounted: nothing to unmount.
-                                std::process::Command::new("true").output()
-                            };
-                            match out {
-                                Ok(o) if o.status.success() && lock => {
-                                    let locked = std::process::Command::new("udisksctl")
-                                        .args(gust_core::devices::lock_args(&dev))
-                                        .stdin(std::process::Stdio::null())
-                                        .output();
-                                    match locked {
-                                        Ok(l) if l.status.success() => {
-                                            PlaceOutcome::Done("Locked · safe to remove".into())
-                                        }
-                                        _ => PlaceOutcome::Failed(
-                                            "Unmounted, but the drive could not be locked again. \
-                                             Close anything using it and eject once more."
-                                                .into(),
-                                        ),
-                                    }
-                                }
-                                Ok(o) if o.status.success() => {
-                                    PlaceOutcome::Done("Safe to remove".into())
-                                }
-                                Ok(o) => {
-                                    let err = String::from_utf8_lossy(&o.stderr);
-                                    PlaceOutcome::Failed(format!(
-                                        "Could not eject: {}",
-                                        err.lines()
-                                            .last()
-                                            .unwrap_or("udisks did not say why")
-                                            .trim()
-                                    ))
-                                }
-                                Err(e) => PlaceOutcome::Failed(format!("Could not eject: {e}")),
+                    model.place_op("device-eject", dev, "Ejecting…".into(), move || {
+                        let fresh = match Self::fresh_device(&found, &cancel) {
+                            Ok(fresh) => fresh,
+                            Err(error) => return error,
+                        };
+                        let deadline =
+                            std::time::Instant::now() + std::time::Duration::from_secs(30);
+                        let context = || CallContext {
+                            cancel: &cancel,
+                            timeout: deadline.saturating_duration_since(std::time::Instant::now()),
+                        };
+                        let d = fresh.device();
+                        if d.mount_point.is_some() {
+                            if let Err(error) = block::unmount(d.mount_target(), &context()) {
+                                return PlaceOutcome::Failed(error.to_string());
                             }
-                        },
-                    );
+                        }
+                        if d.encrypted && !d.is_locked() {
+                            let after = match Self::fresh_device(&fresh, &cancel) {
+                                Ok(after) => after,
+                                Err(error) => return error,
+                            };
+                            if let Err(error) = block::lock(&after.device().path, &context()) {
+                                return PlaceOutcome::Failed(error.to_string());
+                            }
+                        }
+                        PlaceOutcome::Done("Drive ejected".into())
+                    });
                 }))
             },
         );
@@ -5111,10 +5664,73 @@ impl qobject::DirModel {
             .map(|c| c.as_os_str().to_string_lossy().to_string())
     }
 
+    fn open_ssh_check(&self) {
+        if self.connect_cancel.is_cancelled() {
+            return;
+        }
+        let Some(url) = self.ssh_check_url.clone() else {
+            return;
+        };
+        let Some(thread) = self.qt_thread_handle() else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("gust-open-login".into())
+            .spawn(move || {
+                if crate::portal::open_uri(&url).is_err() {
+                    let _ = thread.queue(move |mut model| {
+                        if model.as_ref().ssh_check_url.as_deref() == Some(&url) {
+                            model.as_mut().set_status(QString::from(
+                                "The desktop could not open the login page.",
+                            ));
+                        }
+                    });
+                }
+            });
+    }
+
+    fn mount_from_connect(
+        spec: &gust_remote::mount::RemoteSpec,
+        path: &Path,
+        cancel: &CancelToken,
+        confirm: &mut dyn FnMut(&str),
+    ) -> PlaceOutcome {
+        use gust_remote::mount::{mount_with_confirmation, MountError};
+        let ctx = gust_remote::helper::CallContext {
+            cancel,
+            timeout: std::time::Duration::from_secs(20),
+        };
+        match mount_with_confirmation(spec, path, &ctx, confirm) {
+            Ok(rec) => Self::opened(
+                path.to_owned(),
+                format!("Connected to {}", spec.alias),
+                &spec.alias,
+                rec,
+            ),
+            Err(MountError::Other(_)) => PlaceOutcome::Failed("The SSH connection failed.".into()),
+            Err(e) => PlaceOutcome::Failed(e.message()),
+        }
+    }
+
+    fn ssh_confirmation(&self, cancel: CancelToken) -> impl FnMut(&str) + Send + 'static {
+        let thread = self.qt_thread_handle();
+        move |url| {
+            let Some(thread) = &thread else { return };
+            let url = url.to_owned();
+            let cancel = cancel.clone();
+            let _ = thread.queue(move |mut model| {
+                if !cancel.is_cancelled() {
+                    model.as_mut().rust_mut().ssh_check_url = Some(url);
+                    model.as_mut().ssh_check_required();
+                }
+            });
+        }
+    }
+
     /// Connect a remote place, then browse it.
     ///
     /// Returns "" on success or a sentence explaining what went wrong.
-    fn remote_connect(self: Pin<&mut Self>, alias: QString) -> QString {
+    fn remote_connect(mut self: Pin<&mut Self>, alias: QString) -> QString {
         let alias = alias.to_string();
         let Some(cfg) = gust_remote::ssh_config::user_config_path() else {
             return QString::from("No SSH configuration found.");
@@ -5122,6 +5738,8 @@ impl qobject::DirModel {
         let Some(mp) = gust_remote::mount::mount_point_for(&alias) else {
             return QString::from("That name cannot be used for a place.");
         };
+        let cancel = self.as_mut().begin_connect_work();
+        let mut confirm = self.as_ref().ssh_confirmation(cancel.clone());
         self.place_op(
             "remote-connect",
             alias.clone(),
@@ -5150,15 +5768,7 @@ impl qobject::DirModel {
                 // Where the place opens. Without an explicit folder a connection
                 // lands in the login directory, which is that account's home.
                 spec.remote_path = h.remote_path.clone();
-                // Bounded: sshfs is given a connect timeout.
-                match gust_remote::mount::mount_recovering(
-                    &spec,
-                    &mp,
-                    std::time::Duration::from_secs(20),
-                ) {
-                    Ok(rec) => Self::opened(mp, format!("Connected to {alias}"), &alias, rec),
-                    Err(e) => PlaceOutcome::Failed(e.message()),
-                }
+                Self::mount_from_connect(&spec, &mp, &cancel, &mut confirm)
             },
         );
         QString::default()
@@ -5577,7 +6187,7 @@ impl qobject::DirModel {
     }
 
     fn tailnet_connect(
-        self: Pin<&mut Self>,
+        mut self: Pin<&mut Self>,
         name: QString,
         target: QString,
         user: QString,
@@ -5601,6 +6211,8 @@ impl qobject::DirModel {
         let Some(kh) = tailscale::known_hosts_path() else {
             return QString::from("No home folder to keep host keys in.");
         };
+        let cancel = self.as_mut().begin_connect_work();
+        let mut confirm = self.as_ref().ssh_confirmation(cancel.clone());
         self.place_op(
             "tailnet-connect",
             name.clone(),
@@ -5654,10 +6266,7 @@ impl qobject::DirModel {
                 spec.user = Some(user.clone());
                 // The same file the key was checked against and recorded in.
                 spec.known_hosts = Some(kh);
-                match mount::mount_recovering(&spec, &mp, std::time::Duration::from_secs(20)) {
-                    Ok(rec) => Self::opened(mp, format!("Connected to {name}"), &name, rec),
-                    Err(e) => PlaceOutcome::Failed(e.message()),
-                }
+                Self::mount_from_connect(&spec, &mp, &cancel, &mut confirm)
             },
         );
         QString::default()
@@ -5910,7 +6519,11 @@ impl qobject::DirModel {
 
     fn preview_track(mut self: Pin<&mut Self>, row: i32) {
         let target = self.as_ref().path_of_row(row);
-        self.as_mut().rust_mut().preview_target = target;
+        let mut model = self.as_mut().rust_mut();
+        if target != model.preview_target {
+            model.peek_visual_cancel.cancel();
+        }
+        model.preview_target = target;
     }
 
     /// The tracked file, if it is still directly in the folder shown.
@@ -9099,12 +9712,19 @@ impl qobject::DirModel {
         let Some(here) = self.key.as_path() else {
             return QString::default();
         };
-        let dev = gust_core::devices::list_devices().into_iter().find(|d| {
-            d.mount_point
-                .as_ref()
-                .is_some_and(|mp| here.starts_with(mp))
-        });
-        QString::from(&dev.map(|d| d.path).unwrap_or_default())
+        let cache = devices_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let device = cache
+            .observed
+            .iter()
+            .map(|row| row.device())
+            .filter_map(|d| {
+                d.mount_point
+                    .as_ref()
+                    .filter(|mount| here.starts_with(mount))
+                    .map(|mount| (d, mount))
+            })
+            .max_by_key(|(_, mount)| mount.components().count());
+        QString::from(device.map_or("", |(d, _)| d.path.as_str()))
     }
 
     fn sel_contains(&self, row: i32) -> bool {
@@ -10294,8 +10914,10 @@ impl qobject::DirModel {
             let start = *r.job_clock.get_or_insert_with(std::time::Instant::now);
             r.job_rate
                 .observe(start.elapsed().as_secs_f64(), snap.bytes_done);
-            let running =
-                snap.state == gust_ops::journal::JobState::Running && !stopping && !paused;
+            let running = snap.state == gust_ops::journal::JobState::Running
+                && !stopping
+                && !paused
+                && !snap.writing_to_disk;
             let speed = r
                 .job_rate
                 .bytes_per_sec()
@@ -10314,7 +10936,8 @@ impl qobject::DirModel {
             concat!(
                 "{{\"id\":\"{}\",\"state\":\"{:?}\",\"done\":{},\"total\":{},",
                 "\"bytes_done\":{},\"bytes_total\":{},\"message\":\"{}\",\"refused\":{},",
-                "\"bytes_text\":\"{}\",\"speed\":\"{}\",\"eta\":\"{}\",\"stopping\":{},\"paused\":{}}}"
+                "\"bytes_text\":\"{}\",\"speed\":\"{}\",\"eta\":\"{}\",\"stopping\":{},\"paused\":{},",
+                "\"writing_to_disk\":{}}}"
             ),
             esc(&snap.id),
             snap.state,
@@ -10337,6 +10960,7 @@ impl qobject::DirModel {
             eta,
             stopping,
             paused,
+            snap.writing_to_disk,
         );
 
         if snap.is_finished() || snap.state == gust_ops::journal::JobState::Conflict {

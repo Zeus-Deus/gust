@@ -267,3 +267,130 @@ mod thumbnail_mime_tests {
         );
     }
 }
+
+/// Preview-only fallback. The path must be checked on the worker before any
+/// source access, and the original inode is pinned before opening it for read.
+pub fn sniff_preview(path: &Path, cancel: &crate::CancelToken) -> Option<&'static str> {
+    use rustix::fs::{fstat, open, FileType, Mode, OFlags};
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+
+    if cancel.is_cancelled() {
+        return None;
+    }
+    if !local_preview_mount(path) {
+        return None;
+    }
+
+    let pinned = open(
+        path,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    // Ancestor links can reach a different mount than the spelling did.
+    let fd_path = format!("/proc/self/fd/{}", pinned.as_raw_fd());
+    let resolved = std::fs::read_link(&fd_path).ok()?;
+    if (resolved != path && !local_preview_mount(&resolved))
+        || FileType::from_raw_mode(fstat(&pinned).ok()?.st_mode) != FileType::RegularFile
+        || cancel.is_cancelled()
+    {
+        return None;
+    }
+
+    // Only the kernel's link to our held descriptor is followed for reading.
+    let source = open(
+        fd_path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    const PREFIX_LIMIT: usize = 4096;
+    let mut prefix = Vec::with_capacity(PREFIX_LIMIT);
+    std::fs::File::from(source)
+        .take(PREFIX_LIMIT as u64)
+        .read_to_end(&mut prefix)
+        .ok()?;
+    if cancel.is_cancelled() {
+        return None;
+    }
+    preview_signature(&prefix, prefix.len() == PREFIX_LIMIT)
+}
+
+fn local_preview_mount(path: &Path) -> bool {
+    crate::stall::fstype_for(path)
+        .is_some_and(|fs| !crate::stall::can_stall(&fs) && !fs.starts_with("fuse."))
+}
+
+fn preview_signature(prefix: &[u8], at_limit: bool) -> Option<&'static str> {
+    for (magic, mime) in [
+        (b"%PDF-".as_slice(), "application/pdf"),
+        (b"\x89PNG\r\n\x1a\n".as_slice(), "image/png"),
+        (b"\xff\xd8\xff".as_slice(), "image/jpeg"),
+        (b"GIF87a".as_slice(), "image/gif"),
+        (b"GIF89a".as_slice(), "image/gif"),
+    ] {
+        if prefix.starts_with(magic) {
+            return Some(mime);
+        }
+    }
+    if prefix.starts_with(b"RIFF") && prefix.get(8..12) == Some(b"WEBP") {
+        return Some("image/webp");
+    }
+    if prefix.is_empty() || prefix.contains(&0) {
+        return None;
+    }
+    match std::str::from_utf8(prefix) {
+        Ok(_) => Some("text/plain"),
+        Err(error) if at_limit && error.error_len().is_none() => Some("text/plain"),
+        Err(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use rustix::fs::{inotify, mknodat, FileType, Mode, CWD};
+
+    #[test]
+    fn extensionless_pdf_and_png_get_visual_mime() {
+        let root = tempfile::tempdir().unwrap();
+        let doc = root.path().join("doc");
+        let cancel = crate::CancelToken::new();
+        for (contents, expected) in [
+            (b"%PDF-1.6".as_slice(), "application/pdf"),
+            (b"\x89PNG\r\n\x1a\n".as_slice(), "image/png"),
+        ] {
+            std::fs::write(&doc, contents).unwrap();
+            assert_eq!(thumbnail_mime(doc.file_name().unwrap()), None);
+            assert_eq!(sniff_preview(&doc, &cancel), Some(expected));
+        }
+        cancel.cancel();
+        assert_eq!(sniff_preview(&doc, &cancel), None);
+    }
+
+    #[test]
+    fn preview_probe_never_opens_fifo_for_reading() {
+        let root = tempfile::tempdir().unwrap();
+        let fifo = root.path().join("doc");
+        mknodat(CWD, &fifo, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+        let ino = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+        inotify::add_watch(&ino, &fifo, inotify::WatchFlags::OPEN).unwrap();
+        assert_eq!(sniff_preview(&fifo, &crate::CancelToken::new()), None);
+        let mut buf = [0; 128];
+        assert_eq!(
+            rustix::io::read(&ino, &mut buf),
+            Err(rustix::io::Errno::AGAIN)
+        );
+    }
+
+    #[test]
+    fn preview_text_requires_utf8_with_no_nul() {
+        assert_eq!(preview_signature("å".as_bytes(), false), Some("text/plain"));
+        assert_eq!(preview_signature(b"doc\xe2\x82", true), Some("text/plain"));
+        assert_eq!(preview_signature(b"doc\xe2\x82", false), None);
+        assert_eq!(preview_signature(b"\x00doc", true), None);
+        assert_eq!(preview_signature(b"doc\xff", true), None);
+        assert_eq!(preview_signature(b"", false), None);
+    }
+}

@@ -4,16 +4,19 @@
 //! parent's descriptor, so a directory swapped mid-operation cannot redirect
 //! the traversal (DESIGN.md §6). Nothing here resolves a path string twice.
 
-use crate::anchor::{resolve_parent, DirHandle, FileIdentity};
+use crate::anchor::{mount_id, resolve_parent, CopyMount, DirHandle, FileIdentity};
 use crate::engine::{
-    classify, copy_symlink_with_policy, stage_regular_file_cached, FileClass, OpError, OpResult,
-    Staged,
+    classify, copy_symlink_with_policy, flush, open_regular_source, stage_open_file,
+    stage_regular_file_cached, BatchCopy, FileClass, OpError, OpResult, Staged,
 };
 use crate::journal::ConflictPolicy;
 use gust_core::lister::CancelToken;
 use rustix::fs::Mode;
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// Depth limit for a recursive operation. Deep enough for any real tree,
 /// shallow enough that a pathological one cannot exhaust descriptors.
@@ -172,9 +175,11 @@ pub fn copy_tree_opts(
         progress,
         fat_names,
         &mut crate::source_read::LocalMounts::default(),
+        &mut |_| {},
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn copy_tree_with_sources(
     src_root: &Path,
     dst_root: &Path,
@@ -183,6 +188,7 @@ pub(crate) fn copy_tree_with_sources(
     progress: ProgressFn<'_>,
     fat_names: bool,
     sources: &mut crate::source_read::LocalMounts,
+    on_flush: &mut dyn FnMut(bool),
 ) -> OpResult<Plan> {
     let plan = plan_tree(src_root, cancel)?;
     let out = |rel: &Path| -> PathBuf {
@@ -223,79 +229,52 @@ pub(crate) fn copy_tree_with_sources(
             done += 1;
             progress(done, total, bytes_done, plan.total_bytes);
         }
-        // On a local disk (a USB stick above all) one flush per file is
-        // what makes copying many small files slow. There, files are staged
-        // in batches, the batch is flushed with one syncfs, and only then
-        // does each file get its real name: the same guarantee (no name ever
-        // points at bytes that are not on the disk) for one flush per batch.
-        // A network or FUSE place may not implement syncfs, so it keeps the
-        // per-file flush.
-        let batched = batch_durability(dst_root);
-        let mut batch: Vec<(Staged, DirHandle, OsString)> = Vec::new();
-        let mut batch_bytes = 0u64;
-        let result = (|| -> OpResult<()> {
-            for (rel, size) in &plan.files {
-                if cancel.checkpoint() {
-                    return Err(OpError::Cancelled);
+        let mut transfer = TreeTransfer {
+            done,
+            bytes_done,
+            total,
+            total_bytes: plan.total_bytes,
+            progress,
+            on_flush,
+        };
+        let reserved = plan
+            .files
+            .iter()
+            .map(|(rel, _)| rel)
+            .chain(&plan.symlinks)
+            .filter_map(|rel| rel.file_name())
+            .filter(|name| {
+                name.as_encoded_bytes()
+                    .get(..14)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b".gust-staging-"))
+            })
+            .filter_map(|name| out(Path::new(name)).file_name().map(OsStr::to_os_string))
+            .map(|mut name| {
+                if fat_names {
+                    name.make_ascii_lowercase();
                 }
-                let (sd, sn) = resolve_parent(&src_root.join(rel))?;
-                let (dd, dn) = resolve_parent(&out(rel))?;
-                let before = bytes_done;
-                let mut on_bytes =
-                    |w: u64| progress(done, total, before.saturating_add(w), plan.total_bytes);
-                if batched {
-                    if let Some(st) = stage_regular_file_cached(
-                        &sd,
-                        &sn,
-                        &dd,
-                        &dn,
-                        policy,
-                        cancel,
-                        &mut on_bytes,
-                        false,
-                        sources,
-                    )? {
-                        batch_bytes = batch_bytes.saturating_add(st.written);
-                        batch.push((st, dd, dn));
-                    }
-                    if batch.len() >= BATCH_FILES || batch_bytes >= BATCH_BYTES {
-                        commit_batch(&mut batch)?;
-                        batch_bytes = 0;
-                    }
-                } else {
-                    if let Some(st) = stage_regular_file_cached(
-                        &sd,
-                        &sn,
-                        &dd,
-                        &dn,
-                        policy,
-                        cancel,
-                        &mut on_bytes,
-                        true,
-                        sources,
-                    )? {
-                        st.commit(&dd, &dn)?;
-                    }
-                }
-                done += 1;
-                bytes_done = bytes_done.saturating_add(*size);
-                progress(done, total, bytes_done, plan.total_bytes);
-            }
-            commit_batch(&mut batch)
-        })();
-        if let Err(e) = result {
-            // The files finished before the failure are kept, as they always
-            // were: flushed and named. If even that fails they are removed,
-            // claims and all; a partial file is never left under a real name.
-            let _ = commit_batch(&mut batch);
-            return Err(e);
-        }
+                name
+            })
+            .collect::<HashSet<_>>();
+        copy_tree_files(
+            src_root,
+            &out,
+            &plan.files,
+            policy,
+            cancel,
+            sources,
+            &mut transfer,
+            &reserved,
+        )?;
+        done = transfer.done;
+        bytes_done = transfer.bytes_done;
         for rel in &plan.symlinks {
             if cancel.checkpoint() {
                 return Err(OpError::Cancelled);
             }
             let (sd, sn) = resolve_parent(&src_root.join(rel))?;
             let (dd, dn) = resolve_parent(&out(rel))?;
+            on_flush(false);
             copy_symlink_with_policy(&sd, &sn, &dd, &dn, policy)?;
             done += 1;
             progress(done, total, bytes_done, plan.total_bytes);
@@ -318,6 +297,7 @@ pub(crate) fn copy_tree_with_sources(
                     &mut |w| progress(0, total.max(1), w, plan.total_bytes),
                     true,
                     sources,
+                    on_flush,
                 )? {
                     staged.commit(&dd, &dn)?;
                 }
@@ -331,63 +311,302 @@ pub(crate) fn copy_tree_with_sources(
     Ok(plan)
 }
 
-/// Files staged before one flush, and bytes.
-const BATCH_FILES: usize = 256;
-const BATCH_BYTES: u64 = 64 * 1024 * 1024;
+/// Keep the work and open descriptors bounded even on a large local tree.
+const BATCH_FILES: usize = 8192;
+const BATCH_BYTES: u64 = 256 * 1024 * 1024;
+const BATCH_TIME: Duration = Duration::from_secs(1);
 
-/// May copies into `dst` share one flush per batch? Only on a local disk
-/// filesystem, where syncfs flushes everything written to it.
-fn batch_durability(dst: &Path) -> bool {
-    if std::env::var_os("GUST_FSYNC_PER_FILE").is_some() {
-        return false;
+#[cfg(test)]
+thread_local! {
+    static TEST_BATCH_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+fn batch_file_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = TEST_BATCH_LIMIT.get() {
+        return limit;
     }
-    let probe = dst.parent().unwrap_or(dst);
-    match gust_core::stall::fstype_for(probe) {
-        Some(t) => !gust_core::stall::can_stall(&t),
-        None => false,
+    use rustix::process::{getrlimit, Resource};
+    let limit = getrlimit(Resource::Nofile).current.unwrap_or(u64::MAX);
+    // Each pending file holds a source, a destination directory and a stage.
+    // Leave room for another transfer, the GUI and the remaining copy I/O.
+    (limit.saturating_sub(64) / 6).clamp(1, BATCH_FILES as u64) as usize
+}
+
+fn batch_durability() -> bool {
+    std::env::var_os("GUST_FSYNC_PER_FILE").is_none()
+}
+
+struct TreeTransfer<'a> {
+    done: usize,
+    bytes_done: u64,
+    total: usize,
+    total_bytes: u64,
+    progress: ProgressFn<'a>,
+    on_flush: &'a mut dyn FnMut(bool),
+}
+
+impl TreeTransfer<'_> {
+    fn transferred(&mut self, size: u64) {
+        self.done += 1;
+        self.bytes_done = self.bytes_done.saturating_add(size);
+        (self.progress)(self.done, self.total, self.bytes_done, self.total_bytes);
+    }
+
+    fn report_bytes(&mut self, written: u64) {
+        (self.progress)(
+            self.done,
+            self.total,
+            self.bytes_done.saturating_add(written),
+            self.total_bytes,
+        );
     }
 }
 
-/// Make every staged file in `batch` durable with one syncfs per
-/// filesystem, then give each its real name.
-fn commit_batch(batch: &mut Vec<(Staged, DirHandle, OsString)>) -> OpResult<()> {
-    if batch.is_empty() {
-        return Ok(());
+#[derive(Default)]
+struct CopyBatch {
+    mount: Option<CopyMount>,
+    queued: Vec<(BatchCopy, u64)>,
+    queued_bytes: u64,
+    queued_since: Option<Instant>,
+    receipts: Vec<Staged>,
+    published_parent: Option<Rc<DirHandle>>,
+}
+
+impl CopyBatch {
+    fn push(&mut self, copy: BatchCopy, size: u64, planned_size: u64) {
+        self.queued_since.get_or_insert_with(Instant::now);
+        self.queued_bytes = self.queued_bytes.saturating_add(size);
+        self.queued.push((copy, planned_size));
     }
-    // One descriptor per filesystem in the batch.
-    let mut fss: Vec<(u64, rustix::fd::OwnedFd)> = Vec::new();
-    for (_, dd, _) in batch.iter() {
-        let dev = dd.stat_self()?.st_dev;
-        if !fss.iter().any(|(d, _)| *d == dev) {
-            fss.push((dev, rustix::io::fcntl_dupfd_cloexec(dd.as_fd(), 0)?));
-        }
-    }
-    let flush = |fss: &[(u64, rustix::fd::OwnedFd)]| -> OpResult<()> {
-        for (_, fd) in fss {
-            // Since Linux 5.8 syncfs reports write-back errors, so a disk
-            // that failed to take the bytes stops the batch here.
-            rustix::fs::syncfs(fd)?;
+
+    fn flush_names(&mut self, on_flush: &mut dyn FnMut(bool)) -> OpResult<()> {
+        if !self.receipts.is_empty() {
+            on_flush(true);
+            if let Some(parent) = &self.published_parent {
+                flush(|| rustix::fs::fsync(parent.as_fd()))?;
+            } else {
+                flush(|| self.mount.as_ref().unwrap().sync())?;
+            }
+            self.release_receipts();
         }
         Ok(())
-    };
-    if let Err(e) = flush(&fss) {
-        for (st, dd, _) in batch.drain(..) {
-            st.discard(&dd);
-        }
-        return Err(e);
     }
-    let mut items = std::mem::take(batch).into_iter();
-    while let Some((st, dd, dn)) = items.next() {
-        if let Err(e) = st.commit(&dd, &dn) {
-            for (rest, rd, _) in items {
-                rest.discard(&rd);
+
+    fn release_receipts(&mut self) {
+        self.published_parent = None;
+        for receipt in self.receipts.drain(..) {
+            receipt.release_published();
+        }
+    }
+
+    fn copy(
+        &mut self,
+        claims: Option<&crate::staging::ClaimBatch>,
+        cancel: &CancelToken,
+        progress: &mut TreeTransfer<'_>,
+    ) -> OpResult<()> {
+        if self.queued.is_empty() {
+            return Ok(());
+        }
+        let claims = claims.expect("only mount-verified copies use grouped claims");
+        let mut files = std::mem::take(&mut self.queued);
+        self.queued_bytes = 0;
+        self.queued_since = None;
+        let mount = self.mount.as_mut().unwrap();
+        for (copy, _) in &mut files {
+            if cancel.checkpoint() {
+                return Err(OpError::Cancelled);
             }
-            return Err(e);
+            copy.reserve(claims)?;
+        }
+        (progress.on_flush)(true);
+        claims.sync_records().map_err(OpError::Recovery)?;
+
+        let mut confirmations = Vec::with_capacity(files.len());
+        for (copy, _) in &mut files {
+            if cancel.checkpoint() {
+                return Err(OpError::Cancelled);
+            }
+            confirmations.push(copy.prepare(claims, mount, cancel)?);
+        }
+        claims.sync_records().map_err(OpError::Recovery)?;
+        for confirmation in confirmations {
+            confirmation.publish().map_err(OpError::Recovery)?;
+        }
+        claims.sync_names().map_err(OpError::Recovery)?;
+
+        let mut first = 0;
+        let mut bytes = 0u64;
+        let mut since = Instant::now();
+        for next in 0..files.len() {
+            let (copy, size) = &mut files[next];
+            let planned_size = *size;
+            (progress.on_flush)(false);
+            let written = copy.copy(cancel, &mut |written| progress.report_bytes(written));
+            match written {
+                Ok(written) => bytes = bytes.saturating_add(written),
+                Err(error) => {
+                    // Confirm the complete prefix before returning a failed
+                    // entry. Cancellation still discards unpublished stages.
+                    if !cancel.is_cancelled() {
+                        self.publish(&mut files[first..next], progress.on_flush)?;
+                    }
+                    return Err(error);
+                }
+            }
+            progress.transferred(planned_size);
+            if bytes >= BATCH_BYTES || since.elapsed() >= BATCH_TIME || next + 1 == files.len() {
+                self.publish(&mut files[first..=next], progress.on_flush)?;
+                first = next + 1;
+                bytes = 0;
+                since = Instant::now();
+            }
+        }
+        Ok(())
+    }
+
+    fn publish(
+        &mut self,
+        files: &mut [(BatchCopy, u64)],
+        on_flush: &mut dyn FnMut(bool),
+    ) -> OpResult<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        on_flush(true);
+        // This barrier covers the new bytes and any previous batch's
+        // directory entries on the same held mount.
+        flush(|| self.mount.as_ref().unwrap().sync())?;
+        self.release_receipts();
+        let parent = files[0].0.parent();
+        if files
+            .iter()
+            .all(|(copy, _)| Rc::ptr_eq(copy.parent(), parent))
+        {
+            self.published_parent = Some(parent.clone());
+        }
+        for (copy, _) in files {
+            copy.publish(&mut self.receipts)?;
+        }
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn copy_tree_files(
+    src_root: &Path,
+    out: &impl Fn(&Path) -> PathBuf,
+    files: &[(PathBuf, u64)],
+    policy: ConflictPolicy,
+    cancel: &CancelToken,
+    sources: &mut crate::source_read::LocalMounts,
+    progress: &mut TreeTransfer<'_>,
+    reserved: &HashSet<OsString>,
+) -> OpResult<()> {
+    let mut batch = CopyBatch::default();
+    let mut claims = None;
+    let mut can_batch = batch_durability();
+    let limit = batch_file_limit();
+    let (mut source_parent, mut dest_parent) = (None, None);
+    let result = (|| {
+        for (rel, size) in files {
+            if cancel.checkpoint() {
+                return Err(OpError::Cancelled);
+            }
+            let (sd, sn) = file_parent(&src_root.join(rel), &source_parent)?;
+            let (dd, dn) = file_parent(&out(rel), &dest_parent)?;
+            let Some(source) = open_regular_source(&sd, &sn, &dd, &dn, policy, None)? else {
+                batch.copy(claims.as_ref(), cancel, progress)?;
+                progress.transferred(*size);
+                continue;
+            };
+            let id = can_batch.then(|| mount_id(dd.as_fd())).flatten();
+            if !id.is_some_and(|id| batch.mount.as_ref().is_some_and(|mount| mount.matches(id))) {
+                batch.copy(claims.as_ref(), cancel, progress)?;
+                batch.flush_names(progress.on_flush)?;
+                batch.mount = id.and_then(|id| CopyMount::read(dd.as_fd(), id));
+            }
+            if batch.mount.as_ref().is_some_and(CopyMount::is_local) && source.is_local(sources) {
+                if claims.is_none() {
+                    let store = crate::staging::ClaimBatch::open().map_err(OpError::Recovery)?;
+                    if store.is_local() {
+                        claims = Some(store);
+                    } else {
+                        can_batch = false;
+                    }
+                }
+                if claims.is_some() {
+                    source_parent = Some(sd);
+                    dest_parent = Some(dd.clone());
+                    let len = source.len();
+                    if !batch.queued.is_empty()
+                        && (batch.queued_bytes.saturating_add(len) > BATCH_BYTES
+                            || batch
+                                .queued_since
+                                .is_some_and(|since| since.elapsed() >= BATCH_TIME))
+                    {
+                        batch.copy(claims.as_ref(), cancel, progress)?;
+                    }
+                    batch.push(
+                        BatchCopy::new(source, dd, dn, |name| reserved.contains(name)),
+                        len,
+                        *size,
+                    );
+                    if batch.queued.len() >= limit || batch.queued_bytes >= BATCH_BYTES {
+                        batch.copy(claims.as_ref(), cancel, progress)?;
+                    }
+                    continue;
+                }
+            }
+            source_parent = None;
+            dest_parent = None;
+            batch.copy(claims.as_ref(), cancel, progress)?;
+            batch.flush_names(progress.on_flush)?;
+            (progress.on_flush)(false);
+            let mut on_bytes = |written| {
+                (progress.progress)(
+                    progress.done,
+                    progress.total,
+                    progress.bytes_done.saturating_add(written),
+                    progress.total_bytes,
+                )
+            };
+            stage_open_file(
+                source,
+                &dd,
+                &dn,
+                cancel,
+                &mut on_bytes,
+                true,
+                sources,
+                progress.on_flush,
+            )?
+            .commit(&dd, &dn)?;
+            progress.transferred(*size);
+        }
+        batch.copy(claims.as_ref(), cancel, progress)
+    })();
+
+    if result.is_err() && !cancel.is_cancelled() {
+        // A later source or conflict check may have failed while an earlier
+        // group was still queued. Keep its verified, complete copies.
+        let _ = batch.copy(claims.as_ref(), cancel, progress);
+    }
+    let names = batch.flush_names(progress.on_flush);
+    result.and(names)
+}
+
+fn file_parent(path: &Path, cached: &Option<Rc<DirHandle>>) -> OpResult<(Rc<DirHandle>, OsString)> {
+    // Consecutive siblings can share the same held directory. New parents
+    // still go through the no-follow walk from the anchor.
+    if let Some(dir) = cached {
+        if path.parent() == Some(dir.path()) {
+            return Ok((dir.clone(), path.file_name().unwrap().to_os_string()));
         }
     }
-    // The names themselves, durable before anyone relies on them (a move
-    // removes its source next).
-    flush(&fss)
+    let (dir, name) = resolve_parent(path)?;
+    Ok((Rc::new(dir), name))
 }
 
 /// Create one directory through its parent's descriptor. Existing is fine.
@@ -441,9 +660,11 @@ pub fn move_tree_opts(
         progress,
         fat_names,
         &mut crate::source_read::LocalMounts::default(),
+        &mut |_| {},
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn move_tree_with_sources(
     src_root: &Path,
     dst_root: &Path,
@@ -452,6 +673,7 @@ pub(crate) fn move_tree_with_sources(
     progress: ProgressFn<'_>,
     fat_names: bool,
     sources: &mut crate::source_read::LocalMounts,
+    on_flush: &mut dyn FnMut(bool),
 ) -> OpResult<()> {
     let (sd, sn) = resolve_parent(src_root)?;
     let (dd, dn) = resolve_parent(dst_root)?;
@@ -493,12 +715,44 @@ pub(crate) fn move_tree_with_sources(
     // does not change the parent directory's mtime or inode, so a root-only
     // check happily deletes a source tree containing an edit made after that
     // child was copied. Every descendant must be proven unchanged.
-    let before = FileIdentity::from_stat(&sd.stat_child(&sn)?);
+    let source_stat = sd.stat_child(&sn)?;
+    let before = FileIdentity::from_stat(&source_stat);
     let before_tree = crate::undo::snapshot_subtree(src_root);
     let plan = copy_tree_with_sources(
-        src_root, dst_root, policy, cancel, progress, fat_names, sources,
+        src_root, dst_root, policy, cancel, progress, fat_names, sources, on_flush,
     )?;
 
+    if !plan.refused.is_empty() {
+        return Err(OpError::Refused(format!(
+            "{} entries could not be copied; source kept",
+            plan.refused.len()
+        )));
+    }
+    on_flush(true);
+    // The per-file path flushes bytes. A move also needs all directory
+    // entries to survive before it can delete the source.
+    for rel in plan.dirs.iter().rev() {
+        if cancel.checkpoint() {
+            return Err(OpError::Cancelled);
+        }
+        let rel = if fat_names {
+            crate::fat::safe_rel(rel)
+        } else {
+            rel.clone()
+        };
+        let dir = destination_dir(&dst_root.join(rel))?;
+        crate::engine::require_move_durability(&dir)?;
+        flush(|| rustix::fs::fsync(dir.as_fd()))?;
+    }
+    if classify(&source_stat) == FileClass::Directory {
+        let root = dd.open_child_dir(&dn)?;
+        crate::engine::require_move_durability(&root)?;
+        flush(|| rustix::fs::fsync(root.as_fd()))?;
+    }
+    flush(|| rustix::fs::fsync(dd.as_fd()))?;
+    if cancel.checkpoint() {
+        return Err(OpError::Cancelled);
+    }
     let after = FileIdentity::from_stat(&sd.stat_child(&sn)?);
     if !before.matches(&after) {
         return Err(OpError::Refused(
@@ -513,15 +767,13 @@ pub(crate) fn move_tree_with_sources(
              the copy was kept and the source was NOT removed"
         )));
     }
-    if !plan.refused.is_empty() {
-        return Err(OpError::Refused(format!(
-            "{} entries could not be copied; source kept",
-            plan.refused.len()
-        )));
-    }
-    rustix::fs::fsync(dd.as_fd())?;
     remove_tree(src_root)?;
     Ok(())
+}
+
+fn destination_dir(path: &Path) -> OpResult<DirHandle> {
+    let (parent, name) = resolve_parent(path)?;
+    Ok(parent.open_child_dir(&name)?)
 }
 
 /// Remove a tree, depth-first, through held descriptors.
@@ -632,6 +884,145 @@ mod tests {
     }
 
     fn noop(_: usize, _: usize, _: u64, _: u64) {}
+
+    #[test]
+    fn local_copy_batches_claim_writes_before_publication() {
+        use crate::staging::fault::{self, BATCH_BARRIERS, FAIL_BATCH_BARRIER};
+        let root = tmp("claim-barriers");
+        let src = root.join("src");
+        fs::create_dir(&src).unwrap();
+        fault::state_home(&root.join("state"));
+        for n in 0..8 {
+            fs::write(src.join(n.to_string()), b"complete").unwrap();
+        }
+        for failure in [Some(1), Some(2), Some(3), None] {
+            let dst = root.join(format!("dst-{failure:?}"));
+            BATCH_BARRIERS.set(0);
+            FAIL_BATCH_BARRIER.set(failure);
+            crate::engine::flush_tests::BEFORE.with(|hook| {
+                let dst = dst.clone();
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    assert_eq!(BATCH_BARRIERS.get(), 3);
+                    let claims = crate::staging::load_all();
+                    assert_eq!(claims.len(), 8);
+                    for claim in claims {
+                        assert!(crate::staging::describes(
+                            &claim,
+                            &fs::metadata(&claim.path).unwrap()
+                        ));
+                        assert_eq!(fs::read(claim.path).unwrap(), b"complete");
+                    }
+                    assert!(!dst.join("0").exists());
+                    Err(rustix::io::Errno::IO.into())
+                }));
+            });
+            let result = copy_tree(
+                &src,
+                &dst,
+                ConflictPolicy::Ask,
+                &CancelToken::new(),
+                &mut noop,
+            );
+            let expected = failure.unwrap_or(3);
+            assert_eq!(BATCH_BARRIERS.get(), expected);
+            assert!(result.is_err());
+            assert_eq!(fs::read_dir(dst).unwrap().count(), 0);
+            assert!(crate::staging::load_all().is_empty());
+        }
+        FAIL_BATCH_BARRIER.set(None);
+        crate::engine::flush_tests::BEFORE.with(|hook| {
+            hook.borrow_mut().take();
+        });
+        let dst = root.join("success");
+        copy_tree(
+            &src,
+            &dst,
+            ConflictPolicy::Ask,
+            &CancelToken::new(),
+            &mut noop,
+        )
+        .unwrap();
+        for n in 0..8 {
+            assert_eq!(fs::read(dst.join(n.to_string())).unwrap(), b"complete");
+        }
+        let dst = root.join("name-flush-failed");
+        crate::engine::flush_tests::BEFORE.with(|hook| {
+            let dst = dst.clone();
+            *hook.borrow_mut() = Some(Box::new(move || {
+                assert!(!dst.join("0").exists());
+                crate::engine::flush_tests::BEFORE.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        assert_eq!(fs::read(dst.join("0")).unwrap(), b"complete");
+                        let claims = crate::staging::load_all();
+                        assert_eq!(claims.len(), 8);
+                        assert!(claims
+                            .iter()
+                            .all(|claim| !crate::staging::is_abandoned(claim)));
+                        Err(rustix::io::Errno::IO.into())
+                    }));
+                });
+                Ok(())
+            }));
+        });
+        let result = copy_tree(
+            &src,
+            &dst,
+            ConflictPolicy::Ask,
+            &CancelToken::new(),
+            &mut noop,
+        );
+        assert!(result.is_err());
+        assert_eq!(crate::staging::load_all().len(), 8);
+        assert_eq!(fs::read(src.join("0")).unwrap(), b"complete");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn interrupted_local_batch_leaves_claimed_stages_only() {
+        const CHILD: &str = "GUST_TEST_INTERRUPTED_BATCH_ROOT";
+        if let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) {
+            crate::staging::fault::state_home(&root.join("state"));
+            crate::engine::flush_tests::BEFORE.with(|hook| {
+                // Exit after copying the payload and before any data flush or
+                // publication, without unwinding the active stages.
+                *hook.borrow_mut() = Some(Box::new(|| std::process::exit(42)));
+            });
+            copy_tree(
+                &root.join("src"),
+                &root.join("dst"),
+                ConflictPolicy::Ask,
+                &CancelToken::new(),
+                &mut noop,
+            )
+            .unwrap();
+            panic!("the child did not reach the batch flush");
+        }
+        let root = tmp("interrupted-claims");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::create_dir(&src).unwrap();
+        for file in ["one", "two"] {
+            fs::write(src.join(file), b"whole payload").unwrap();
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "recursive::tests::interrupted_local_batch_leaves_claimed_stages_only",
+            ])
+            .env(CHILD, &root)
+            .status()
+            .unwrap();
+        assert_eq!(child.code(), Some(42));
+        assert!(!dst.join("one").exists());
+        assert!(!dst.join("two").exists());
+        crate::staging::fault::state_home(&root.join("state"));
+        assert_eq!(crate::engine::sweep_stale_staging(&dst), 2);
+        assert!(crate::staging::load_all().is_empty());
+        assert_eq!(fs::read_dir(&dst).unwrap().count(), 0);
+        assert_eq!(fs::read(src.join("one")).unwrap(), b"whole payload");
+        assert_eq!(fs::read(src.join("two")).unwrap(), b"whole payload");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn plans_a_tree_without_writing_anything() {
@@ -758,14 +1149,16 @@ mod tests {
 
     #[test]
     fn a_batched_copy_names_every_file_and_leaves_no_staging() {
+        const LIMIT: usize = 16;
+        TEST_BATCH_LIMIT.set(Some(LIMIT));
         let d = tmp("batch");
         fs::create_dir_all(d.join("src/sub")).unwrap();
         // More than one batch, and a file in a subfolder of each.
-        for i in 0..(BATCH_FILES * 2 + 7) {
+        for i in 0..(LIMIT * 2 + 7) {
             let dir = if i % 3 == 0 { "src/sub" } else { "src" };
             fs::write(d.join(format!("{dir}/f{i}")), format!("{i}")).unwrap();
         }
-        assert!(batch_durability(&d.join("dst")), "a local disk batches");
+        assert!(batch_durability(), "a local disk batches");
         let plan = copy_tree(
             &d.join("src"),
             &d.join("dst"),
@@ -774,8 +1167,8 @@ mod tests {
             &mut noop,
         )
         .unwrap();
-        assert_eq!(plan.files.len(), BATCH_FILES * 2 + 7);
-        for i in 0..(BATCH_FILES * 2 + 7) {
+        assert_eq!(plan.files.len(), LIMIT * 2 + 7);
+        for i in 0..(LIMIT * 2 + 7) {
             let dir = if i % 3 == 0 { "dst/sub" } else { "dst" };
             assert_eq!(
                 fs::read_to_string(d.join(format!("{dir}/f{i}"))).unwrap(),
@@ -799,9 +1192,11 @@ mod tests {
 
     #[test]
     fn a_batch_that_fails_keeps_what_finished_and_names_nothing_partial() {
+        const LIMIT: usize = 8;
+        TEST_BATCH_LIMIT.set(Some(LIMIT));
         let d = tmp("batchfail");
         fs::create_dir_all(d.join("src")).unwrap();
-        for i in 0..(BATCH_FILES + 10) {
+        for i in 0..(LIMIT + 10) {
             fs::write(d.join(format!("src/f{i}")), b"x").unwrap();
         }
         // f5 is already taken at the destination: Ask stops the copy there.
@@ -829,7 +1224,7 @@ mod tests {
         let mut seen = 0usize;
         let mut cb = |done: usize, _t: usize, _b: u64, _tb: u64| {
             seen = done;
-            if done >= BATCH_FILES + 5 {
+            if done >= LIMIT + 5 {
                 tok.cancel();
             }
         };
@@ -853,7 +1248,7 @@ mod tests {
         );
         assert_eq!(
             names.len(),
-            BATCH_FILES,
+            LIMIT,
             "only the confirmed batch was kept: {names:?}"
         );
         for n in &names {
@@ -875,29 +1270,54 @@ mod tests {
         let Some(base) = std::env::var_os("GUST_BENCH_DST").map(PathBuf::from) else {
             return;
         };
-        let d = tmp("bench1000");
-        fs::create_dir_all(d.join("src")).unwrap();
-        for i in 0..1000 {
-            fs::write(d.join(format!("src/f{i:04}.txt")), vec![b'x'; 4096]).unwrap();
+        let empty = std::env::var_os("GUST_BENCH_EMPTY_30K").is_some();
+        let (count, bytes) = if empty { (30_000, 0) } else { (1_000, 4096) };
+        let d = tmp("bench-copy");
+        let src = d.join("src");
+        fs::create_dir(&src).unwrap();
+        let payload = vec![b'x'; bytes];
+        for i in 0..count {
+            fs::write(src.join(format!("f{i:05}.txt")), &payload).unwrap();
         }
         let dst = base.join(format!("gust-bench-{}", std::process::id()));
         let t = std::time::Instant::now();
         copy_tree(
-            &d.join("src"),
+            &src,
             &dst,
             ConflictPolicy::Replace,
             &CancelToken::new(),
             &mut noop,
         )
         .unwrap();
-        let ms = t.elapsed().as_millis();
+        let elapsed = t.elapsed().as_millis();
         println!(
-            "BENCH copy 1000 x 4 KiB -> {}: {ms} ms (batched={})",
-            base.display(),
-            batch_durability(&dst)
+            "BENCH Gust {count} x {bytes} bytes: {elapsed} ms (batched={})",
+            batch_durability()
         );
-        fs::remove_dir_all(&dst).ok();
-        fs::remove_dir_all(&d).ok();
+        assert_eq!(fs::read_dir(&dst).unwrap().count(), count);
+        let cp_dst = base.join(format!("cp-bench-{}", std::process::id()));
+        let t = std::time::Instant::now();
+        assert!(std::process::Command::new("cp")
+            .arg("-r")
+            .arg(&src)
+            .arg(&cp_dst)
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("sync")
+            .arg("-f")
+            .arg(&cp_dst)
+            .status()
+            .unwrap()
+            .success());
+        println!(
+            "BENCH cp -r + sync -f {count} x {bytes} bytes: {} ms",
+            t.elapsed().as_millis()
+        );
+        assert_eq!(fs::read_dir(&cp_dst).unwrap().count(), count);
+        fs::remove_dir_all(&cp_dst).unwrap();
+        fs::remove_dir_all(&dst).unwrap();
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

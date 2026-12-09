@@ -35,4 +35,17 @@ TestCase {
         compare(message(), "Cancelled — finished items were kept")
         compare(drawer.stoppingFor, 0)
     }
+
+    function test_writes_at_full_bytes_show_flush_without_progress_or_eta() {
+        drawer.job = snapshot({bytes_done: 4194304, bytes_text: "4 MB of 4 MB",
+                               speed: "12 MB/s", eta: "0 s left", writing_to_disk: true})
+        compare(drawer.stateText, "Writing to disk…")
+        verify(!findChild(drawer, "jobPhase").truncated)
+        compare(findChild(drawer, "jobDetail").text, "")
+        verify(!findChild(drawer, "jobProgressFill").visible)
+        drawer.job = snapshot({state: "Confirmed", done: 1, message: "Copied 1 item"})
+        compare(drawer.stateText, "Done")
+        drawer.job = snapshot({writing_to_disk: true, stopping: true})
+        compare(drawer.stateText, "Stopping")
+    }
 }
