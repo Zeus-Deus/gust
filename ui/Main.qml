@@ -77,6 +77,8 @@ Window {
                 } else if (message !== "") win.alertText = message
                 win.qaDump("trash-restore")
             }
+            onShare_list_ready: (server, choices, auth, error) => win.shareListReady(tabModel, server, choices, auth, error)
+            onSsh_check_required: win.showSshCheck(tabModel)
             onShare_open_requested: (name) => win.askOpenShare(tabModel, name)
             onLaunch_done: (success, message) => {
                 if (success) hints.message = message
@@ -626,6 +628,7 @@ Window {
 
     // --- network shares (DESIGN §6.14) -----------------------------------
     property string shareAddress: ""
+    property string shareBrowseServer: ""
     property string shareUser: ""
     property var pendingShareOpen: null
 
@@ -677,17 +680,23 @@ Window {
     /// Ask for the address first. A typo is caught here, before anybody
     /// types a secret.
     function askShareAddress() {
+        win.shareBrowseServer = ""
         win.shareAddress = ""
         win.shareUser = ""
         prompt.secret = false
         prompt.mode = "share-address"
         prompt.openWith(qsTr("Shared folder address"), "",
-                        qsTr("//nas/media for Windows sharing, "
-                             + "or nfs://server/export for NFS"))
+                        qsTr("nas to list Windows shares, //nas/media to connect, or nfs://server/export for NFS"))
         win.qaDump("share-prompt")
     }
 
     function shareAddressEntered(text) {
+        const server = dirModel.share_server(text)
+        if (server !== "") {
+            prompt.close()
+            win.browseShares(server, "", "", dirModel)
+            return
+        }
         const bad = dirModel.share_check(text)
         if (bad !== "") {
             prompt.errorText = bad
@@ -715,6 +724,7 @@ Window {
 
     function shareUserEntered(text) {
         if (text.trim() === "") {
+            if (win.shareBrowseServer !== "") return
             prompt.close()
             win.connectShare(win.shareAddress, "", "")
             win.shareAddress = ""
@@ -731,12 +741,44 @@ Window {
     }
 
     function sharePasswordEntered(text) {
-        win.connectShare(win.shareAddress, win.shareUser, text)
+        if (win.shareBrowseServer !== "") {
+            win.browseShares(win.shareBrowseServer, win.shareUser, text, win.shareBrowseOwner)
+            win.shareBrowseServer = ""
+            win.shareBrowseOwner = null
+        } else {
+            win.connectShare(win.shareAddress, win.shareUser, text)
+        }
         // Whatever happened, the secret does not stay in QML.
         prompt.secret = false
         win.shareAddress = ""
         win.shareUser = ""
     }
+    property var shareBrowseOwner: null
+    function browseShares(server, user, password, model) {
+        if (!model || !win.requireSupport("smb")
+            || !win.beginPlaceFeedback("share-browse", server, qsTr("Listing shares on %1…").arg(server), model)) return
+        connectPanel.supportKey = "smb"
+        model.share_browse(server, user, password)
+    }
+
+    function shareListReady(model, server, choices, auth, error) {
+        const pending = connectPanel.operation
+        if (win.connectionOwner !== model || !pending || pending.op !== "share-browse" || pending.name !== server) return
+        win.finishPlaceFeedback("share-browse", server, error, model)
+        if (!connectPanel.open || error !== "") return
+        if (auth) {
+            win.shareBrowseServer = server
+            win.shareBrowseOwner = model
+            prompt.secret = false
+            prompt.mode = "share-user"
+            prompt.openWith(qsTr("Username for %1").arg(server), "",
+                            qsTr("This server asks you to sign in to list its shared folders."))
+            return
+        }
+        connectPanel.showShares(server, JSON.parse(choices))
+        win.qaDump("share-list")
+    }
+
     function connectShare(address, user, password) {
         const supportKey = address.trim().toLowerCase().startsWith("nfs://") ? "nfs" : "smb"
         if (!win.requireSupport(supportKey)) return
@@ -1246,6 +1288,7 @@ Window {
     /// Connect a place from the Connect panel. A Tailscale device first
     /// asks which login to use; the rest connect as configured.
     property var pendingTailnet: null
+    property var sshAttempt: null
     property var connectionOwner: null
     function beginPlaceFeedback(op, name, title, owner) {
         if (connectPanel.busy) { connectPanel.showFeedback("", "", false); return false }
@@ -1258,8 +1301,31 @@ Window {
         }
         if (!connectPanel.beginFeedback(op, name, title)) return false
         win.connectionOwner = model
+        win.sshAttempt = null
         win.alertText = ""
         return true
+    }
+    function showSshCheck(model) {
+        if (!win.sshAttempt || win.sshAttempt.model !== model || win.connectionOwner !== model || !connectPanel.busy) return
+        connectPanel.sshCheck = true
+        connectPanel.feedbackTitle = qsTr("Tailscale needs you to confirm this login")
+        connectPanel.feedbackBody = qsTr("Open the login page to continue connecting.")
+        win.qaDump("ssh-check")
+    }
+
+    function retrySshCheck() {
+        const attempt = win.sshAttempt
+        if (connectPanel.busy || !connectPanel.sshRetry || !attempt || !attempt.model) return
+        if (attempt.kind === "tailnet") win.startTailnetAttempt(attempt, attempt.user, false)
+        else win.startSshAttempt(attempt.name, attempt.model)
+    }
+
+    function startSshAttempt(name, model) {
+        if (!win.beginPlaceFeedback("remote-connect", name, qsTr("Connecting to %1…").arg(name), model)) return
+        win.sshAttempt = { kind: "ssh", name: name, model: model }
+        connectPanel.supportKey = "ssh"
+        const error = model.remote_connect(name)
+        if (error !== "") { win.alertText = error; win.finishPlaceFeedback("remote-connect", name, error, model) }
     }
     function finishPlaceFeedback(op, name, message, owner) {
         if (!win.connectionOwner || (owner && owner !== win.connectionOwner)) return
@@ -1298,6 +1364,15 @@ Window {
             if (confirm.purpose === "share-open" && confirm.visible) confirm.close()
         }
         if (win.pendingTailnet && win.pendingTailnet.model === model) win.pendingTailnet = null
+        if (win.sshAttempt && win.sshAttempt.model === model) {
+            win.sshAttempt = null
+            connectPanel.sshCheck = false
+            connectPanel.sshRetry = false
+        }
+        if (win.shareBrowseOwner === model) {
+            win.shareBrowseOwner = null
+            win.shareBrowseServer = ""
+        }
         if (win.connectionOwner !== model) return
         const pending = connectPanel.operation
         if (pending) connectPanel.completeFeedback(pending.op, pending.name,
@@ -1315,13 +1390,13 @@ Window {
     function connectPlace(kind, name, target, user) {
         if (kind === "mobile") { win.runAction("device-share:" + name); return }
         if (!win.requireSupport(kind === "cloud" ? "cloud" : "ssh")) return
-        if (kind === "ssh" || kind === "cloud") {
-            const op = kind === "ssh" ? "remote-connect" : "cloud-connect"
-            if (!win.beginPlaceFeedback(op, name, qsTr("Connecting to %1…").arg(name))) return
-            connectPanel.supportKey = kind === "cloud" ? "cloud" : "ssh"
+        if (kind === "ssh") { win.startSshAttempt(name, dirModel); return }
+        if (kind === "cloud") {
+            if (!win.beginPlaceFeedback("cloud-connect", name, qsTr("Connecting to %1…").arg(name))) return
+            connectPanel.supportKey = "cloud"
             const model = win.connectionOwner
-            const error = kind === "ssh" ? model.remote_connect(name) : model.cloud_connect(name)
-            if (error !== "") { win.alertText = error; win.finishPlaceFeedback(op, name, error, model) }
+            const error = model.cloud_connect(name)
+            if (error !== "") { win.alertText = error; win.finishPlaceFeedback("cloud-connect", name, error, model) }
             return
         }
         if (connectPanel.busy) { connectPanel.showFeedback("", "", false); return }
@@ -1347,6 +1422,7 @@ Window {
         }
         if (!win.beginPlaceFeedback("tailnet-connect", t.name, qsTr("Connecting to %1…").arg(t.name), t.model)) return
         connectPanel.supportKey = "ssh"
+        win.sshAttempt = { kind: "tailnet", name: t.name, target: t.target, model: t.model, user: user }
         const error = t.model.tailnet_connect(t.name, t.target, user, trust)
         if (error !== "") { win.alertText = error; win.finishPlaceFeedback("tailnet-connect", t.name, error, t.model) }
     }
@@ -4719,10 +4795,16 @@ Window {
         id: prompt
         anchors.fill: parent
         property string mode: ""
-        allowEmpty: mode === "share-user"
+        allowEmpty: mode === "share-user" && win.shareBrowseServer === ""
         emptyAcceptText: mode === "share-user" ? qsTr("Connect automatically") : ""
         onVisibleChanged: win.qaDump("prompt")
         onClosed: {
+            if (prompt.claimingFocus) return
+            if (win.shareBrowseServer !== "" && (prompt.mode === "share-user" || prompt.mode === "share-password")) {
+                win.shareBrowseServer = ""
+                win.shareBrowseOwner = null
+                win.shareUser = ""
+            }
             // A worker can open a question while the text prompt fades out.
             if (connectPanel.open && !confirm.visible && !conflictDialog.visible) connectPanel.refocus()
             else win.focusList()
@@ -4818,14 +4900,23 @@ Window {
         onConnectRequested: (kind, name, target, user) => {
             win.connectPlace(kind, name, target, user)
         }
+        onOpenSshCheckRequested: if (win.connectionOwner) win.connectionOwner.open_ssh_check()
+        onCancelConnectRequested: if (win.connectionOwner) win.connectionOwner.cancel_connect_work()
+        onRetrySshRequested: win.retrySshCheck()
         onRefreshRequested: win.refreshPlaces()
         onOpenRequested: (path) => { connectPanel.hide(); dirModel.navigate(path) }
         onDisconnectRequested: (kind, name) => win.disconnectPlace(kind, name)
         onActionRequested: (a) => {
             if (a.startsWith("setup-install:")) win.installSupport(a.substring(14))
-            else win.runAction(a)
+            else if (a.startsWith("share-choice:")) {
+                connectPanel.shareChoices = null
+                win.shareAddressEntered(a.substring(13))
+            } else win.runAction(a)
         }
         onClosed: {
+            if (connectPanel.operation && connectPanel.operation.op === "share-browse" && win.connectionOwner)
+                win.connectionOwner.cancel_connect_work()
+            connectPanel.shareChoices = null
             win.finishShareOpen(false)
             win.focusList()
             win.qaDump("connect-closed")

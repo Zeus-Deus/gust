@@ -18,6 +18,7 @@ Item {
         property alias prompt: fixturePrompt
         QtObject {
             id: fixturePrompt
+            readonly property QtObject prompt: fixturePrompt
             property bool visible: false
             property bool claimingFocus: false
             property int promptCalls: 0
@@ -59,6 +60,9 @@ Item {
         property bool closing: false
         property bool closeNow: false
         property bool prefsClosing: false
+        property var sshAttempt: null
+        property string shareBrowseServer: ""
+        property var shareBrowseOwner: null
         property var pendingTailnet: null
         property string pendingTailnetUser: ""
         QtObject { id: hints; property string message: "" }
@@ -83,6 +87,7 @@ Item {
             function cloud_connect(name) { return remote_connect(name) }
             function tailnet_connect(name, target, user, trust) { return remote_connect(name) }
             function cloud_setup() { cloudSetupCalls += 1 }
+            function share_server(address) { return "" }
             function share_check(address) { return "" }
             function share_mount(address, user, domain, password) { return remote_connect(address) }
             readonly property var tabModel: fakeModel
