@@ -48,6 +48,7 @@ pub struct Settings {
     pub key_preset: KeyPreset,
     /// Show dotfiles when a folder opens (Ctrl+H still toggles per tab).
     pub show_hidden: bool,
+    pub folders_first: bool,
     pub sidebar: bool,
     pub density: Density,
     /// Takes effect at the next start: the renderer is chosen before Qt.
@@ -62,6 +63,7 @@ impl Default for Settings {
         Settings {
             key_preset: KeyPreset::Standard,
             show_hidden: false,
+            folders_first: true,
             sidebar: true,
             density: Density::Normal,
             renderer: RendererChoice::Auto,
@@ -107,6 +109,11 @@ impl Settings {
                         s.show_hidden = b
                     }
                 }
+                "folders_first" => {
+                    if let Ok(b) = v.parse() {
+                        s.folders_first = b
+                    }
+                }
                 "sidebar" => {
                     if let Ok(b) = v.parse() {
                         s.sidebar = b
@@ -144,7 +151,13 @@ impl Settings {
         // also lands on `value`: from_text ignores what it rejects.
         let known = matches!(
             key,
-            "key_preset" | "show_hidden" | "sidebar" | "density" | "renderer" | "restore_tabs"
+            "key_preset"
+                | "show_hidden"
+                | "folders_first"
+                | "sidebar"
+                | "density"
+                | "renderer"
+                | "restore_tabs"
         );
         let echoed = probe.to_text().lines().any(|l| {
             l.split_once('=')
@@ -160,7 +173,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         format!(
             "# Gust settings. Edited from Settings in the command palette (:settings).\n\
-             key_preset = \"{}\"\nshow_hidden = {}\nsidebar = {}\ndensity = \"{}\"\nrenderer = \"{}\"\nrestore_tabs = {}\n",
+             key_preset = \"{}\"\nshow_hidden = {}\nfolders_first = {}\nsidebar = {}\ndensity = \"{}\"\nrenderer = \"{}\"\nrestore_tabs = {}\n",
             match self.key_preset {
                 KeyPreset::Standard => "standard",
                 KeyPreset::Vim => "vim",
@@ -168,6 +181,7 @@ impl Settings {
                 KeyPreset::Windows => "windows",
             },
             self.show_hidden,
+            self.folders_first,
             self.sidebar,
             match self.density {
                 Density::Compact => "compact",

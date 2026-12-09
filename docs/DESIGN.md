@@ -123,6 +123,11 @@ transient sort remains effective for its location even when persistence is
 suppressed or admission is rejected. Navigation/reload policy must distinguish
 that local choice from the remembered sort without silently replacing it.
 
+Settings stores a default-on `folders_first` boolean. It controls grouping
+for every sort field. An explicit toggle reprojects open listings through
+the usual publication holds, and navigation and reload read the saved
+grouping. Per-folder sort records still contain only field and direction.
+
 Session changes remain dirty across initial preference loading and an expired
 debounce. Once ready, current user tabs are admitted rather than restoring an
 old session over them. The first user close captures the final session even if

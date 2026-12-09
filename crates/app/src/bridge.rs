@@ -26,6 +26,7 @@ pub mod qobject {
         // can name it.
         include!("gust_list_model.h");
         type GustListModel;
+        fn gust_list_time(seconds: i64) -> QString;
     }
 
     unsafe extern "C++" {
@@ -82,6 +83,7 @@ pub mod qobject {
         /// (current one marked) and a peek at the item under the cursor.
         /// Filled on a worker after request_columns().
         #[qproperty(QString, columns_side)]
+        #[qproperty(QString, template_items)]
         #[qproperty(QString, peek_visual)]
         #[qproperty(QString, delete_total)]
         #[qproperty(bool, trash_busy)]
@@ -191,6 +193,8 @@ pub mod qobject {
         #[qinvokable]
         fn navigate_up(self: Pin<&mut DirModel>);
         #[qinvokable]
+        fn columns_enter(self: Pin<&mut DirModel>);
+        #[qinvokable]
         fn go_back(self: Pin<&mut DirModel>);
         #[qinvokable]
         fn go_forward(self: Pin<&mut DirModel>);
@@ -250,6 +254,8 @@ pub mod qobject {
         /// Change one setting and save. Returns "" or why it failed.
         #[qinvokable]
         fn settings_set(self: &DirModel, key: &QString, value: &QString) -> QString;
+        #[qinvokable]
+        fn apply_folders_first(self: Pin<&mut DirModel>, on: bool);
         /// Make Gust the default file manager, or give it back, through the
         /// same tested path as the command line.
         #[qinvokable]
@@ -982,6 +988,17 @@ pub mod qobject {
         /// Create an empty file here, never replacing one. "" or why not.
         #[qinvokable]
         fn new_file(self: Pin<&mut DirModel>, name: &QString) -> QString;
+        #[qinvokable]
+        fn refresh_templates(self: Pin<&mut DirModel>);
+        #[qinvokable]
+        fn create_from_template(
+            self: Pin<&mut DirModel>,
+            token: &QString,
+            destination: &QString,
+            name: &QString,
+        ) -> QString;
+        #[qsignal]
+        fn template_created(self: Pin<&mut DirModel>, name: QString, error: QString);
         /// The removable drive this folder is on, as its device path, or ""
         /// (Ctrl+E ejects it).
         #[qinvokable]
@@ -1173,10 +1190,21 @@ const ROLE_ICON_KEY: i32 = 0x010D;
 const ROLE_EMBLEMS: i32 = 0x010E;
 const ROLE_TAGS: i32 = 0x010F;
 
+struct HistoryVisit {
+    key: LocationKey,
+    cursor: Option<std::ffi::OsString>,
+}
+
 pub struct DirModelRust {
     empty_reason: QString,
     columns_side: QString,
     columns_gen: u64,
+    template_items: QString,
+    template_paths: Vec<PathBuf>,
+    template_revision: u64,
+    templates_loading: bool,
+    template_creating: bool,
+    template_cancel: CancelToken,
     peek_visual: QString,
     peek_gen: u64,
     /// The file Quick Look shows, byte-exact. Rows move under an open
@@ -1206,6 +1234,7 @@ pub struct DirModelRust {
     notice: QString,
     sort_field: QString,
     sort_ascending: bool,
+    folders_first: bool,
     local_sort: crate::sort_state::SortState,
     filter: QString,
     cursor: i32,
@@ -1232,8 +1261,8 @@ pub struct DirModelRust {
     columns_cursor: Option<std::ffi::OsString>,
     columns_tokens: std::collections::HashSet<String>,
     generation: u64,
-    back: Vec<LocationKey>,
-    forward: Vec<LocationKey>,
+    back: Vec<HistoryVisit>,
+    forward: Vec<HistoryVisit>,
     /// Buffers type-ahead keystrokes so "Pro" searches for "Pro".
     type_ahead: gust_core::search::TypeAhead,
     /// Exact receipts and labels from the last successful Trash batch.
@@ -1383,6 +1412,7 @@ impl std::ops::Deref for DirModelRust {
 }
 impl Drop for DirModelRust {
     fn drop(&mut self) {
+        self.template_cancel.cancel();
         // Runtime retains the displayed owner until this GUI reference leaves.
         let empty = crate::projection::Frame::empty(self.key.clone());
         let old = std::mem::replace(&mut self.frame, empty);
@@ -1586,7 +1616,14 @@ impl Default for DirModelRust {
             .and_then(|p| gust_core::handoff::Handoff::take(std::path::Path::new(&p)))
             .filter(|h| h.location == home)
         {
-            model.back = h.back.iter().map(LocationKey::local).collect();
+            model.back = h
+                .back
+                .iter()
+                .map(|path| HistoryVisit {
+                    key: LocationKey::local(path),
+                    cursor: None,
+                })
+                .collect();
             model.show_hidden = h.show_hidden;
             if model.focus_name.is_none() {
                 model.focus_name = h.cursor_name.clone();
@@ -1605,6 +1642,7 @@ impl DirModelRust {
         if key != self.requested_key {
             self.navigation_epoch = self.navigation_epoch.wrapping_add(1);
             self.pending_share_open = None;
+            self.focus_name = None;
             self.requested_key = key;
         }
     }
@@ -1626,6 +1664,12 @@ impl DirModelRust {
             empty_reason: QString::from(""),
             columns_side: QString::from(""),
             columns_gen: 0,
+            template_items: QString::from("[]"),
+            template_paths: Vec::new(),
+            template_revision: 0,
+            templates_loading: false,
+            template_creating: false,
+            template_cancel: CancelToken::new(),
             peek_visual: QString::from(""),
             peek_gen: 0,
             preview_target: None,
@@ -1642,6 +1686,7 @@ impl DirModelRust {
             trash_rows: Vec::new(),
             sort_field: QString::from("name"),
             sort_ascending: true,
+            folders_first: true,
             local_sort: Default::default(),
             filter: QString::from(""),
             cursor: 0,
@@ -1765,7 +1810,7 @@ impl DirModelRust {
         gust_core::entry::SortSpec {
             field,
             ascending: self.sort_ascending,
-            dirs_first: true,
+            dirs_first: self.folders_first,
         }
     }
 
@@ -1983,28 +2028,57 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
-fn human_time(mtime: i64) -> String {
-    use std::cell::Cell;
-    thread_local! {
-        // (utc offset, when it was read). data() runs per painted row, so the
-        // zone is not re-read every call — once a minute follows DST.
-        static OFFSET: Cell<(i64, i64)> = const { Cell::new((0, i64::MIN)) };
+fn user_templates(cancel: &CancelToken) -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+    else {
+        return Vec::new();
+    };
+    let dir = std::env::var_os("XDG_TEMPLATES_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            let config = std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| home.join(".config"));
+            let contents = std::fs::read_to_string(config.join("user-dirs.dirs")).ok()?;
+            gust_core::icons::parse_user_dirs(&contents, &home).remove("TEMPLATES")
+        })
+        .unwrap_or_else(|| home.join("Templates"));
+    // xdg-user-dirs represents a disabled directory as HOME itself.
+    if dir.components().eq(home.components())
+        || cancel.is_cancelled()
+        || !gust_core::stall::probe_if_risky(&dir, std::time::Duration::from_secs(2))
+            .is_responsive()
+    {
+        return Vec::new();
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let offset = OFFSET.with(|c| {
-        let (off, at) = c.get();
-        if now.saturating_sub(at) < 60 {
-            off
-        } else {
-            let off = gust_core::properties::local_offset_seconds();
-            c.set((off, now));
-            off
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        if cancel.checkpoint() {
+            return Vec::new();
         }
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= gust_ops::create::TEMPLATE_MAX_BYTES)
+        {
+            paths.push(path);
+        }
+    }
+    paths.sort_by(|a, b| {
+        gust_core::entry::natural_cmp(
+            a.file_name().unwrap_or_default(),
+            b.file_name().unwrap_or_default(),
+        )
     });
-    gust_core::properties::relative_time(mtime, now, offset)
+    paths
 }
 
 /// Open through the desktop. An opener can start and still fail to open the
@@ -2202,12 +2276,14 @@ impl qobject::DirModel {
         self.as_mut().preferences_subscribe();
         self.as_mut().projection_subscribe();
         let key = self.as_ref().requested_key.clone();
-        let remembered = crate::preferences::process().snapshot().sorts;
-        let spec = self
+        let preferences = crate::preferences::process().snapshot();
+        let mut spec = self
             .as_mut()
             .rust_mut()
             .local_sort
-            .for_reload(&key, &remembered);
+            .for_reload(&key, &preferences.sorts);
+        spec.dirs_first = preferences.settings.folders_first;
+        self.as_mut().rust_mut().folders_first = spec.dirs_first;
         let field = gust_core::sorts::sort_text(spec.field, true)
             .trim_end_matches("-asc")
             .to_string();
@@ -2855,8 +2931,7 @@ impl qobject::DirModel {
             self.as_mut().relist_focusing(name.to_owned());
             return;
         }
-        self.as_mut().focus_on_name(name.to_owned());
-        self.navigate(&QString::from(dir.to_string_lossy().as_ref()));
+        self.navigate_path_focusing(dir.to_path_buf(), Some(name.to_owned()));
     }
 
     fn request_trash_list(mut self: Pin<&mut Self>) -> QString {
@@ -3116,6 +3191,7 @@ impl qobject::DirModel {
         };
         QString::from(&serde_json::json!({
             "key_preset": st.key_preset_name(), "show_hidden": st.show_hidden,
+            "folders_first": st.folders_first,
             "sidebar": st.sidebar, "density": st.density_name(),
             "renderer": st.renderer_name(), "restore_tabs": st.restore_tabs,
             "spacing": st.density.spacing(), "is_default": integration.is_default,
@@ -3142,6 +3218,13 @@ impl qobject::DirModel {
         )) {
             Ok(_) => QString::default(),
             Err(error) => QString::from(&error),
+        }
+    }
+
+    fn apply_folders_first(mut self: Pin<&mut Self>, on: bool) {
+        if self.as_ref().folders_first != on {
+            self.as_mut().rust_mut().folders_first = on;
+            self.queue_projection(2);
         }
     }
 
@@ -3638,7 +3721,7 @@ impl qobject::DirModel {
             back: self
                 .back
                 .iter()
-                .filter_map(|k| k.as_path().map(|p| p.to_path_buf()))
+                .filter_map(|visit| visit.key.as_path().map(Path::to_path_buf))
                 .collect(),
             show_hidden: self.show_hidden,
         };
@@ -5914,16 +5997,18 @@ impl qobject::DirModel {
         // the results would stay on screen. Re-list the current key instead.
         let origin = self.as_mut().rust_mut().find_origin.take();
         // Back on the row the user left, not the top of the folder.
-        if let Some(name) = self.as_mut().rust_mut().find_return.take() {
-            self.as_mut().focus_on_name(name);
-        }
+        let focus = self.as_mut().rust_mut().find_return.take();
         match origin.as_ref().and_then(|k| k.as_path()) {
             // If a result was opened, the key DID move; go back deliberately.
             Some(p) if Some(p) != self.as_ref().key.as_path() => {
-                let q = QString::from(p.to_string_lossy().as_ref());
-                self.as_mut().navigate(&q);
+                self.as_mut().navigate_path_focusing(p.to_path_buf(), focus);
             }
-            _ => self.as_mut().reload(),
+            _ => {
+                if let Some(name) = focus {
+                    self.as_mut().focus_on_name(name);
+                }
+                self.as_mut().reload();
+            }
         }
         self.as_mut().set_status(QString::from("Search cleared"));
     }
@@ -6543,11 +6628,43 @@ impl qobject::DirModel {
         });
     }
 
+    fn history_visit(&self) -> HistoryVisit {
+        let cursor = if self.key == self.requested_key && !self.finding {
+            self.entry_at(self.cursor).map(|entry| entry.name.clone())
+        } else {
+            None
+        };
+        HistoryVisit {
+            key: self.requested_key.clone(),
+            cursor,
+        }
+    }
+
+    fn load_history_visit(mut self: Pin<&mut Self>, visit: HistoryVisit) {
+        {
+            let mut state = self.as_mut().rust_mut();
+            state.request_location(visit.key);
+            state.type_ahead.clear();
+        }
+        if let Some(name) = visit.cursor {
+            self.as_mut().focus_on_name(name);
+        }
+        self.load_current();
+    }
+
     fn navigate(mut self: Pin<&mut Self>, path: &QString) {
         self.as_mut()
             .navigate_path(typed_navigation_path(&path.to_string()));
     }
-    fn navigate_path(mut self: Pin<&mut Self>, p: PathBuf) {
+    fn navigate_path(self: Pin<&mut Self>, p: PathBuf) {
+        self.navigate_path_focusing(p, None);
+    }
+
+    fn navigate_path_focusing(
+        mut self: Pin<&mut Self>,
+        p: PathBuf,
+        focus: Option<std::ffi::OsString>,
+    ) {
         if self.as_mut().refuse_pending_selection() {
             return;
         }
@@ -6559,7 +6676,7 @@ impl qobject::DirModel {
         {
             return;
         }
-        let old = self.as_ref().requested_key.clone();
+        let old = self.as_ref().history_visit();
         {
             let mut r = self.as_mut().rust_mut();
             r.back.push(old);
@@ -6568,6 +6685,9 @@ impl qobject::DirModel {
             r.type_ahead.clear();
         }
         self.as_mut().set_filter(QString::default());
+        if let Some(name) = focus {
+            self.as_mut().focus_on_name(name);
+        }
         self.load_current();
     }
     fn navigate_up(mut self: Pin<&mut Self>) {
@@ -6577,15 +6697,36 @@ impl qobject::DirModel {
         let Some(parent) = self.as_ref().requested_key.parent() else {
             return;
         };
-        let old = self.as_ref().requested_key.clone();
+        let old = self.as_ref().history_visit();
+        let child = Path::new(old.key.location())
+            .file_name()
+            .map(std::ffi::OsStr::to_owned);
         {
             let mut r = self.as_mut().rust_mut();
             r.back.push(old);
             r.forward.clear();
-            r.request_location(parent);
-            r.type_ahead.clear();
         }
-        self.load_current();
+        self.load_history_visit(HistoryVisit {
+            key: parent,
+            cursor: child,
+        });
+    }
+
+    fn columns_enter(self: Pin<&mut Self>) {
+        let model = self.as_ref();
+        if model.key != model.requested_key || model.finding {
+            return;
+        }
+        let Some(entry) = model
+            .entry_at(model.cursor)
+            .filter(|e| e.kind == EntryKind::Dir)
+        else {
+            return;
+        };
+        let target = model.key.join(&entry.name);
+        if let Some(path) = target.as_path() {
+            self.navigate_path(path.to_path_buf());
+        }
     }
     fn go_back(mut self: Pin<&mut Self>) {
         if self.as_mut().refuse_pending_selection() {
@@ -6594,14 +6735,9 @@ impl qobject::DirModel {
         let Some(prev) = self.as_mut().rust_mut().back.pop() else {
             return;
         };
-        let cur = self.as_ref().requested_key.clone();
-        {
-            let mut r = self.as_mut().rust_mut();
-            r.forward.push(cur);
-            r.request_location(prev);
-            r.type_ahead.clear();
-        }
-        self.load_current();
+        let cur = self.as_ref().history_visit();
+        self.as_mut().rust_mut().forward.push(cur);
+        self.load_history_visit(prev);
     }
     fn go_forward(mut self: Pin<&mut Self>) {
         if self.as_mut().refuse_pending_selection() {
@@ -6610,14 +6746,9 @@ impl qobject::DirModel {
         let Some(next) = self.as_mut().rust_mut().forward.pop() else {
             return;
         };
-        let cur = self.as_ref().requested_key.clone();
-        {
-            let mut r = self.as_mut().rust_mut();
-            r.back.push(cur);
-            r.request_location(next);
-            r.type_ahead.clear();
-        }
-        self.load_current();
+        let cur = self.as_ref().history_visit();
+        self.as_mut().rust_mut().back.push(cur);
+        self.load_history_visit(next);
     }
 
     fn can_go_back(&self) -> bool {
@@ -7824,8 +7955,16 @@ impl qobject::DirModel {
         use std::os::unix::fs::MetadataExt;
         let c = &p.clashes[i];
         let facts = |path: &std::path::Path| match path.symlink_metadata() {
-            Ok(m) if m.is_dir() => (true, "folder".to_string(), human_time(m.mtime())),
-            Ok(m) => (false, human_size(m.len()), human_time(m.mtime())),
+            Ok(m) if m.is_dir() => (
+                true,
+                "folder".to_string(),
+                qobject::gust_list_time(m.mtime()).to_string(),
+            ),
+            Ok(m) => (
+                false,
+                human_size(m.len()),
+                qobject::gust_list_time(m.mtime()).to_string(),
+            ),
             Err(_) => (false, "gone".to_string(), String::new()),
         };
         let (old_dir, old_size, old_time) = facts(&c.existing);
@@ -8823,6 +8962,137 @@ impl qobject::DirModel {
             }
             Err(e) => QString::from(&e),
         }
+    }
+
+    fn refresh_templates(mut self: Pin<&mut Self>) {
+        if admin_session() || chooser_session() || self.as_ref().templates_loading {
+            return;
+        }
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return;
+        };
+        let cancel = self.as_ref().template_cancel.clone();
+        let revision = self.as_ref().template_revision.wrapping_add(1);
+        self.as_mut().rust_mut().templates_loading = true;
+        let started = std::thread::Builder::new()
+            .name("gust-list-templates".into())
+            .spawn(move || {
+                let paths = user_templates(&cancel);
+                let rows: Vec<_> = paths
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, path)| {
+                        let name = path.file_name()?;
+                        Some(serde_json::json!({
+                            "label": gust_core::location::escape_for_display(name),
+                            "token": format!("{revision}:{index}"),
+                        }))
+                    })
+                    .collect();
+                let json = serde_json::Value::Array(rows).to_string();
+                let _ = thread.queue(move |mut model| {
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    model.as_mut().rust_mut().templates_loading = false;
+                    if paths == model.as_ref().template_paths {
+                        return;
+                    }
+                    {
+                        let mut state = model.as_mut().rust_mut();
+                        state.template_revision = revision;
+                        state.template_paths = paths;
+                    }
+                    model.as_mut().set_template_items(QString::from(&json));
+                });
+            });
+        if started.is_err() {
+            self.as_mut().rust_mut().templates_loading = false;
+        }
+    }
+
+    fn create_from_template(
+        mut self: Pin<&mut Self>,
+        token: &QString,
+        destination: &QString,
+        name: &QString,
+    ) -> QString {
+        let model = self.as_ref();
+        if admin_session() || chooser_session() || model.finding {
+            return QString::from("Templates are unavailable here.");
+        }
+        if model.template_creating {
+            return QString::from("A new file is already being created.");
+        }
+        let key = model.key.clone();
+        let destination = LocationKey::from_token(&destination.to_string());
+        let Some(dir) = key
+            .as_path()
+            .filter(|_| destination.as_ref() == Some(&key) && key == model.requested_key)
+            .map(Path::to_path_buf)
+        else {
+            return QString::from("The destination changed. Choose the template again.");
+        };
+        let token = token.to_string();
+        let Some(template) = token
+            .split_once(':')
+            .and_then(|(revision, index)| {
+                Some((revision.parse::<u64>().ok()?, index.parse::<usize>().ok()?))
+            })
+            .filter(|(revision, _)| *revision == model.template_revision)
+            .and_then(|(_, index)| model.template_paths.get(index))
+            .cloned()
+        else {
+            return QString::from("The templates changed. Choose the template again.");
+        };
+        let raw = std::ffi::OsString::from(name.to_string());
+        if let Err(error) = gust_ops::recursive::validate_name(&raw) {
+            return QString::from(&error.to_string());
+        }
+        let Some(thread) = model.qt_thread_handle() else {
+            return QString::from("Could not start creating the file.");
+        };
+        let cancel = model.template_cancel.clone();
+        let navigation_epoch = model.navigation_epoch;
+        let started = std::thread::Builder::new()
+            .name("gust-create-from-template".into())
+            .spawn(move || {
+                let timeout = std::time::Duration::from_secs(2);
+                let ready = std::iter::once(dir.as_path())
+                    .chain(template.parent())
+                    .all(|path| {
+                        !cancel.is_cancelled()
+                            && gust_core::stall::probe_if_risky(path, timeout).is_responsive()
+                    });
+                if cancel.is_cancelled() {
+                    return;
+                }
+                let result = if ready {
+                    gust_ops::create::new_from_template(&dir, &raw, &template)
+                } else {
+                    Err("The template or its destination is unavailable.".to_string())
+                };
+                let _ = thread.queue(move |mut model| {
+                    model.as_mut().rust_mut().template_creating = false;
+                    let shown = gust_core::location::escape_for_display(&raw);
+                    if result.is_ok()
+                        && model.as_ref().key == key
+                        && model.as_ref().requested_key == key
+                        && model.as_ref().navigation_epoch == navigation_epoch
+                    {
+                        model.as_mut().relist_focusing(raw);
+                    }
+                    model.as_mut().template_created(
+                        QString::from(&shown),
+                        QString::from(&result.err().unwrap_or_default()),
+                    );
+                });
+            });
+        if started.is_err() {
+            return QString::from("Could not start creating the file.");
+        }
+        self.as_mut().rust_mut().template_creating = true;
+        QString::default()
     }
 
     fn device_here(&self) -> QString {
@@ -10126,11 +10396,10 @@ impl qobject::DirModel {
                 QVariant::from(&QString::from(&s))
             }
             ROLE_MODIFIED => {
-                let s = match e.meta {
-                    Some(m) => human_time(m.mtime),
-                    None => "…".into(),
-                };
-                QVariant::from(&QString::from(&s))
+                let s = e
+                    .meta
+                    .map_or_else(|| QString::from("…"), |m| qobject::gust_list_time(m.mtime));
+                QVariant::from(&s)
             }
             ROLE_IS_DIR => QVariant::from(&(e.kind == EntryKind::Dir)),
             ROLE_IS_HIDDEN => QVariant::from(&e.is_hidden()),
