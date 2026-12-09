@@ -129,36 +129,48 @@ pub const RULE_BEGIN: &str =
     "-- >>> gust: Open/Save dialogs float (remove with: gust --file-dialogs off)";
 pub const RULE_END: &str = "-- <<< gust";
 
-/// Omarchy's own treatment for dialogs: floating, centred, its dialog size.
-fn rule_block() -> String {
-    format!(
-        "{RULE_BEGIN}\no.window(\"gust-chooser\", {{ tag = \"+floating-window\" }})\n{RULE_END}\n"
-    )
+const RULE_BEGIN_WITH_SEPARATOR: &str =
+    "-- >>> gust: Open/Save dialogs float (remove with: gust --file-dialogs off, includes preceding newline)";
+const LEGACY_RULE: &str = r#"o.window("gust-chooser", { tag = "+floating-window" })"#;
+const PINNED_RULE: &str = r#"o.window("gust-chooser", { tag = "+floating-window", pin = true })"#;
+
+fn starts_rule(line: &str) -> bool {
+    matches!(line, RULE_BEGIN | RULE_BEGIN_WITH_SEPARATOR)
 }
 
 pub fn has_rule(text: &str) -> bool {
-    text.lines().any(|l| l == RULE_BEGIN)
+    text.lines().any(starts_rule)
 }
 
 pub fn add_rule(text: &str) -> String {
     if has_rule(text) {
+        let legacy = format!("{RULE_BEGIN}\n{LEGACY_RULE}\n{RULE_END}\n");
+        if let Some(start) = text.find(&legacy) {
+            if start == 0 || text.as_bytes()[start - 1] == b'\n' {
+                return text.replacen(&legacy, &legacy.replace(LEGACY_RULE, PINNED_RULE), 1);
+            }
+        }
         return text.to_string();
     }
     let mut out = text.to_string();
-    if !out.is_empty() && !out.ends_with('\n') {
+    let begin = if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
-    }
-    out.push_str(&rule_block());
+        RULE_BEGIN_WITH_SEPARATOR
+    } else {
+        RULE_BEGIN
+    };
+    out.push_str(&format!("{begin}\n{PINNED_RULE}\n{RULE_END}\n"));
     out
 }
 
-/// Remove exactly the marked block; every other line is left as it is. A
-/// block that lost its end marker is left alone: nothing says where it stops,
-/// and what follows may be the user's. Check `has_rule` afterwards.
+/// A missing end marker leaves the file alone. Remove an inserted separator
+/// only when it is still the final newline after the block is removed.
 pub fn remove_rule(text: &str) -> String {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let bare = |line: &str| line.trim_end_matches('\n') == RULE_BEGIN;
-    let Some(begin) = lines.iter().position(|l| bare(l)) else {
+    let Some(begin) = lines
+        .iter()
+        .position(|l| starts_rule(l.trim_end_matches('\n')))
+    else {
         return text.to_string();
     };
     let Some(len) = lines[begin..]
@@ -168,7 +180,14 @@ pub fn remove_rule(text: &str) -> String {
         return text.to_string();
     };
     let mut out = lines[..begin].concat();
-    out.push_str(&lines[begin + len + 1..].concat());
+    let after = &lines[begin + len + 1..];
+    if after.is_empty()
+        && lines[begin].trim_end_matches('\n') == RULE_BEGIN_WITH_SEPARATOR
+        && out.ends_with('\n')
+    {
+        out.pop();
+    }
+    out.push_str(&after.concat());
     out
 }
 

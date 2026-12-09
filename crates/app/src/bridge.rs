@@ -506,6 +506,29 @@ pub mod qobject {
         /// Is the row something Gust would offer to extract?
         #[qinvokable]
         fn row_is_archive(self: &DirModel, row: i32) -> bool;
+        #[qinvokable]
+        fn share_server(self: &DirModel, address: QString) -> QString;
+        #[qinvokable]
+        fn share_browse(
+            self: Pin<&mut DirModel>,
+            server: QString,
+            user: QString,
+            password: QString,
+        );
+        #[qsignal]
+        fn share_list_ready(
+            self: Pin<&mut DirModel>,
+            server: QString,
+            choices: QString,
+            auth: bool,
+            error: QString,
+        );
+        #[qinvokable]
+        fn cancel_connect_work(self: &DirModel);
+        #[qsignal]
+        fn ssh_check_required(self: Pin<&mut DirModel>);
+        #[qinvokable]
+        fn open_ssh_check(self: &DirModel);
         /// Mount a network share. The password is handed to GIO on stdin and
         /// is never stored, logged or placed in argv (DESIGN §6.14).
         #[qinvokable]
@@ -1179,6 +1202,9 @@ pub struct DirModelRust {
     columns_gen: u64,
     peek_visual: QString,
     peek_gen: u64,
+    connect_cancel: CancelToken,
+    ssh_check_url: Option<String>,
+    peek_visual_cancel: CancelToken,
     /// The file Quick Look shows, byte-exact. Rows move under an open
     /// preview (a chmod reloads the folder); this does not.
     preview_target: Option<std::path::PathBuf>,
@@ -1383,6 +1409,8 @@ impl std::ops::Deref for DirModelRust {
 }
 impl Drop for DirModelRust {
     fn drop(&mut self) {
+        self.peek_visual_cancel.cancel();
+        self.connect_cancel.cancel();
         // Runtime retains the displayed owner until this GUI reference leaves.
         let empty = crate::projection::Frame::empty(self.key.clone());
         let old = std::mem::replace(&mut self.frame, empty);
@@ -1628,6 +1656,9 @@ impl DirModelRust {
             columns_gen: 0,
             peek_visual: QString::from(""),
             peek_gen: 0,
+            connect_cancel: CancelToken::new(),
+            ssh_check_url: None,
+            peek_visual_cancel: CancelToken::new(),
             preview_target: None,
             run_token: 0,
             pending_run: None,
@@ -2099,6 +2130,9 @@ impl qobject::DirModel {
                 let _ = thread.queue(move |mut model| {
                     model.as_mut().set_place_busy(false);
                     let (opq, nameq) = (QString::from(op), QString::from(&name));
+                    if matches!(op, "remote-connect" | "tailnet-connect") {
+                        model.as_mut().rust_mut().ssh_check_url = None;
+                    }
                     match outcome {
                         PlaceOutcome::Open { path, status } => {
                             if model.as_ref().generation == gen {
@@ -2280,18 +2314,28 @@ impl qobject::DirModel {
 
         // Only the viewport and its prefetch margin, with on-screen rows
         // first. A late photo must not wait for the first 400 files.
-        let want: Vec<(std::ffi::OsString, &'static str)> = {
+        let (want, unknown) = {
             let r = self.as_ref();
             let first = (first.max(0) as usize).clamp(window.start, window.end);
-            r.visible[first..window.end]
+            let mut want = Vec::new();
+            let mut unknown = Vec::new();
+            for entry in r.visible[first..window.end]
                 .iter()
                 .chain(r.visible[window.start..first].iter())
                 .filter_map(|i| r.all.get(*i))
-                .filter_map(|e| crate::thumbnails::mime(e).map(|m| (e.name.clone(), m)))
-                .collect()
+            {
+                if let Some(mime) = crate::thumbnails::mime(entry) {
+                    want.push((entry.name.clone(), mime));
+                } else if entry.kind == gust_core::EntryKind::File
+                    && Self::unknown_preview_name(&entry.name)
+                {
+                    unknown.push(entry.name.clone());
+                }
+            }
+            (want, unknown)
         };
         self.as_mut().rust_mut().thumb_cancel.cancel();
-        if want.is_empty() {
+        if want.is_empty() && unknown.is_empty() {
             self.as_mut().rust_mut().thumb_work.finish();
             self.as_mut().thumbnail_pass_finished();
             return;
@@ -2318,12 +2362,28 @@ impl qobject::DirModel {
                         }
                     });
                 }
-                crate::thumbnails::run(&dir, want, &cancel, |batch| {
+                let publish = |batch| {
                     let publish_cancel = cancel.clone();
                     let _ = thread.queue(move |model| {
                         Self::publish_thumbnails(model, gen, listing, &publish_cancel, batch);
                     });
-                });
+                };
+                crate::thumbnails::run(&dir, want, &cancel, &publish);
+                let mut detected = Vec::new();
+                for name in unknown {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    match Self::preview_mime(&dir.join(&name), &name, &cancel) {
+                        Some(mime) if gust_thumbs::render::can_thumbnail(mime) => {
+                            detected.push((name, mime))
+                        }
+                        _ => publish(vec![(name, String::new())]),
+                    }
+                }
+                if !detected.is_empty() {
+                    crate::thumbnails::run(&dir, detected, &cancel, &publish);
+                }
                 let _ = thread.queue(move |mut model| {
                     if model.as_mut().rust_mut().thumb_work.finish() {
                         model.as_mut().start_thumbnails();
@@ -2573,7 +2633,13 @@ impl qobject::DirModel {
             return;
         }
         let gen = self.as_ref().peek_gen.wrapping_add(1);
-        self.as_mut().rust_mut().peek_gen = gen;
+        let cancel = CancelToken::new();
+        {
+            let mut model = self.as_mut().rust_mut();
+            model.peek_gen = gen;
+            model.peek_visual_cancel.cancel();
+            model.peek_visual_cancel = cancel.clone();
+        }
         // A page turn keeps the old page up until the new one is ready.
         if page == 1 {
             self.as_mut().set_peek_visual(QString::default());
@@ -2592,11 +2658,11 @@ impl qobject::DirModel {
                 if gust_core::stall::needs_probe(&path) {
                     return;
                 }
-                let Some(json) = Self::visual_json(&path, &name, page) else {
+                let Some(json) = Self::visual_json(&path, &name, page, &cancel) else {
                     return;
                 };
                 let _ = thread.queue(move |mut model| {
-                    if model.as_ref().peek_gen == gen {
+                    if model.as_ref().peek_gen == gen && !cancel.is_cancelled() {
                         model.as_mut().set_peek_visual(QString::from(&json));
                     }
                 });
@@ -2616,12 +2682,35 @@ impl qobject::DirModel {
             || gust_ops::archive::io::looks_like_archive(&lower)
     }
 
+    fn unknown_preview_name(name: &std::ffi::OsStr) -> bool {
+        gust_core::mime::category_for_name(name) == gust_core::mime::Category::Other
+            && !Self::expects_visual(name)
+    }
+
+    fn preview_mime(
+        path: &Path,
+        name: &std::ffi::OsStr,
+        cancel: &CancelToken,
+    ) -> Option<&'static str> {
+        gust_core::mime::thumbnail_mime(name).or_else(|| {
+            Self::unknown_preview_name(name)
+                .then(|| gust_core::mime::sniff_preview(path, cancel))
+                .flatten()
+        })
+    }
+
     /// The visual for one file, as JSON. Runs on a worker.
-    fn visual_json(path: &std::path::Path, name: &std::ffi::OsStr, page: u32) -> Option<String> {
+    fn visual_json(
+        path: &Path,
+        name: &std::ffi::OsStr,
+        page: u32,
+        cancel: &CancelToken,
+    ) -> Option<String> {
         use gust_core::mime::{category_for_name, Category};
         let lower = name.to_string_lossy().to_lowercase();
         let cat = category_for_name(name);
-        if cat == Category::Pdf {
+        let mime = Self::preview_mime(path, name, cancel);
+        if cat == Category::Pdf || mime == Some("application/pdf") {
             let pages = gust_thumbs::render::pdf_pages(path).unwrap_or(1);
             let page = page.min(pages);
             return Some(match gust_thumbs::render::pdf_page(path, page, 1024) {
@@ -2653,7 +2742,11 @@ impl qobject::DirModel {
                 truncated || buf.len() >= 256 * 1024
             ));
         }
-        if let Some(mime) = gust_core::mime::thumbnail_mime(name) {
+        if mime == Some("text/plain") {
+            let (lines, truncated) = gust_core::peek::peek_text_with_cancel(path, cancel)?;
+            return Some(serde_json::json!({"lines": lines, "truncated": truncated}).to_string());
+        }
+        if let Some(mime) = mime {
             let video = mime.starts_with("video/");
             return Some(
                 match gust_thumbs::render::thumbnail(
@@ -4091,15 +4184,84 @@ impl qobject::DirModel {
 
     // --- network shares (DESIGN §6.14) -----------------------------------
 
+    fn begin_connect_work(mut self: Pin<&mut Self>) -> CancelToken {
+        let cancel = CancelToken::new();
+        if self.as_ref().place_busy {
+            cancel.cancel();
+        } else {
+            self.as_mut().rust_mut().connect_cancel = cancel.clone();
+        }
+        cancel
+    }
+
+    fn cancel_connect_work(&self) {
+        self.connect_cancel.cancel();
+    }
+
+    fn share_server(&self, address: QString) -> QString {
+        let server = gust_remote::shares::browse_server(&address.to_string());
+        QString::from(server.as_deref().unwrap_or_default())
+    }
+
+    fn share_browse(mut self: Pin<&mut Self>, server: QString, user: QString, password: QString) {
+        use gust_remote::shares::{list_shares, ShareError};
+        let cancel = self.as_mut().begin_connect_work();
+        let server = server.to_string();
+        let user = user.to_string();
+        let password = password.to_string();
+        self.place_op(
+            "share-browse",
+            server.clone(),
+            format!("Listing shares on {server}…"),
+            move || {
+                let ctx = gust_remote::helper::CallContext {
+                    cancel: &cancel,
+                    timeout: std::time::Duration::from_secs(20),
+                };
+                let guest = user.is_empty();
+                let credentials = (!guest).then_some((user.as_str(), "", password));
+                let result = list_shares(&server, credentials, &ctx);
+                drop(user);
+                PlaceOutcome::Then(Box::new(move |mut model| {
+                    let server = QString::from(&server);
+                    if cancel.is_cancelled() {
+                        model.as_mut().set_status(QString::default());
+                        model.as_mut().place_done(
+                            QString::from("share-browse"),
+                            server,
+                            QString::default(),
+                        );
+                        return;
+                    }
+                    let (choices, auth, error) = match result {
+                        Ok(choices) => (
+                            serde_json::to_string(&choices).unwrap_or_default(),
+                            false,
+                            String::new(),
+                        ),
+                        Err(ShareError::AuthFailed) if guest => {
+                            (String::new(), true, String::new())
+                        }
+                        Err(error) => (String::new(), false, error.message()),
+                    };
+                    model.as_mut().set_status(QString::default());
+                    model.as_mut().share_list_ready(
+                        server,
+                        QString::from(&choices),
+                        auth,
+                        QString::from(&error),
+                    );
+                }))
+            },
+        );
+    }
+
     /// Validate an address without asking for a secret.
     ///
     /// Returns "" when it parses, or a sentence about what is wrong. A typo
     /// should be caught before the user types a password, not after.
     fn share_check(&self, address: QString) -> QString {
-        use gust_remote::shares::{gvfs_available, parse_address, ShareError, ShareKind};
-        if !gvfs_available() {
-            return QString::from(ShareError::NoGvfs.message());
-        }
+        use gust_remote::shares::parse_address;
         let text = address.to_string();
         match parse_address(&text, Self::share_kind_for(&text)) {
             Ok(_) => QString::default(),
@@ -5028,10 +5190,73 @@ impl qobject::DirModel {
             .map(|c| c.as_os_str().to_string_lossy().to_string())
     }
 
+    fn open_ssh_check(&self) {
+        if self.connect_cancel.is_cancelled() {
+            return;
+        }
+        let Some(url) = self.ssh_check_url.clone() else {
+            return;
+        };
+        let Some(thread) = self.qt_thread_handle() else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("gust-open-login".into())
+            .spawn(move || {
+                if crate::portal::open_uri(&url).is_err() {
+                    let _ = thread.queue(move |mut model| {
+                        if model.as_ref().ssh_check_url.as_deref() == Some(&url) {
+                            model.as_mut().set_status(QString::from(
+                                "The desktop could not open the login page.",
+                            ));
+                        }
+                    });
+                }
+            });
+    }
+
+    fn mount_from_connect(
+        spec: &gust_remote::mount::RemoteSpec,
+        path: &Path,
+        cancel: &CancelToken,
+        confirm: &mut dyn FnMut(&str),
+    ) -> PlaceOutcome {
+        use gust_remote::mount::{mount_with_confirmation, MountError};
+        let ctx = gust_remote::helper::CallContext {
+            cancel,
+            timeout: std::time::Duration::from_secs(20),
+        };
+        match mount_with_confirmation(spec, path, &ctx, confirm) {
+            Ok(rec) => Self::opened(
+                path.to_owned(),
+                format!("Connected to {}", spec.alias),
+                &spec.alias,
+                rec,
+            ),
+            Err(MountError::Other(_)) => PlaceOutcome::Failed("The SSH connection failed.".into()),
+            Err(e) => PlaceOutcome::Failed(e.message()),
+        }
+    }
+
+    fn ssh_confirmation(&self, cancel: CancelToken) -> impl FnMut(&str) + Send + 'static {
+        let thread = self.qt_thread_handle();
+        move |url| {
+            let Some(thread) = &thread else { return };
+            let url = url.to_owned();
+            let cancel = cancel.clone();
+            let _ = thread.queue(move |mut model| {
+                if !cancel.is_cancelled() {
+                    model.as_mut().rust_mut().ssh_check_url = Some(url);
+                    model.as_mut().ssh_check_required();
+                }
+            });
+        }
+    }
+
     /// Connect a remote place, then browse it.
     ///
     /// Returns "" on success or a sentence explaining what went wrong.
-    fn remote_connect(self: Pin<&mut Self>, alias: QString) -> QString {
+    fn remote_connect(mut self: Pin<&mut Self>, alias: QString) -> QString {
         let alias = alias.to_string();
         let Some(cfg) = gust_remote::ssh_config::user_config_path() else {
             return QString::from("No SSH configuration found.");
@@ -5039,6 +5264,8 @@ impl qobject::DirModel {
         let Some(mp) = gust_remote::mount::mount_point_for(&alias) else {
             return QString::from("That name cannot be used for a place.");
         };
+        let cancel = self.as_mut().begin_connect_work();
+        let mut confirm = self.as_ref().ssh_confirmation(cancel.clone());
         self.place_op(
             "remote-connect",
             alias.clone(),
@@ -5067,15 +5294,7 @@ impl qobject::DirModel {
                 // Where the place opens. Without an explicit folder a connection
                 // lands in the login directory, which is that account's home.
                 spec.remote_path = h.remote_path.clone();
-                // Bounded: sshfs is given a connect timeout.
-                match gust_remote::mount::mount_recovering(
-                    &spec,
-                    &mp,
-                    std::time::Duration::from_secs(20),
-                ) {
-                    Ok(rec) => Self::opened(mp, format!("Connected to {alias}"), &alias, rec),
-                    Err(e) => PlaceOutcome::Failed(e.message()),
-                }
+                Self::mount_from_connect(&spec, &mp, &cancel, &mut confirm)
             },
         );
         QString::default()
@@ -5494,7 +5713,7 @@ impl qobject::DirModel {
     }
 
     fn tailnet_connect(
-        self: Pin<&mut Self>,
+        mut self: Pin<&mut Self>,
         name: QString,
         target: QString,
         user: QString,
@@ -5518,6 +5737,8 @@ impl qobject::DirModel {
         let Some(kh) = tailscale::known_hosts_path() else {
             return QString::from("No home folder to keep host keys in.");
         };
+        let cancel = self.as_mut().begin_connect_work();
+        let mut confirm = self.as_ref().ssh_confirmation(cancel.clone());
         self.place_op(
             "tailnet-connect",
             name.clone(),
@@ -5571,10 +5792,7 @@ impl qobject::DirModel {
                 spec.user = Some(user.clone());
                 // The same file the key was checked against and recorded in.
                 spec.known_hosts = Some(kh);
-                match mount::mount_recovering(&spec, &mp, std::time::Duration::from_secs(20)) {
-                    Ok(rec) => Self::opened(mp, format!("Connected to {name}"), &name, rec),
-                    Err(e) => PlaceOutcome::Failed(e.message()),
-                }
+                Self::mount_from_connect(&spec, &mp, &cancel, &mut confirm)
             },
         );
         QString::default()
@@ -5827,7 +6045,11 @@ impl qobject::DirModel {
 
     fn preview_track(mut self: Pin<&mut Self>, row: i32) {
         let target = self.as_ref().path_of_row(row);
-        self.as_mut().rust_mut().preview_target = target;
+        let mut model = self.as_mut().rust_mut();
+        if target != model.preview_target {
+            model.peek_visual_cancel.cancel();
+        }
+        model.preview_target = target;
     }
 
     /// The tracked file, if it is still directly in the folder shown.

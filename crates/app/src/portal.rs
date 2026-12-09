@@ -39,6 +39,22 @@ const FALLBACK_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_TITLE: usize = 4096;
 const MAX_LABEL: usize = 256;
 
+/// Open a user-selected sign-in link on the desktop without using argv.
+pub fn open_uri(uri: &str) -> Result<(), dbus::Error> {
+    let bus = Connection::new_session()?;
+    let portal = bus.with_proxy(
+        "org.freedesktop.portal.Desktop",
+        PATH,
+        Duration::from_secs(5),
+    );
+    let (_request,): (dbus::Path<'static>,) = portal.method_call(
+        "org.freedesktop.portal.OpenURI",
+        "OpenURI",
+        ("", uri, PropMap::new()),
+    )?;
+    Ok(())
+}
+
 fn bounded(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
 }

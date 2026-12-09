@@ -985,9 +985,15 @@ it neither retries nor claims to have undone external effects.
 An explicit attempt keeps the panel open with the named operation in progress,
 blocks duplicate attempts, and retains failures until the next action. Only a
 matching completion from the initiating model clears its progress. Successful
-connections close the panel; closing it manually does not cancel an attempt or
-allow its later failure to steal focus. SSH, Tailscale, cloud setup and network
-shares use the same feedback surface without retaining credentials.
+connections close the panel. Closing Connect cancels an active share-list
+request. Other attempts keep running and their later failure cannot steal focus.
+SSH, Tailscale, cloud setup and network shares use the same feedback surface
+without retaining credentials.
+A verified SSH connection may emit the Tailscale SSH check banner while
+authentication is pending. The worker reports only the validated login URL and
+allows up to 120 seconds for the user to confirm this attempt, with cancellation.
+The initiating Connect panel opens the URL through the desktop portal on a click
+and offers Retry after failure, using the same account and host-key checks.
 
 **SSHFS regular-file publication:** SSHFS rejects no-replace rename flags.
 For a completed staged regular file only, Gust instead uses `linkat` without
@@ -1420,10 +1426,15 @@ Facts Gust can state without interpreting the file's contents:
 For anything else it says what it is and stops. "No preview" is an honest
 answer; a preview that required running the file is not. Such a file gets a
 compact card sized to its facts, not an empty preview area: `peek_row`
-reports `visualExpected` from the name alone (the same checks as
-`visual_json`), so the size is right before the worker answers and never
-jumps. Keys live in one hint line (`h sha-256 · x allow · Enter run · Esc
-close`); the SHA-256 line appears only once asked for.
+reports `visualExpected` for known names so it can size the panel before the
+worker answers. An unknown regular file can expand the panel after the worker
+finds a preview. The lookup is preview-only. A worker pins the file without
+following links, checks that it is regular and local, and examines at most 4 KiB
+for a fixed image/PDF signature or UTF-8 text. The existing named-file preview
+paths render a match. Grid applies the same fallback within the cancellable
+viewport pass, after known-name thumbnails. Keys live in one hint line
+(`h sha-256 · x allow · Enter run · Esc close`). The SHA-256 line appears only
+once asked for.
 
 ### Rules
 
@@ -2148,8 +2159,11 @@ stall guard (§6.12) already treats as a filesystem that can stop answering.
 
 The plan is explicit that discovery "can be unavailable or incomplete", so
 Gust asks for the server and share rather than pretending to find them. A
-typed address is the primary path; any discovery that exists is a suggestion
-on top of it, never a substitute.
+typed address is the primary path. A typed SMB server without a share opens a
+cancellable GIO browse request for that server. It first allows automatic/guest
+login and can ask for credentials if needed. The picker sends a selected share
+through the ordinary mount path. The browse request ends without saving a
+server or retaining a password.
 
 ### Credentials are handed to GIO, not parsed out of it
 
@@ -3070,8 +3084,11 @@ folder drops the check, and a name field is read-only while one is out.
 A chooser window's Wayland app id is `gust-chooser`, never `gust`, so a rule can
 tell a dialog from a file manager window. `gust --file-dialogs on` adds one
 marked block to `~/.config/hypr/windows.lua`, which puts that id in Omarchy's
-own `floating-window` treatment, and `off` removes exactly that block. Without
-that file nothing is written and the dialog tiles like any other window.
+own `floating-window` treatment and pins it so it can stack above a pinned
+caller. Enabling updates an unmodified older rule in place. `off` removes
+the marked block, including any newline the new block inserted solely to
+separate itself from the preceding text. Without the configuration file the
+dialog tiles like any other window.
 
 ### Deliberately not built
 
