@@ -85,6 +85,8 @@ pub mod qobject {
         #[qproperty(QString, columns_side)]
         #[qproperty(QString, template_items)]
         #[qproperty(QString, peek_visual)]
+        /// Facts for the tracked Quick Look file, filled on a worker.
+        #[qproperty(QString, peek_facts)]
         #[qproperty(QString, delete_total)]
         #[qproperty(bool, trash_busy)]
         /// True while a scoped find is running or its results are shown.
@@ -608,14 +610,12 @@ pub mod qobject {
         /// entries, exactly as a name find does (DESIGN §6.10).
         #[qinvokable]
         fn grep_start(self: Pin<&mut DirModel>, needle: QString);
-        /// What Quick Look should show for a row, as JSON. Reads bytes and
-        /// metadata only: nothing is executed and no link is followed
-        /// (DESIGN §6.9).
+        /// The row's cached name and kind while Quick Look reads its facts.
         #[qinvokable]
         fn peek_row(self: &DirModel, row: i32) -> QString;
-        /// peek_row for the tracked file.
+        /// Read the tracked file's facts off the GUI thread (DESIGN §6.9).
         #[qinvokable]
-        fn peek_preview(self: &DirModel) -> QString;
+        fn request_peek_facts(self: Pin<&mut DirModel>);
         /// Adjacent previewable file in the visible order, without filesystem I/O.
         #[qinvokable]
         fn preview_neighbor(self: &DirModel, row: i32, delta: i32) -> i32;
@@ -671,9 +671,6 @@ pub mod qobject {
         /// The tracked file's row now, or -1 if it is no longer listed.
         #[qinvokable]
         fn preview_row(self: &DirModel) -> i32;
-        /// program_state for the tracked file.
-        #[qinvokable]
-        fn program_state_preview(self: &DirModel) -> QString;
         /// Allow (u+x) or stop (a-x) the tracked file running as a program,
         /// never the selection. Only a regular file directly in this folder.
         /// Ctrl+Z puts the mode back. "" or why not.
@@ -1251,6 +1248,8 @@ pub struct DirModelRust {
     connect_cancel: CancelToken,
     ssh_check_url: Option<String>,
     peek_visual_cancel: CancelToken,
+    peek_facts: QString,
+    peek_facts_ticket: CancelToken,
     /// The file Quick Look shows, byte-exact. Rows move under an open
     /// preview (a chmod reloads the folder); this does not.
     preview_target: Option<std::path::PathBuf>,
@@ -1462,6 +1461,7 @@ impl std::ops::Deref for DirModelRust {
 impl Drop for DirModelRust {
     fn drop(&mut self) {
         self.peek_visual_cancel.cancel();
+        self.peek_facts_ticket.cancel();
         self.connect_cancel.cancel();
         self.bookmark_connect_cancel.cancel();
         self.empty_trash_cancel.cancel();
@@ -1729,6 +1729,8 @@ impl DirModelRust {
             connect_cancel: CancelToken::new(),
             ssh_check_url: None,
             peek_visual_cancel: CancelToken::new(),
+            peek_facts: QString::default(),
+            peek_facts_ticket: CancelToken::new(),
             preview_target: None,
             run_token: 0,
             pending_run: None,
@@ -6511,23 +6513,70 @@ impl qobject::DirModel {
         row
     }
 
-    /// What Quick Look shows for a row.
-    ///
-    /// Bytes and metadata only. Nothing is executed, no preview script runs,
-    /// no symlink is followed, and untrusted image bytes are described
-    /// rather than decoded here (DESIGN §6.9).
     fn peek_row(&self, row: i32) -> QString {
-        let Some(path) = self.path_of_row(row) else {
+        let Some(entry) = self.entry_at(row).filter(|_| self.key.as_path().is_some()) else {
             return QString::from(r#"{"ok":false}"#);
         };
-        self.peek_json(&path)
+        let kind = if entry.kind == gust_core::EntryKind::Dir {
+            "Folder"
+        } else {
+            "File"
+        };
+        QString::from(
+            serde_json::json!({
+                "ok": true,
+                "loading": true,
+                "name": gust_core::location::escape_for_display(&entry.name),
+                "kind": kind,
+                "visualExpected": Self::expects_visual(&entry.name),
+            })
+            .to_string(),
+        )
     }
 
-    fn peek_preview(&self) -> QString {
-        match self.preview_path() {
-            Some(path) => self.peek_json(&path),
-            None => QString::from(r#"{"ok":false}"#),
-        }
+    fn request_peek_facts(self: Pin<&mut Self>) {
+        let _ = self.start_peek_facts(Self::peek_json);
+    }
+
+    fn start_peek_facts(
+        mut self: Pin<&mut Self>,
+        read: impl FnOnce(&Path, Option<gust_core::dirsize::Sized>, bool) -> String + Send + 'static,
+    ) -> Option<std::thread::JoinHandle<()>> {
+        // Each read owns a ticket. Starting another read or switching files
+        // invalidates it even if the old filesystem call is still blocked.
+        let ticket = CancelToken::new();
+        std::mem::replace(
+            &mut self.as_mut().rust_mut().peek_facts_ticket,
+            ticket.clone(),
+        )
+        .cancel();
+        let path = self.as_ref().preview_target.clone()?;
+        let key = self.as_ref().key.clone();
+        let program_available = self.as_ref().preview_path().is_some();
+        let contents = path.file_name().and_then(|name| self.dir_sizes.get(name));
+        let thread = self.qt_thread_handle()?;
+        self.as_mut().set_peek_facts(QString::default());
+        std::thread::Builder::new()
+            .name("gust-peek-facts".into())
+            .spawn(move || {
+                if ticket.is_cancelled() {
+                    return;
+                }
+                let json = read(&path, contents, program_available);
+                let _ = thread.queue(move |mut model| {
+                    if !ticket.is_cancelled()
+                        && model.as_ref().key == key
+                        && model.as_ref().preview_target.as_ref() == Some(&path)
+                    {
+                        model.as_mut().set_peek_facts(QString::from(json));
+                    }
+                });
+            })
+            .inspect_err(|_| {
+                self.as_mut()
+                    .set_peek_facts(QString::from(r#"{"ok":false}"#))
+            })
+            .ok()
     }
 
     fn preview_track(mut self: Pin<&mut Self>, row: i32) {
@@ -6535,6 +6584,7 @@ impl qobject::DirModel {
         let mut model = self.as_mut().rust_mut();
         if target != model.preview_target {
             model.peek_visual_cancel.cancel();
+            model.peek_facts_ticket.cancel();
         }
         model.preview_target = target;
     }
@@ -6560,7 +6610,11 @@ impl qobject::DirModel {
             .unwrap_or(-1)
     }
 
-    fn peek_json(&self, path: &std::path::Path) -> QString {
+    fn peek_json(
+        path: &Path,
+        contents: Option<gust_core::dirsize::Sized>,
+        program_available: bool,
+    ) -> String {
         let p = gust_core::peek::peek(path);
         let mut lines = String::from("[");
         for (i, l) in p.text.iter().enumerate() {
@@ -6576,26 +6630,29 @@ impl qobject::DirModel {
             .map(|f| format!("[{},{}]", Self::json_str(f.label), Self::json_str(&f.value)))
             .collect();
         // A folder's size is its contents', once measured in the background.
-        if let Some(name) = path.file_name() {
-            if let Some(d) = self.dir_sizes.get(name) {
-                let n = if d.files == 1 {
-                    "1 file".to_string()
-                } else {
-                    format!("{} files", d.files)
-                };
-                let v = if d.complete {
-                    format!("{} ({n})", human_size(d.bytes))
-                } else {
-                    format!(
-                        "at least {} ({n}; some could not be read)",
-                        human_size(d.bytes)
-                    )
-                };
-                facts.insert(0, format!("[\"Contents\",{}]", Self::json_str(&v)));
-            }
+        if let Some(d) = contents {
+            let n = if d.files == 1 {
+                "1 file".to_string()
+            } else {
+                format!("{} files", d.files)
+            };
+            let v = if d.complete {
+                format!("{} ({n})", human_size(d.bytes))
+            } else {
+                format!(
+                    "at least {} ({n}; some could not be read)",
+                    human_size(d.bytes)
+                )
+            };
+            facts.insert(0, format!("[\"Contents\",{}]", Self::json_str(&v)));
         }
-        QString::from(format!(
-            r#"{{"ok":true,"facts":[{}],"name":{},"kind":{},"kindWords":{},"size":{},"sizeText":{},"mode":{},"lines":{},"truncated":{},"noPreview":{},"visualExpected":{}}}"#,
+        let program = if program_available {
+            Self::program_state_at(path).to_string()
+        } else {
+            String::new()
+        };
+        format!(
+            r#"{{"ok":true,"facts":[{}],"name":{},"kind":{},"kindWords":{},"size":{},"sizeText":{},"mode":{},"lines":{},"truncated":{},"noPreview":{},"visualExpected":{},"program":{}}}"#,
             facts.join(","),
             Self::json_str(&p.name),
             Self::json_str(p.kind.label()),
@@ -6607,7 +6664,8 @@ impl qobject::DirModel {
             p.truncated,
             Self::json_str(p.no_preview_reason.as_deref().unwrap_or("")),
             path.file_name().is_some_and(Self::expects_visual),
-        ))
+            Self::json_str(&program),
+        )
     }
 
     /// Leave the results and return to the folder being browsed.
@@ -10054,13 +10112,6 @@ impl qobject::DirModel {
 
     fn program_state(&self, row: i32) -> QString {
         match self.path_of_row(row) {
-            Some(path) => Self::program_state_at(&path),
-            None => QString::default(),
-        }
-    }
-
-    fn program_state_preview(&self) -> QString {
-        match self.preview_path() {
             Some(path) => Self::program_state_at(&path),
             None => QString::default(),
         }

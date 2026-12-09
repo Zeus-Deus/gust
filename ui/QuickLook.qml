@@ -18,6 +18,7 @@ Item {
     property bool open: false
     /// The parsed peek, as the bridge reported it.
     property var info: null
+    readonly property bool loading: root.info !== null && root.info.loading === true
     /// SHA-256 state from the model (peek_hash).
     readonly property string hash: root.model && root.open ? root.model.peek_hash : ""
     /// Folders have no SHA-256. The kind is "Folder" locally, "folder" remotely.
@@ -47,6 +48,7 @@ Item {
         function onModelReset() { root.followFile() }
         function onRowsInserted() { root.followFile() }
         function onRowsRemoved() { root.followFile() }
+        function onPeek_factsChanged() { root.applyFacts(root.model.peek_facts) }
         function onPermissions_done(token, error, message, partial) {
             if (token !== 0 || !root.open) return
             root.programError = error
@@ -64,7 +66,7 @@ Item {
     }
     /// Image path or archive listing, rendered on a worker (sandboxed).
     readonly property var visual: {
-        const s = root.model && root.open ? root.model.peek_visual : ""
+        const s = root.model && root.open && !root.loading ? root.model.peek_visual : ""
         if (!s) return null
         try { return JSON.parse(s) } catch (e) { return null }
     }
@@ -79,23 +81,27 @@ Item {
     /// off does not make the switch that turns it back on disappear.
     property bool programSeen: false
     property string programError: ""
-    function refreshProgram() {
-        root.program = root.open && root.model ? root.model.program_state_preview() : ""
-        if (root.program !== "") root.programSeen = true
-    }
     /// The Properties switch: allow (u+x) or stop (a-x) this one file.
     function setRunnable(on) {
         if (!root.open || !root.model) return
         root.programError = root.model.set_runnable(on)
     }
     function refreshProgramFacts() {
-        if (!root.open || !root.model) return
-        // The worker has finished; facts now describe the resulting mode.
-        try {
-            const fresh = JSON.parse(root.model.peek_preview())
-            if (fresh.ok) root.info = fresh
-        } catch (e) {}
-        root.refreshProgram()
+        if (root.open && root.model) root.model.request_peek_facts()
+    }
+
+    function applyFacts(json) {
+        if (!root.open || json === "") return
+        const fresh = JSON.parse(json)
+        if (!fresh.ok) {
+            root.info = Object.assign({}, root.info, {loading: false, kindWords: qsTr("Preview unavailable"), mode: ""})
+        } else {
+            root.info = fresh
+            root.program = fresh.program || ""
+            if (root.program !== "") root.programSeen = true
+        }
+        // The window's preview snapshot also covers facts-only updates.
+        root.visualChanged()
     }
 
     function show(json, row) {
@@ -116,8 +122,10 @@ Item {
         root.imageZoom = 1
         root.programSeen = false
         root.programError = ""
-        root.refreshProgram()
-        if (root.open && root.model && row !== undefined) root.model.request_peek_visual(row)
+        if (root.open && root.model && row !== undefined) {
+            root.model.request_peek_visual(row)
+            root.model.request_peek_facts()
+        }
     }
 
     function browse(delta) {
@@ -276,7 +284,7 @@ Item {
                 textFormat: Text.PlainText
                 id: qlKind
                 width: parent.width
-                text: root.info
+                text: root.loading ? qsTr("Loading…") : root.info
                       ? (root.info.kindWords
                          + (root.info.size > 0 ? "  ·  " + root.info.sizeText : "")
                          + (root.info.mode !== "" ? "  ·  " + root.info.mode : ""))
