@@ -351,7 +351,6 @@ pub fn observe_sidebar(cancel: &crate::lister::CancelToken) -> Option<Vec<Device
 struct FstabEntry {
     source: String,
     target: String,
-    noauto: bool,
 }
 
 fn parse_fstab(bytes: &[u8]) -> Option<Vec<FstabEntry>> {
@@ -365,7 +364,7 @@ fn parse_fstab(bytes: &[u8]) -> Option<Vec<FstabEntry>> {
             (!fields.is_empty()).then_some(fields)
         })
         .map(|fields| {
-            let [source, target, _, options] = fields.as_slice() else {
+            let [source, target, _, _] = fields.as_slice() else {
                 return None;
             };
             Some(FstabEntry {
@@ -375,7 +374,6 @@ fn parse_fstab(bytes: &[u8]) -> Option<Vec<FstabEntry>> {
                 target: crate::mount_table::decode_field(target)
                     .into_string()
                     .ok()?,
-                noauto: options.split(|b| *b == b',').any(|opt| opt == b"noauto"),
             })
         })
         .collect()
@@ -437,20 +435,33 @@ fn sidebar_offers(
         path::Path,
     };
 
-    fn system_target(target: &str) -> bool {
-        target == "/"
-            || target.starts_with("/boot")
+    fn system_target(target: &Path) -> bool {
+        target == Path::new("/")
+            || target.as_os_str().as_encoded_bytes().starts_with(b"/boot")
             || ["/efi", "/home", "/usr", "/var"]
                 .iter()
-                .any(|path| Path::new(target).starts_with(path))
+                .any(|path| target == Path::new(path))
     }
 
-    let managed_mount = |path: &Path| !path.starts_with("/run/media") || systemd_manages(path);
     let mut names = HashMap::new();
     let mut uuids = HashMap::<&str, Vec<usize>>::new();
     let mut ancestors = vec![Vec::new(); rows.len()];
     let mut root = HashSet::new();
-    let mut system = HashSet::new();
+    let mut protected = HashSet::new();
+    let mut internal_in_use = HashSet::new();
+    let mut record_mount = |i, path: &Path| {
+        if path == Path::new("/") {
+            root.insert(i);
+        }
+        if system_target(path) {
+            protected.insert(i);
+        } else if path.is_absolute()
+            && ((!path.starts_with("/run/media") && !path.starts_with("/media"))
+                || systemd_manages(path))
+        {
+            internal_in_use.insert(i);
+        }
+    };
     let mut complete = mounts.is_some() && fstab.is_some();
     let observed_mounts = mounts.and_then(|mounts| mounts.visible_mounts().ok());
     complete &= observed_mounts.is_some();
@@ -471,19 +482,15 @@ fn sidebar_offers(
         if let Some(uuid) = row.sidebar.uuid.as_deref().filter(|s| !s.is_empty()) {
             uuids.entry(uuid).or_default().push(i);
         }
-        let mut points = row
+        let points = row
             .sidebar
             .mountpoints
             .iter()
             .flatten()
-            .filter_map(|p| p.as_deref());
-        if points.clone().any(|p| p == "/") || row.block.mount_point.as_deref() == Some("/") {
-            root.insert(i);
-        }
-        if points.any(|p| p.starts_with('/') && managed_mount(Path::new(p)))
-            || row.block.mount_point.as_deref().is_some_and(system_target)
-        {
-            system.insert(i);
+            .filter_map(|p| p.as_deref())
+            .chain(row.block.mount_point.as_deref());
+        for path in points {
+            record_mount(i, Path::new(path));
         }
     }
     for (i, row) in rows.iter().enumerate() {
@@ -497,22 +504,13 @@ fn sidebar_offers(
             let Some(indices) = by_number.get(&mount.device) else {
                 continue;
             };
-            if mount.mount_point == Path::new("/") {
-                root.extend(indices);
-            }
-            if managed_mount(&mount.mount_point) {
-                system.extend(indices);
+            for &i in indices {
+                record_mount(i, &mount.mount_point);
             }
         }
     }
     for entry in fstab.into_iter().flatten() {
         let target = Path::new(&entry.target);
-        let mounted = mounts
-            .and_then(|m| m.resolve(target).ok())
-            .is_some_and(|m| m.mount_point == target);
-        if entry.noauto && !mounted {
-            continue;
-        }
         let source = entry.source.as_str();
         let tag = source.split_once('=');
         let alias = (tag.is_none()
@@ -535,7 +533,7 @@ fn sidebar_offers(
             };
             if matched {
                 matches = true;
-                system.insert(i);
+                protected.insert(i);
                 if target == Path::new("/") {
                     root.insert(i);
                 }
@@ -574,8 +572,8 @@ fn sidebar_offers(
     };
     complete &= !root.is_empty();
     closure(&mut root);
-    closure(&mut system);
-    system.extend(&root);
+    closure(&mut protected);
+    closure(&mut internal_in_use);
     let system_disks = root
         .iter()
         .copied()
@@ -587,7 +585,8 @@ fn sidebar_offers(
         .enumerate()
         .map(|(i, row)| {
             let block = &row.block;
-            if system.contains(&i)
+            if protected.contains(&i)
+                || root.contains(&i)
                 || row.parent.is_some_and(|parent| {
                     rows[parent].block.kind == "disk" && root.contains(&parent)
                 })
@@ -616,6 +615,7 @@ fn sidebar_offers(
                 return true;
             }
             complete
+                && !internal_in_use.contains(&i)
                 && block.kind == "part"
                 && row.sidebar.mountpoints.is_some()
                 && row
@@ -1048,7 +1048,7 @@ mod tests {
                 disk("nvme1n1", serde_json::json!([data, esp, alias, systemd, fstab_mounted])),
                 disk("nvme2n1", serde_json::json!([peer, peer_sibling])),
             ]),
-            b"UUID=system / btrfs defaults 0 0\nUUID=data /srv/data ext4 noauto 0 0\n/dev/disk/by-id/nvme-system-config /srv/config ext4 defaults 0 0\nUUID=manual /run/media/alex/manual ext4 noauto 0 0\n",
+            b"UUID=system / btrfs defaults 0 0\n/dev/disk/by-id/nvme-system-config /srv/config ext4 defaults 0 0\nUUID=manual /run/media/alex/manual ext4 noauto 0 0\n",
             b"1 0 0:1 / / rw - btrfs /dev/nvme0n1p2 rw\n2 1 259:9 / /run/media/alex/manual rw - ext4 /dev/nvme1n1p6 rw\n",
             10,
         );
@@ -1059,6 +1059,94 @@ mod tests {
             ["nvme1n1p1"]
         );
         assert!(matches!(rows[0].evidence(), DeviceEvidence::Available(_)));
+    }
+
+    #[test]
+    fn removable_mounts_stay_visible_outside_run_media_without_offering_system_storage() {
+        use serde_json::json;
+        let mut root = partition("sda1", 1, "ext4", "root");
+        root["hotplug"] = json!(true);
+        root["mountpoints"] = json!(["/"]);
+        let mut sibling = partition("sda2", 2, "ext4", "root-sibling");
+        sibling["hotplug"] = json!(true);
+        let mut root_disk = disk("sda", json!([root, sibling]));
+        root_disk["hotplug"] = json!(true);
+
+        let mut media = partition("sdb1", 3, "vfat", "media-usb");
+        media["rm"] = json!(true);
+        media["mountpoint"] = json!("/media/u/X");
+        media["mountpoints"] = json!(["/media/u/X"]);
+        let mut manual = partition("sdc1", 4, "ext4", "manual-usb");
+        manual["hotplug"] = json!(true);
+        manual["mountpoint"] = json!("/mnt/usb");
+        manual["mountpoints"] = json!(["/mnt/usb", "/home/u/usb"]);
+        let mut boot = partition("sdd1", 5, "ext4", "boot");
+        boot["rm"] = json!(true);
+        let mut internal_media = partition("nvme0n1p2", 7, "ext4", "internal-media");
+        internal_media["mountpoint"] = json!("/media/u/data");
+        internal_media["mountpoints"] = json!(["/media/u/data"]);
+
+        let rows = observed_sidebar(
+            json!([
+                root_disk,
+                disk("sdb", json!([media])),
+                disk("sdc", json!([manual])),
+                disk("sdd", json!([boot])),
+                disk("nvme0n1", json!([
+                    partition("nvme0n1p1", 6, "ext4", "internal-manual"),
+                    internal_media,
+                ])),
+            ]),
+            b"",
+            b"1 0 259:1 / / rw - ext4 /dev/sda1 rw\n2 1 259:3 / /media/u/X rw - vfat /dev/sdb1 rw\n3 1 259:4 / /mnt/usb rw - ext4 /dev/sdc1 rw\n4 1 259:5 / /boot rw - ext4 /dev/sdd1 rw\n5 1 259:6 / /mnt/data rw - ext4 /dev/nvme0n1p1 rw\n6 1 259:7 / /media/u/data rw - ext4 /dev/nvme0n1p2 rw\n",
+            10,
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|row| row
+                    .device()
+                    .mount_point
+                    .as_deref()
+                    .unwrap()
+                    .to_str()
+                    .unwrap())
+                .collect::<Vec<_>>(),
+            ["/media/u/X", "/mnt/usb", "/media/u/data"]
+        );
+    }
+
+    #[test]
+    fn noauto_fstab_partition_stays_hidden_before_and_after_mounting() {
+        use serde_json::json;
+        let mut root = partition("nvme0n1p1", 1, "ext4", "root");
+        root["mountpoints"] = json!(["/"]);
+        let mut data = partition("nvme1n1p1", 2, "ext4", "data");
+        let mut mounts = b"1 0 259:1 / / rw - ext4 /dev/nvme0n1p1 rw\n".to_vec();
+        for mounted in [false, true] {
+            if mounted {
+                data["mountpoint"] = json!("/media/u/data");
+                data["mountpoints"] = json!(["/media/u/data"]);
+                mounts
+                    .extend_from_slice(b"2 1 259:2 / /media/u/data rw - ext4 /dev/nvme1n1p1 rw\n");
+            }
+            let disks = json!([
+                disk("nvme0n1", json!([root])),
+                disk("nvme1n1", json!([data])),
+            ]);
+            let unmanaged = observed_sidebar(disks.clone(), b"", &mounts, 10);
+            assert_eq!(unmanaged.len(), 1);
+            assert_eq!(unmanaged[0].device().name, "nvme1n1p1");
+            let managed = observed_sidebar(
+                disks,
+                b"UUID=data /media/u/data ext4 noauto 0 0\n",
+                &mounts,
+                10,
+            );
+            assert!(
+                managed.is_empty(),
+                "fstab owns the partition when mounted={mounted}"
+            );
+        }
     }
 
     #[test]
