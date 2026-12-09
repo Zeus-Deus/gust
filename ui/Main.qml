@@ -814,7 +814,9 @@ Window {
             win.finishPlaceFeedback(op, name, qsTr("Check the fingerprints."), model)
             connectPanel.feedbackTitle = qsTr("Verify this computer")
             connectPanel.feedbackFailed = false
-            win.pendingTailnet = { name: k.name, target: k.target, model: model }
+            const attempt = win.sshAttempt
+            const label = attempt && attempt.model === model && attempt.name === k.name ? attempt.label : k.name
+            win.pendingTailnet = { name: k.name, target: k.target, model: model, label: label }
             win.pendingTailnetUser = k.user || ""
             confirm.purpose = "tailnetkey"
             confirm.open(qsTr("First connection to %1").arg(k.name),
@@ -1308,7 +1310,7 @@ Window {
     function showSshCheck(model) {
         if (!win.sshAttempt || win.sshAttempt.model !== model || win.connectionOwner !== model || !connectPanel.busy) return
         connectPanel.sshCheck = true
-        connectPanel.feedbackTitle = qsTr("Tailscale needs you to confirm this login")
+        connectPanel.feedbackTitle = qsTr("Tailscale needs you to confirm this login to %1").arg(win.sshAttempt.label)
         connectPanel.feedbackBody = qsTr("Open the login page to continue connecting.")
         win.qaDump("ssh-check")
     }
@@ -1317,12 +1319,12 @@ Window {
         const attempt = win.sshAttempt
         if (connectPanel.busy || !connectPanel.sshRetry || !attempt || !attempt.model) return
         if (attempt.kind === "tailnet") win.startTailnetAttempt(attempt, attempt.user, false)
-        else win.startSshAttempt(attempt.name, attempt.model)
+        else win.startSshAttempt(attempt.name, attempt.model, attempt.label)
     }
 
-    function startSshAttempt(name, model) {
+    function startSshAttempt(name, model, label) {
         if (!win.beginPlaceFeedback("remote-connect", name, qsTr("Connecting to %1…").arg(name), model)) return
-        win.sshAttempt = { kind: "ssh", name: name, model: model }
+        win.sshAttempt = { kind: "ssh", name: name, model: model, label: label || name }
         connectPanel.supportKey = "ssh"
         const error = model.remote_connect(name)
         if (error !== "") { win.alertText = error; win.finishPlaceFeedback("remote-connect", name, error, model) }
@@ -1387,10 +1389,10 @@ Window {
         }
         return true
     }
-    function connectPlace(kind, name, target, user) {
+    function connectPlace(kind, name, target, user, label) {
         if (kind === "mobile") { win.runAction("device-share:" + name); return }
         if (!win.requireSupport(kind === "cloud" ? "cloud" : "ssh")) return
-        if (kind === "ssh") { win.startSshAttempt(name, dirModel); return }
+        if (kind === "ssh") { win.startSshAttempt(name, dirModel, label); return }
         if (kind === "cloud") {
             if (!win.beginPlaceFeedback("cloud-connect", name, qsTr("Connecting to %1…").arg(name))) return
             connectPanel.supportKey = "cloud"
@@ -1400,7 +1402,7 @@ Window {
             return
         }
         if (connectPanel.busy) { connectPanel.showFeedback("", "", false); return }
-        win.pendingTailnet = { name: name, target: target, model: dirModel }
+        win.pendingTailnet = { name: name, target: target, model: dirModel, label: label || name }
         prompt.mode = "tailnet-user"
         prompt.secret = false
         prompt.openWith(qsTr("Log in to %1 as").arg(name), user,
@@ -1422,7 +1424,7 @@ Window {
         }
         if (!win.beginPlaceFeedback("tailnet-connect", t.name, qsTr("Connecting to %1…").arg(t.name), t.model)) return
         connectPanel.supportKey = "ssh"
-        win.sshAttempt = { kind: "tailnet", name: t.name, target: t.target, model: t.model, user: user }
+        win.sshAttempt = { kind: "tailnet", name: t.name, target: t.target, model: t.model, user: user, label: t.label || t.name }
         const error = t.model.tailnet_connect(t.name, t.target, user, trust)
         if (error !== "") { win.alertText = error; win.finishPlaceFeedback("tailnet-connect", t.name, error, t.model) }
     }
@@ -4897,8 +4899,8 @@ Window {
         id: connectPanel
         picker: win.chooserMode !== ""
         places: win.placesInfo
-        onConnectRequested: (kind, name, target, user) => {
-            win.connectPlace(kind, name, target, user)
+        onConnectRequested: (kind, name, target, user, label) => {
+            win.connectPlace(kind, name, target, user, label)
         }
         onOpenSshCheckRequested: if (win.connectionOwner) win.connectionOwner.open_ssh_check()
         onCancelConnectRequested: if (win.connectionOwner) win.connectionOwner.cancel_connect_work()

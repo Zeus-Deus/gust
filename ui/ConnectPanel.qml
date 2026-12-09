@@ -77,7 +77,7 @@ Item {
     }
 
     /// kind is "tailnet", "ssh" or "cloud".
-    signal connectRequested(string kind, string name, string target, string user)
+    signal connectRequested(string kind, string name, string target, string user, string label)
     signal openRequested(string path)
     signal disconnectRequested(string kind, string name)
     signal actionRequested(string action)
@@ -320,7 +320,7 @@ Item {
         if (r.lost || (r.kind !== "ssh" && r.available === false)) return
         const connection = r.computer ? r.computer.routes[0] : r
         root.connectRequested(connection.kind, connection.name, connection.target || connection.detail,
-                              connection.user || root.places.localUser || "")
+                              connection.user || root.places.localUser || "", r.label)
     }
 
     /// Window points of each row's buttons, "kind:name" for the main one and

@@ -183,10 +183,10 @@ exec sleep 90
         press("-k", "Return")
         wait(lambda: (out / "share-selected").exists() and not state().get("connectBusy"),
              "selection enters the ordinary mount path with the encoded URI")
+        title = "Tailscale needs you to confirm this login to workshop"
         choose("ssh:workshop")
-        title = "Tailscale needs you to confirm this login"
         wait(lambda: state().get("connectFeedbackTitle") == title and state().get("connectBusy"),
-             "SSH check notice arrives while the attempt is alive")
+             "SSH check notice names the connecting computer while the attempt is alive")
         shot("ssh-check.png")
         with (out / "portal.log").open("w") as log:
             spawn(["dbus-monitor", "--session",
