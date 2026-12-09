@@ -822,8 +822,10 @@ Window {
         }
         if (op === "device-unlock" && message.indexOf("passphrase did not unlock") >= 0) {
             // Wrong passphrase: ask again, saying why. Nothing changed.
-            win.askUnlock(name)
-            prompt.showError(message)
+            if (owner === dirModel) {
+                win.askUnlock(name, 0)
+                if (prompt.visible && prompt.mode === "unlock") prompt.showError(message)
+            }
             dirModel.request_devices()
             win.qaDump("place-device-unlock-failed")
             return
@@ -1143,13 +1145,15 @@ Window {
 
     /// Eject a device. Refused while a transfer is running, because pulling
     /// a filesystem out from under a copy is how people lose data.
-    function ejectDevice(path) {
-        const err = dirModel.device_unmount(path)
+    function ejectDevice(path, revision) {
+        const row = win.deviceList.find(d => d.path === path)
+        const err = dirModel.device_unmount(path, revision || (row ? row.revision : 0))
         if (err !== "") win.alertText = err
     }
 
     /// The drive a sidebar menu was opened on.
     property string deviceMenuPath: ""
+    property int deviceMenuRevision: 0
     /// The phone a sidebar menu was opened on.
     property string phoneMenuId: ""
     /// A phone row was clicked: browse it if it is open; while it waits for
@@ -1189,35 +1193,38 @@ Window {
 
     /// A device row was clicked: browse it if it is mounted, otherwise
     /// mount it. Gust never mounts anything on its own.
-    function openDevice(path, mounted) {
-        const dev = win.deviceList.find((x) => x.path === path)
-        if (dev && dev.locked) { win.askUnlock(path); return }
-        if (mounted) {
-            const d = win.deviceList.find((x) => x.path === path)
-            if (d && d.mountPoint) dirModel.navigate(d.mountPoint)
-            else win.alertText = qsTr("Mounted, but its folder is unknown")
+    function openDevice(path, revision) {
+        const dev = win.deviceList.find(x => x.path === path)
+        if (!dev || !dev.canAct) {
+            win.alertText = qsTr("This drive or its identity is unavailable.")
             return
         }
-        const err = dirModel.device_mount(path)
+        if (dev.locked) { win.askUnlock(path, revision || dev.revision); return }
+        const err = dirModel.device_mount(path, revision || dev.revision)
         if (err !== "") win.alertText = err
     }
 
-    /// The encrypted drive whose passphrase the prompt is asking for.
     property string unlockPath: ""
-    /// Ask for an encrypted drive's passphrase (DESIGN §6.13.2).
-    function askUnlock(path) {
-        const d = win.deviceList.find((x) => x.path === path)
+    property var unlockModel: null
+    function askUnlock(path, revision) {
+        const d = win.deviceList.find(x => x.path === path)
+        if (!d || !dirModel.device_prepare_unlock(path, revision)) {
+            win.alertText = qsTr("The device list changed. Choose the drive again.")
+            return
+        }
+        win.unlockModel = dirModel
         win.unlockPath = path
         prompt.secret = true
         prompt.mode = "unlock"
-        prompt.openWith(qsTr("Unlock %1").arg(d ? d.label : qsTr("drive")), "",
-                        qsTr("Never stored"))
+        prompt.openWith(qsTr("Unlock %1").arg(d.label), "", qsTr("Never stored"))
         win.qaDump("unlock-prompt")
     }
     function unlockEntered(text) {
-        const path = win.unlockPath
-        const err = dirModel.device_unlock(path, text)
+        const model = win.unlockModel
+        win.unlockModel = null
         prompt.secret = false
+        if (!model || model !== dirModel) return
+        const err = model.device_unlock(win.unlockPath, text)
         if (err !== "") win.alertText = err
     }
 
@@ -2476,7 +2483,7 @@ Window {
             const dev = dirModel.device_here()
             if (dev === "") hints.message = qsTr("This folder is not on a removable drive")
             else {
-                const err = dirModel.device_unmount(dev)
+                const err = dirModel.device_unmount(dev, 0)
                 if (err !== "") win.alertText = err
             }
             win.qaDump("eject")
@@ -2616,9 +2623,9 @@ Window {
         else if (a.startsWith("tag-")) win.applyTag(a.substring(4))
         else if (a === "dv-open") {
             const d = win.deviceList.find((x) => x.path === win.deviceMenuPath)
-            if (d) win.openDevice(d.path, d.mounted)
+            if (d) win.openDevice(d.path, win.deviceMenuRevision)
         }
-        else if (a === "dv-eject") win.ejectDevice(win.deviceMenuPath)
+        else if (a === "dv-eject") win.ejectDevice(win.deviceMenuPath, win.deviceMenuRevision)
         else if (a === "ph-open" || a === "ph-apps") {
             const phone = win.deviceList.find(d => d.name === win.phoneMenuId)
             win.openPhone(win.phoneMenuId, phone ? phone.stateKey : "", a === "ph-apps", true)
@@ -2796,7 +2803,7 @@ Window {
             deviceSharing.show(dirModel, "", folder, "", "folder")
         }
         else if (a.startsWith("device-mount:")) {
-            win.openDevice(a.substring(13), false)
+            win.openDevice(a.substring(13), 0)
         }
         else if (a.startsWith("device-eject:")) {
             win.ejectDevice(a.substring(13))
@@ -3896,9 +3903,10 @@ Window {
                 devices: win.deviceList
                 bookmarks: win.chooserMode === "" ? win.bookmarkList : win.bookmarkList.filter(b => !b.scheme)
                 onNetworkBookmarkChosen: (bookmark) => win.openNetworkBookmark(bookmark)
-                onDeviceChosen: (path, mounted) => win.openDevice(path, mounted)
-                onDeviceMenu: (path, mounted, encrypted, locked, x, y) => {
+                onDeviceChosen: (path, revision) => win.openDevice(path, revision)
+                onDeviceMenu: (path, revision, mounted, encrypted, locked, x, y) => {
                     win.deviceMenuPath = path
+                    win.deviceMenuRevision = revision
                     const items = [{ label: locked ? qsTr("Unlock…") : qsTr("Open"), hint: "", action: "dv-open" }]
                     // A locked drive has nothing mounted and nothing to eject.
                     if (!locked && (mounted || encrypted)) {

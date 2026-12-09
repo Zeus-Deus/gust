@@ -2024,18 +2024,25 @@ successful comparison does not freeze kernel topology or filesystem contents.
 
 ### What counts as a device worth showing
 
-A volume is offered when it is **removable or hotplug** and is not the
-system's own storage. Concretely:
+The sidebar offers removable volumes and eligible internal data partitions.
+Its worker capture extends the checked lsblk profile with all mountpoints,
+partition type and filesystem/partition identifiers. The sidebar excludes
+system mounts, fstab-managed volumes, root-disk partitions, system storage
+ancestors and filesystem peers, ESP, swap and volume-manager members. Internal
+admission requires complete evidence. Empty drives are hidden. The standalone
+removable-device projection remains available to other callers.
 
-| Shown | Not shown |
-|---|---|
-| USB sticks and drives (`rm` or `hotplug`) | the root disk and its partitions |
-| SD cards | swap, zram |
-| Optical discs, with "no disc" stated | LVM/device-mapper internals |
-| Phones exposing storage | loop devices (an image file is not a device) |
-
-An empty optical drive is listed and described as empty rather than hidden:
-"nothing in the drive" is a fact the user can act on; a missing row is not.
+Sidebar partition actions also require a sysfs partition-directory identity
+alongside the reported major/minor and disk sequence. The disk sequence alone
+cannot identify a recreated partition. Workers retain the selected identity
+through mount/unlock, take fresh eligibility and instance observations before
+changing requests and navigation, and bind the newly unlocked cleartext instance
+before mounting it. The sidebar accepts an exact cleartext PATH or a DEVNAME
+obtained from the bound sysfs device for the cleartext row. Other callers keep
+the exact-PATH rule. The sidebar permits UDisks to request system authorization
+for selected internal data volumes, while removable-volume requests still use
+the noninteractive service path. These observations cannot make a UDisks call
+atomic.
 
 ### Mount and eject are the user's decision
 

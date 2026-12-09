@@ -164,9 +164,9 @@ Rectangle {
     /// worse than one that says nothing.
     property var devices: []
     /// The user clicked a device row: mount it, or browse it if mounted.
-    signal deviceChosen(string path, bool mounted)
+    signal deviceChosen(string path, int revision)
     /// Right-click on a drive row: its menu (open, eject / lock).
-    signal deviceMenu(string path, bool mounted, bool encrypted, bool locked, real x, real y)
+    signal deviceMenu(string path, int revision, bool mounted, bool encrypted, bool locked, real x, real y)
     /// A phone row was clicked (DESIGN §6.13.1), or right-clicked for its menu.
     signal phoneChosen(string id, string stateKey)
     signal phoneMenu(string id, bool apps, bool open, real x, real y)
@@ -494,7 +494,7 @@ Rectangle {
                     receiver: root.model
                     anchors.fill: parent
                     z: 1
-                    path: modelData.mounted && !modelData.empty ? modelData.path : ""
+                    path: modelData.mounted && !modelData.empty && !modelData.phone ? modelData.mountPoint : ""
                     onHover: (t) => root.dragHover(t)
                     onLanded: (m, e) => root.dragLanded(m, e)
                 }
@@ -518,11 +518,11 @@ Rectangle {
                         if (modelData.empty) return
                         if (mouse.button === Qt.RightButton) {
                             const g = mapToItem(null, mouse.x, mouse.y)
-                            root.deviceMenu(modelData.path, !!modelData.mounted, !!modelData.encrypted,
+                            root.deviceMenu(modelData.path, modelData.revision, !!modelData.mounted, !!modelData.encrypted,
                                             !!modelData.locked, g.x, g.y)
                             return
                         }
-                        root.deviceChosen(modelData.path, modelData.mounted)
+                        root.deviceChosen(modelData.path, modelData.revision)
                     }
                 }
 

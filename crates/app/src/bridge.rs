@@ -531,13 +531,15 @@ pub mod qobject {
         fn share_check(self: &DirModel, address: QString) -> QString;
         /// Mount a device and browse it. A visible, deliberate action.
         #[qinvokable]
-        fn device_mount(self: Pin<&mut DirModel>, path: QString) -> QString;
+        fn device_mount(self: Pin<&mut DirModel>, path: QString, revision: u32) -> QString;
         /// Unmount a device. Refuses while a transfer is running.
         #[qinvokable]
-        fn device_unmount(self: Pin<&mut DirModel>, path: QString) -> QString;
+        fn device_unmount(self: Pin<&mut DirModel>, path: QString, revision: u32) -> QString;
         /// Unlock an encrypted drive with its passphrase, then mount and
         /// browse it. The passphrase goes to udisks on a pipe: never argv,
         /// env, a file or a log, and it is not kept (DESIGN §6.13.2).
+        #[qinvokable]
+        fn device_prepare_unlock(self: Pin<&mut DirModel>, path: QString, revision: u32) -> bool;
         #[qinvokable]
         fn device_unlock(self: Pin<&mut DirModel>, path: QString, passphrase: QString) -> QString;
         /// Mount a configured cloud remote and browse it.
@@ -1283,6 +1285,8 @@ pub struct DirModelRust {
     /// Watches on udev's /dev/disk folders, so a stick plugged in or
     /// pulled out shows up without a restart.
     device_watches: Vec<gust_core::watch::DirWatch>,
+    unlock_device: Option<gust_core::devices::DeviceObservation>,
+    device_action_cancel: gust_core::lister::CancelToken,
     /// Which folder `watch` is on, so a same-folder reload keeps it.
     watch_key: Option<PathBuf>,
     /// Increments per watch, so a late change from a replaced watch is
@@ -1389,6 +1393,7 @@ impl std::ops::Deref for DirModelRust {
 impl Drop for DirModelRust {
     fn drop(&mut self) {
         self.bookmark_connect_cancel.cancel();
+        self.device_action_cancel.cancel();
         // Runtime retains the displayed owner until this GUI reference leaves.
         let empty = crate::projection::Frame::empty(self.key.clone());
         let old = std::mem::replace(&mut self.frame, empty);
@@ -1697,6 +1702,8 @@ impl DirModelRust {
             watch_enabled: false,
             watch_subscribed: false,
             device_watches: Vec::new(),
+            unlock_device: None,
+            device_action_cancel: Default::default(),
             watch_key: None,
             watch_gen: 0,
             live_hold: false,
@@ -1865,9 +1872,22 @@ fn wipe(bytes: &mut Vec<u8>) {
     bytes.clear();
 }
 
-fn devices_cache() -> &'static std::sync::Mutex<String> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new("[]".to_string()))
+#[derive(Default)]
+struct SidebarDevices {
+    json: String,
+    revision: u32,
+    observed: Vec<gust_core::devices::DeviceObservation>,
+}
+
+fn devices_cache() -> &'static std::sync::Mutex<SidebarDevices> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<SidebarDevices>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        std::sync::Mutex::new(SidebarDevices {
+            json: "[]".into(),
+            ..Default::default()
+        })
+    })
 }
 
 /// "1 item", "12 items".
@@ -4395,56 +4415,65 @@ impl qobject::DirModel {
     /// The last device list a worker built ("[]" until the first one).
     fn devices_json(&self) -> QString {
         QString::from(
-            devices_cache()
+            &devices_cache()
                 .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default()
-                .as_str(),
+                .unwrap_or_else(|e| e.into_inner())
+                .json,
         )
     }
 
     fn request_devices(self: Pin<&mut Self>) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+
         let Some(thread) = self.as_ref().qt_thread_handle() else {
             return;
         };
+        let revision = NEXT.fetch_add(1, Ordering::Relaxed);
         let _ = std::thread::Builder::new()
             .name("gust-devices".into())
             .spawn(move || {
-                let json = Self::build_devices_json();
-                if let Ok(mut g) = devices_cache().lock() {
-                    *g = json;
+                let observed =
+                    gust_core::devices::observe_sidebar(&Default::default()).unwrap_or_default();
+                let json = Self::build_devices_json(&observed, revision);
+                if let Ok(mut cache) = devices_cache().lock() {
+                    if revision > cache.revision {
+                        *cache = SidebarDevices {
+                            json,
+                            revision,
+                            observed,
+                        };
+                    }
                 }
                 let _ = thread.queue(|model| model.devices_changed());
             });
     }
 
-    /// lsblk and the udisks check: call on a worker.
-    fn build_devices_json() -> String {
-        let found = gust_core::devices::sidebar_devices(gust_core::devices::list_devices());
-        let can_act = gust_core::devices::udisks_available();
+    /// The caller is a worker; support checks never run in a click handler.
+    fn build_devices_json(
+        found: &[gust_core::devices::DeviceObservation],
+        revision: u32,
+    ) -> String {
+        use gust_core::devices::{udisks_available, DeviceEvidence};
+        let can_act = udisks_available();
         let mut out = String::from("[");
-        for (i, d) in found.iter().take(30).enumerate() {
+        for (i, row) in found
+            .iter()
+            .filter(|row| !row.device().is_empty_drive())
+            .take(30)
+            .enumerate()
+        {
             if i > 0 {
                 out.push(',');
             }
-            out.push_str(&format!(
-                r#"{{"name":{},"path":{},"label":{},"state":{},"mountPoint":{},"mounted":{},"empty":{},"canAct":{},"encrypted":{},"locked":{}}}"#,
-                Self::json_str(&d.name),
-                Self::json_str(&d.path),
-                Self::json_str(&d.display()),
-                Self::json_str(&d.state_text()),
-                Self::json_str(
-                    &d.mount_point
-                        .as_ref()
-                        .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or_default()
-                ),
-                d.is_mounted(),
-                d.is_empty_drive(),
-                can_act,
-                d.encrypted,
-                d.is_locked(),
-            ));
+            let d = row.device();
+            out.push_str(&serde_json::json!({
+                "name": d.name, "path": d.path, "label": d.display(), "state": d.state_text(),
+                "mountPoint": d.mount_point.as_ref().map(|p| p.to_string_lossy()).unwrap_or_default(),
+                "mounted": d.is_mounted(), "empty": d.is_empty_drive(),
+                "canAct": can_act && matches!(row.evidence(), DeviceEvidence::Available(_)),
+                "encrypted": d.encrypted, "locked": d.is_locked(), "revision": revision,
+            }).to_string());
         }
         // Phones and cameras (no block device; read from sysfs and udev).
         let phones = gust_remote::phones::scan();
@@ -4642,231 +4671,253 @@ impl qobject::DirModel {
         QString::default()
     }
 
-    fn device_mount(self: Pin<&mut Self>, path: QString) -> QString {
-        use gust_core::devices::{udisks_available, DeviceError};
-        if !udisks_available() {
-            return QString::from(DeviceError::NoUdisks.message());
+    fn device_selection(
+        path: &str,
+        revision: u32,
+    ) -> Option<gust_core::devices::DeviceObservation> {
+        let cache = devices_cache().lock().ok()?;
+        if revision != 0 && cache.revision != revision {
+            return None;
         }
+        cache
+            .observed
+            .iter()
+            .find(|row| row.device().path == path)
+            .cloned()
+    }
+
+    fn device_prepare_unlock(mut self: Pin<&mut Self>, path: QString, revision: u32) -> bool {
+        let path = path.to_string();
+        if revision == 0 {
+            return self
+                .as_ref()
+                .unlock_device
+                .as_ref()
+                .is_some_and(|row| row.device().path == path);
+        }
+        let selection =
+            Self::device_selection(&path, revision).filter(|row| row.device().is_locked());
+        let present = selection.is_some();
+        self.as_mut().rust_mut().unlock_device = selection;
+        present
+    }
+
+    fn device_mount(mut self: Pin<&mut Self>, path: QString, revision: u32) -> QString {
         let dev = path.to_string();
-        self.place_op(
-            "device-mount",
-            dev.clone(),
-            "Mounting…".into(),
-            move || {
-                // The device must be one the kernel actually reports, so a
-                // crafted path cannot be handed to udisks.
-                let Some(found) = gust_core::devices::list_devices()
-                    .into_iter()
-                    .find(|d| d.path == dev)
-                else {
-                    return PlaceOutcome::Failed("That device is no longer there.".into());
-                };
-                if found.is_locked() {
-                    return PlaceOutcome::Failed("Encrypted — click it to unlock".into());
-                }
-                Self::mount_and_open(found.mount_target())
-            },
-        );
+        let Some(expected) = Self::device_selection(&dev, revision) else {
+            return QString::from("The device list changed. Choose the drive again.");
+        };
+        if self.as_ref().place_busy {
+            return QString::from("Another connection is still in progress.");
+        }
+        let cancel = gust_core::lister::CancelToken::new();
+        self.as_mut().rust_mut().device_action_cancel = cancel.clone();
+        self.place_op("device-mount", dev, "Opening drive…".into(), move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            Self::mount_and_open(&expected, &cancel, deadline)
+        });
         QString::default()
     }
 
-    /// Mount a block device through udisks and browse it. On a worker.
-    fn mount_and_open(target: &str) -> PlaceOutcome {
-        use gust_core::devices::mount_args;
-        {
-            {
-                let out = std::process::Command::new("udisksctl")
-                    .args(mount_args(target))
-                    .stdin(std::process::Stdio::null())
-                    .output();
-                let out = match out {
-                    Ok(o) => o,
-                    Err(e) => return PlaceOutcome::Failed(format!("Could not mount: {e}")),
-                };
-                if !out.status.success() {
-                    let err = String::from_utf8_lossy(&out.stderr);
-                    return PlaceOutcome::Failed(gust_core::devices::mount_failure(&err));
-                }
-                // udisksctl prints "Mounted /dev/sdb1 at /run/media/...".
-                let said = String::from_utf8_lossy(&out.stdout);
-                if let Some(at) = said.rsplit_once(" at ") {
-                    let mount = at.1.trim().trim_end_matches('.').to_string();
-                    if std::path::Path::new(&mount).is_dir() {
-                        return PlaceOutcome::Open {
-                            path: mount.into(),
-                            status: String::new(),
-                        };
-                    }
-                }
-                // Mounted, but the path could not be read back: say so rather
-                // than claiming to have gone somewhere.
-                PlaceOutcome::Failed("Mounted, but its folder is unknown".into())
+    fn fresh_device(
+        expected: &gust_core::devices::DeviceObservation,
+        cancel: &gust_core::lister::CancelToken,
+    ) -> Result<gust_core::devices::DeviceObservation, PlaceOutcome> {
+        use gust_core::devices::{observe_sidebar, revalidate_device, DeviceRevalidation};
+        if let Some(rows) = observe_sidebar(cancel) {
+            if let DeviceRevalidation::Same(fresh) = revalidate_device(expected, &rows) {
+                return Ok(fresh);
             }
+        }
+        Err(PlaceOutcome::Failed(
+            "The drive changed or its identity could not be verified. Choose it again.".into(),
+        ))
+    }
+
+    fn mount_and_open(
+        expected: &gust_core::devices::DeviceObservation,
+        cancel: &gust_core::lister::CancelToken,
+        deadline: std::time::Instant,
+    ) -> PlaceOutcome {
+        use gust_remote::{block, helper::CallContext};
+        let found = match Self::fresh_device(expected, cancel) {
+            Ok(found) => found,
+            Err(error) => return error,
+        };
+        let device = found.device();
+        if let Some(path) = &device.mount_point {
+            return PlaceOutcome::Open {
+                path: path.clone(),
+                status: String::new(),
+            };
+        }
+        if device.is_locked() {
+            return PlaceOutcome::Failed("Encrypted — click it to unlock".into());
+        }
+        let context = CallContext {
+            cancel,
+            timeout: deadline.saturating_duration_since(std::time::Instant::now()),
+        };
+        let mounted = if found.is_internal() {
+            gust_core::devices::mount_internal(device.mount_target(), cancel, deadline)
+                .map_err(|error| error.message())
+        } else {
+            block::mount(device.mount_target(), &context).map_err(|error| error.to_string())
+        };
+        let path = match mounted {
+            Ok(path) => path,
+            Err(error) => return PlaceOutcome::Failed(error),
+        };
+        if Self::fresh_device(&found, cancel)
+            .is_ok_and(|fresh| fresh.device().mount_point.as_ref() == Some(&path))
+        {
+            PlaceOutcome::Open {
+                path,
+                status: "Drive mounted".into(),
+            }
+        } else {
+            PlaceOutcome::Failed(
+                "The drive was mounted, but its folder could not be verified. Choose it again."
+                    .into(),
+            )
         }
     }
 
-    fn device_unlock(self: Pin<&mut Self>, path: QString, passphrase: QString) -> QString {
+    fn device_unlock(mut self: Pin<&mut Self>, path: QString, passphrase: QString) -> QString {
         use gust_core::devices::{
-            udisks_available, unlock_args, unlock_failure, unlocked_as, DeviceError,
+            bind_cleartext_after_unlock, observe_sidebar, DeviceRevalidation,
         };
-        // Taken out of the QString at once; the bytes are wiped after use.
-        let mut secret = passphrase.to_string().into_bytes();
-        if !udisks_available() {
-            wipe(&mut secret);
-            return QString::from(DeviceError::NoUdisks.message());
+        use gust_remote::{
+            block,
+            helper::{CallContext, ErrorCode},
+        };
+        let dev = path.to_string();
+        let Some(mut expected) = self
+            .as_mut()
+            .rust_mut()
+            .unlock_device
+            .take()
+            .filter(|row| row.device().path == dev)
+        else {
+            return QString::from(
+                "The unlock selection is no longer current. Choose the drive again.",
+            );
+        };
+        if self.as_ref().place_busy {
+            return QString::from("Another connection is still in progress.");
         }
+        let mut secret = passphrase.to_string().into_bytes();
         if secret.is_empty() {
             return QString::from("Type the drive's passphrase to unlock it.");
         }
-        let dev = path.to_string();
-        self.place_op(
-            "device-unlock",
-            dev.clone(),
-            "Unlocking…".into(),
-            move || {
-                let mut secret = secret;
-                let Some(found) = gust_core::devices::list_devices()
-                    .into_iter()
-                    .find(|d| d.path == dev)
-                else {
-                    wipe(&mut secret);
-                    return PlaceOutcome::Failed("That drive is no longer there.".into());
-                };
-                if !found.encrypted {
-                    wipe(&mut secret);
-                    return Self::mount_and_open(found.mount_target());
+        let cancel = gust_core::lister::CancelToken::new();
+        self.as_mut().rust_mut().device_action_cancel = cancel.clone();
+        self.place_op("device-unlock", dev.clone(), "Unlocking…".into(), move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+            expected = match Self::fresh_device(&expected, &cancel) {
+                Ok(found) => found,
+                Err(error) => { wipe(&mut secret); return error; }
+            };
+            let context = CallContext { cancel: &cancel, timeout: deadline.saturating_duration_since(std::time::Instant::now()) };
+            let unlocked = if expected.is_internal() {
+                gust_core::devices::unlock_internal(&expected.device().path, &secret, &cancel, deadline)
+                    .map_err(|error| error.message())
+            } else {
+                block::unlock(&expected.device().path, &secret, &context).map_err(|error| {
+                    if error.error.code == ErrorCode::Authentication {
+                        "That passphrase did not unlock the drive.".into()
+                    } else {
+                        error.to_string()
+                    }
+                })
+            };
+            wipe(&mut secret);
+            let cleartext = match unlocked {
+                Ok(cleartext) => cleartext,
+                Err(error) if error.starts_with("That passphrase") => {
+                    return PlaceOutcome::Then(Box::new(move |mut model| {
+                        model.as_mut().rust_mut().unlock_device = Some(expected);
+                        model.as_mut().place_done(
+                            QString::from("device-unlock"), QString::from(&dev), QString::from(&error),
+                        );
+                    }));
                 }
-                let cleartext = if let Some(c) = found.cleartext.clone() {
-                    // Unlocked already (another window, or a terminal).
-                    wipe(&mut secret);
-                    c
-                } else {
-                    let child = std::process::Command::new("udisksctl")
-                        .args(unlock_args(&dev))
-                        .stdin(std::process::Stdio::piped())
-                        .stdout(std::process::Stdio::piped())
-                        .stderr(std::process::Stdio::piped())
-                        .spawn();
-                    let mut child = match child {
-                        Ok(c) => c,
-                        Err(e) => {
-                            wipe(&mut secret);
-                            return PlaceOutcome::Failed(format!("Could not unlock: {e}"));
-                        }
-                    };
-                    if let Some(mut stdin) = child.stdin.take() {
-                        use std::io::Write;
-                        let _ = stdin.write_all(&secret);
-                        // Dropping stdin closes it: udisksctl reads to EOF.
-                    }
-                    wipe(&mut secret);
-                    let out = match child.wait_with_output() {
-                        Ok(o) => o,
-                        Err(e) => return PlaceOutcome::Failed(format!("Could not unlock: {e}")),
-                    };
-                    if !out.status.success() {
-                        return PlaceOutcome::Failed(unlock_failure(&String::from_utf8_lossy(
-                            &out.stderr,
-                        )));
-                    }
-                    match unlocked_as(&String::from_utf8_lossy(&out.stdout)) {
-                        Some(c) => c,
-                        None => {
-                            return PlaceOutcome::Failed(
-                                "Unlocked — click the drive to open it".into(),
-                            )
-                        }
-                    }
-                };
-                Self::mount_and_open(&cleartext)
-            },
-        );
+                Err(error) => return PlaceOutcome::Failed(error),
+            };
+            let bound = observe_sidebar(&cancel).and_then(|rows| {
+                match bind_cleartext_after_unlock(&expected, &rows, &cleartext) {
+                    DeviceRevalidation::Same(bound) => Some(bound),
+                    _ => None,
+                }
+            });
+            match bound {
+                Some(bound) => Self::mount_and_open(&bound, &cancel, deadline),
+                None => PlaceOutcome::Failed("The drive was unlocked, but its contents could not be verified. Choose it again.".into()),
+            }
+        });
         QString::default()
     }
 
-    fn device_unmount(self: Pin<&mut Self>, path: QString) -> QString {
-        use gust_core::devices::{udisks_available, unmount_args, DeviceError};
-        if !udisks_available() {
-            return QString::from(DeviceError::NoUdisks.message());
-        }
+    fn device_unmount(mut self: Pin<&mut Self>, path: QString, revision: u32) -> QString {
+        use gust_remote::{block, helper::CallContext};
         let dev = path.to_string();
-
-        // Never pull a filesystem out from under a running transfer.
-        if self.as_ref().job.is_some() {
-            return QString::from(DeviceError::Busy("A transfer".into()).message());
+        let Some(expected) = Self::device_selection(&dev, revision) else {
+            return QString::from("The device list changed. Choose the drive again.");
+        };
+        if self.as_ref().job.is_some() || self.as_ref().trash_busy || self.as_ref().place_busy {
+            return QString::from("Another operation is still running.");
         }
+        let cancel = gust_core::lister::CancelToken::new();
+        self.as_mut().rust_mut().device_action_cancel = cancel.clone();
         self.place_op(
             "device-eject",
             dev.clone(),
             "Ejecting…".into(),
             move || {
-                let found = gust_core::devices::list_devices()
-                    .into_iter()
-                    .find(|d| d.path == dev);
-                let mount = found.as_ref().and_then(|d| d.mount_point.clone());
-                // An encrypted drive: unmount what is inside, then lock it,
-                // so it is safe to unplug and asks again next time.
-                let target = found
-                    .as_ref()
-                    .map(|d| d.mount_target().to_string())
-                    .unwrap_or_else(|| dev.clone());
-                let lock = found
-                    .as_ref()
-                    .is_some_and(|d| d.encrypted && !d.is_locked());
-                // Back on the GUI thread: leave the device if the pane is on it,
-                // then eject on a worker again.
+                let found = match Self::fresh_device(&expected, &cancel) {
+                    Ok(found) => found,
+                    Err(error) => return error,
+                };
                 PlaceOutcome::Then(Box::new(move |mut model| {
-                    if let Some(mp) = &mount {
+                    if model.as_ref().job.is_some() || model.as_ref().trash_busy {
+                        model.as_mut().place_done(
+                            QString::from("device-eject"),
+                            QString::from(&dev),
+                            QString::from("Another operation is still running."),
+                        );
+                        return;
+                    }
+                    if let Some(mp) = &found.device().mount_point {
                         model.as_mut().leave_if_inside(mp);
                     }
-                    model.place_op(
-                        "device-eject",
-                        dev.clone(),
-                        "Ejecting…".into(),
-                        move || {
-                            let out = if mount.is_some() {
-                                std::process::Command::new("udisksctl")
-                                    .args(unmount_args(&target))
-                                    .stdin(std::process::Stdio::null())
-                                    .output()
-                            } else {
-                                // Unlocked but never mounted: nothing to unmount.
-                                std::process::Command::new("true").output()
-                            };
-                            match out {
-                                Ok(o) if o.status.success() && lock => {
-                                    let locked = std::process::Command::new("udisksctl")
-                                        .args(gust_core::devices::lock_args(&dev))
-                                        .stdin(std::process::Stdio::null())
-                                        .output();
-                                    match locked {
-                                        Ok(l) if l.status.success() => {
-                                            PlaceOutcome::Done("Locked · safe to remove".into())
-                                        }
-                                        _ => PlaceOutcome::Failed(
-                                            "Unmounted, but the drive could not be locked again. \
-                                             Close anything using it and eject once more."
-                                                .into(),
-                                        ),
-                                    }
-                                }
-                                Ok(o) if o.status.success() => {
-                                    PlaceOutcome::Done("Safe to remove".into())
-                                }
-                                Ok(o) => {
-                                    let err = String::from_utf8_lossy(&o.stderr);
-                                    PlaceOutcome::Failed(format!(
-                                        "Could not eject: {}",
-                                        err.lines()
-                                            .last()
-                                            .unwrap_or("udisks did not say why")
-                                            .trim()
-                                    ))
-                                }
-                                Err(e) => PlaceOutcome::Failed(format!("Could not eject: {e}")),
+                    model.place_op("device-eject", dev, "Ejecting…".into(), move || {
+                        let fresh = match Self::fresh_device(&found, &cancel) {
+                            Ok(fresh) => fresh,
+                            Err(error) => return error,
+                        };
+                        let deadline =
+                            std::time::Instant::now() + std::time::Duration::from_secs(30);
+                        let context = || CallContext {
+                            cancel: &cancel,
+                            timeout: deadline.saturating_duration_since(std::time::Instant::now()),
+                        };
+                        let d = fresh.device();
+                        if d.mount_point.is_some() {
+                            if let Err(error) = block::unmount(d.mount_target(), &context()) {
+                                return PlaceOutcome::Failed(error.to_string());
                             }
-                        },
-                    );
+                        }
+                        if d.encrypted && !d.is_locked() {
+                            let after = match Self::fresh_device(&fresh, &cancel) {
+                                Ok(after) => after,
+                                Err(error) => return error,
+                            };
+                            if let Err(error) = block::lock(&after.device().path, &context()) {
+                                return PlaceOutcome::Failed(error.to_string());
+                            }
+                        }
+                        PlaceOutcome::Done("Drive ejected".into())
+                    });
                 }))
             },
         );
@@ -8991,12 +9042,19 @@ impl qobject::DirModel {
         let Some(here) = self.key.as_path() else {
             return QString::default();
         };
-        let dev = gust_core::devices::list_devices().into_iter().find(|d| {
-            d.mount_point
-                .as_ref()
-                .is_some_and(|mp| here.starts_with(mp))
-        });
-        QString::from(&dev.map(|d| d.path).unwrap_or_default())
+        let cache = devices_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let device = cache
+            .observed
+            .iter()
+            .map(|row| row.device())
+            .filter_map(|d| {
+                d.mount_point
+                    .as_ref()
+                    .filter(|mount| here.starts_with(mount))
+                    .map(|mount| (d, mount))
+            })
+            .max_by_key(|(_, mount)| mount.components().count());
+        QString::from(device.map_or("", |(d, _)| d.path.as_str()))
     }
 
     fn sel_contains(&self, row: i32) -> bool {
