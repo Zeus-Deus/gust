@@ -73,6 +73,7 @@ QtObject {
     main_source = (source / "ui/Main.qml").read_text()
     controller = controller.replace("@PLACES_ARRIVED@", block(main_source, "function placesArrived("))
     functions = ["askOpenShare", "offerPendingShareOpen", "finishShareOpen", "shareDialogClosed", "connectPlace", "tailnetUserEntered", "placeDone", "beginPlaceFeedback", "finishPlaceFeedback", "startTailnetAttempt", "shareAddressEntered", "sharePasswordEntered", "connectShare", "forgetConnectionOwner", "installSupport", "openPhone", "requireSupport"]
+    functions += ["startSshAttempt", "showSshCheck", "retrySshCheck", "browseShares", "shareListReady"]
     functions += ["pasteFinished", "transferStarted", "queueConflict", "drainConflicts",
                   "conflictOwnerLive", "showNextConflict", "forgetConflictOwner"]
     controller = controller.replace("@CONNECTION_FUNCTIONS@", "\n".join(

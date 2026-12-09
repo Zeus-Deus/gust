@@ -118,7 +118,7 @@ impl Pending {
 #[derive(Default)]
 pub(crate) struct LocalMounts(std::collections::VecDeque<(u64, OwnedFd)>);
 impl LocalMounts {
-    fn risky(&mut self, source: &OwnedFd, device: u64) -> bool {
+    pub(crate) fn risky(&mut self, source: &OwnedFd, device: u64) -> bool {
         if let Some(at) = self.0.iter().position(|(cached, _)| *cached == device) {
             let held = self.0.remove(at).expect("position came from this cache");
             self.0.push_back(held);
@@ -137,7 +137,7 @@ impl LocalMounts {
     }
 }
 
-fn local_filesystem(kind: Option<&str>) -> bool {
+pub(crate) fn local_filesystem(kind: Option<&str>) -> bool {
     matches!(
         kind,
         Some(
@@ -168,6 +168,13 @@ pub(crate) struct Reader {
     pub(crate) buffer: Vec<u8>,
 }
 impl Reader {
+    pub(crate) fn local() -> Self {
+        Self {
+            pending: None,
+            buffer: vec![0; CHUNK],
+        }
+    }
+
     pub(crate) fn new(source: &OwnedFd, device: u64, mounts: &mut LocalMounts) -> io::Result<Self> {
         let risky = mounts.risky(source, device);
         let pending = if risky {

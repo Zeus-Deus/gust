@@ -554,6 +554,11 @@ fn main() {
     }
 
     if let Some(app) = app.as_mut() {
+        // A missing destination may never be listed again. Prune its old
+        // records independently of the first window and the GUI thread.
+        let _ = std::thread::Builder::new()
+            .name("gust-prune-staging".into())
+            .spawn(gust_ops::engine::prune_dead_claims);
         app.exec();
     }
     if !preferences::process().shutdown(std::time::Duration::from_millis(500)) {

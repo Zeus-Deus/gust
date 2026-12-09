@@ -240,6 +240,21 @@ def exercise(binary, out, flags):
         if not ok:
             raise AssertionError(label)
 
+    def stop_hint_shown(text):
+        snapshot = state()
+        return snapshot.get("hintStatus") == text and snapshot.get("hintShown") == text
+
+    def stop_hint_disarmed(text):
+        snapshot = state()
+        # The drawer clears the status message only after disarming the job.
+        # The visible text alone may be temporarily covered by another hint.
+        return (
+            snapshot.get("jobRunning")
+            and not snapshot.get("jobStopping")
+            and snapshot.get("hintStatus") != text
+            and snapshot.get("hintShown") != text
+        )
+
     def key(k, ctrl=False):
         run(
             [
@@ -342,6 +357,26 @@ def exercise(binary, out, flags):
             wait(lambda: state().get("selCount") == 1, "source selected")
             key("F6" if i == 1 else "F5")
             wait(lambda expected=i + 1: read_count() == expected, "held source read")
+            key("a", True)
+            wait(lambda: state().get("selCount") == 1, "selection during transfer")
+            key("Escape")
+            wait(lambda: state().get("selCount") == 0, "Escape clears the selection")
+            check(
+                state().get("jobRunning") and not state().get("jobStopping"),
+                "clearing a selection leaves the transfer running",
+            )
+            hint = "Press Esc again to stop moving" if i == 1 else "Press Esc again to stop copying"
+            key("Escape")
+            wait(lambda: stop_hint_shown(hint), "first Escape offers to stop")
+            check(
+                state().get("jobRunning") and not state().get("jobStopping"),
+                "one Escape leaves the transfer running",
+            )
+            if i == 0:
+                wait(lambda: stop_hint_disarmed(hint), "stop hint dismissed and job disarmed")
+                key("Escape")
+                wait(lambda: stop_hint_shown(hint), "Escape re-arms the stop shortcut")
+                check(not state().get("jobStopping"), "an expired first press cannot stop the transfer")
             started = time.monotonic()
             key("Escape")
             wait(

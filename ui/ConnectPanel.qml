@@ -18,6 +18,10 @@ Item {
     /// The parsed places_json from the model.
     property var places: ({})
     property var operation: null
+    property var shareChoices: null
+    property bool sshCheck: false
+    property bool sshRetry: false
+    readonly property bool canCancelConnect: root.busy && (root.sshCheck || root.operation.op === "share-browse")
     readonly property bool busy: root.operation !== null
     property string feedbackTitle: ""
     property string feedbackBody: ""
@@ -73,11 +77,14 @@ Item {
     }
 
     /// kind is "tailnet", "ssh" or "cloud".
-    signal connectRequested(string kind, string name, string target, string user)
+    signal connectRequested(string kind, string name, string target, string user, string label)
     signal openRequested(string path)
     signal disconnectRequested(string kind, string name)
     signal actionRequested(string action)
     signal closed()
+    signal openSshCheckRequested()
+    signal cancelConnectRequested()
+    signal retrySshRequested()
 
     function show() {
         if (!root.busy) root.supportKey = ""
@@ -103,8 +110,18 @@ Item {
             keys.forceActiveFocus()
         })
     }
+    function showShares(server, choices) {
+        root.shareChoices = {server: server, items: choices}
+        root.selectionKey = ""
+        root.current = choices.length > 0 ? 1 : 0
+        root.select(root.current)
+        root.refocus()
+    }
     function back() {
-        if (root.routeKey !== "") {
+        if (root.shareChoices !== null) {
+            root.shareChoices = null
+            root.show()
+        } else if (root.routeKey !== "") {
             root.routeKey = ""
             root.selectionKey = ""
             root.current = 0
@@ -114,6 +131,9 @@ Item {
     function beginFeedback(op, name, title) {
         if (root.busy) return false
         root.operation = {op: op, name: name}
+        root.shareChoices = null
+        root.sshCheck = false
+        root.sshRetry = false
         root.feedbackTitle = title
         root.feedbackBody = ""
         root.feedbackFailed = false
@@ -127,6 +147,9 @@ Item {
         // name matches that one operation. Empty failure names are worker-start failures.
         if (!pending || pending.op !== op || (pending.name !== "" && name !== "" && pending.name !== name)) return false
         root.operation = null
+        root.sshRetry = root.sshCheck && message !== ""
+        root.sshCheck = false
+        if (root.open && root.sshRetry) Qt.callLater(root.refocus)
         root.feedbackFailed = message !== ""
         root.feedbackTitle = message !== "" ? qsTr("Connection problem") : ""
         root.feedbackBody = message
@@ -145,6 +168,7 @@ Item {
     function checkAgain() {
         if (root.busy) return
         root.feedbackTitle = ""; root.feedbackBody = ""; root.feedbackFailed = false
+        root.sshRetry = false
         root.refreshRequested()
     }
     onStatusTitleChanged: noticeView.contentY = 0
@@ -180,6 +204,13 @@ Item {
         const p = root.places || {}
         const out = []
         const note = (t) => out.push({ type: "note", text: t })
+        if (root.shareChoices !== null) {
+            out.push({ type: "action", action: "back", text: qsTr("Back to connections") })
+            for (const share of root.shareChoices.items)
+                out.push({ type: "action", action: "share-choice:" + share.uri, text: share.name })
+            if (root.shareChoices.items.length === 0) note(qsTr("No shared folders found"))
+            return out
+        }
         if (root.selectedComputer) {
             out.push({ type: "action", action: "back", text: qsTr("Back to computers") })
             note(qsTr("Interrupted file operations are not retried."))
@@ -289,7 +320,7 @@ Item {
         if (r.lost || (r.kind !== "ssh" && r.available === false)) return
         const connection = r.computer ? r.computer.routes[0] : r
         root.connectRequested(connection.kind, connection.name, connection.target || connection.detail,
-                              connection.user || root.places.localUser || "")
+                              connection.user || root.places.localUser || "", r.label)
     }
 
     /// Window points of each row's buttons, "kind:name" for the main one and
@@ -335,7 +366,16 @@ Item {
                 if (r && r.computer && r.computer.routes.length > 1) root.showRoutes(r.kind + ":" + r.name)
                 event.accepted = true
             }
-            else if (event.key === Qt.Key_R) { root.checkAgain(); event.accepted = true }
+            else if (event.key === Qt.Key_Tab && root.canCancelConnect) {
+                if (loginButton.visible) loginButton.forceActiveFocus()
+                else cancelButton.forceActiveFocus()
+                event.accepted = true
+            }
+            else if (event.key === Qt.Key_R) {
+                if (root.sshRetry) root.retrySshRequested()
+                else root.checkAgain()
+                event.accepted = true
+            }
             else if (event.key === Qt.Key_Down) { root.step(1); event.accepted = true }
             else if (event.key === Qt.Key_Up) { root.step(-1); event.accepted = true }
             else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -370,7 +410,8 @@ Item {
             spacing: Tokens.spaceSm
             Text {
                 textFormat: Text.PlainText
-                text: root.selectedComputer ? qsTr("Connections to %1").arg(root.selectedComputer.name) : qsTr("Connect")
+                text: root.shareChoices !== null ? qsTr("Shares on %1").arg(root.shareChoices.server)
+                      : root.selectedComputer ? qsTr("Connections to %1").arg(root.selectedComputer.name) : qsTr("Connect")
                 color: Tokens.foregroundBright
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontSubtitle
@@ -378,6 +419,7 @@ Item {
             Text {
                 textFormat: Text.PlainText
                 width: parent.width
+                visible: root.shareChoices === null
                 text: qsTr("Other computers and cloud storage, as folders.")
                 color: Tokens.foregroundDim
                 font.family: Tokens.fontFamily
@@ -387,7 +429,7 @@ Item {
             Rectangle {
                 id: notice
                 objectName: "connectionNotice"
-                visible: root.statusTitle !== ""
+                visible: root.statusTitle !== "" && root.shareChoices === null
                 width: parent.width
                 height: visible ? Math.min(noticeContents.implicitHeight + noticeActions.height + Tokens.spaceSm + Tokens.spaceMd * 2,
                                            Math.max(Tokens.controlHeight * 2, root.height * 0.30)) : 0
@@ -439,7 +481,28 @@ Item {
                     anchors.bottom: parent.bottom
                     anchors.margins: Tokens.spaceMd
                     spacing: Tokens.spaceSm
-                    height: root.busy ? 0 : Tokens.controlHeight
+                    height: root.busy && !root.canCancelConnect ? 0 : Tokens.controlHeight
+                    SharingButton {
+                        id: loginButton
+                        visible: root.sshCheck
+                        text: qsTr("Open login page")
+                        onClicked: root.openSshCheckRequested()
+                        onFocusStep: (direction) => direction > 0 ? cancelButton.forceActiveFocus() : keys.forceActiveFocus()
+                    }
+                    SharingButton {
+                        id: cancelButton
+                        visible: root.canCancelConnect
+                        text: qsTr("Cancel")
+                        onClicked: root.cancelConnectRequested()
+                        onFocusStep: (direction) => direction < 0 && loginButton.visible
+                            ? loginButton.forceActiveFocus() : keys.forceActiveFocus()
+                    }
+                    SharingButton {
+                        visible: root.sshRetry
+                        text: qsTr("Retry")
+                        onClicked: root.retrySshRequested()
+                        onFocusStep: keys.forceActiveFocus()
+                    }
                         Rectangle {
                             id: installButton
                             objectName: "connectionInstallSupport"
@@ -470,7 +533,7 @@ Item {
                         }
                         Rectangle {
                             objectName: "connectionCheckAgain"
-                            visible: !root.busy
+                            visible: !root.busy && !root.sshRetry && root.shareChoices === null
                             width: checkLabel.implicitWidth + Tokens.spaceLg
                             height: Tokens.controlHeight
                             color: "transparent"
@@ -681,7 +744,8 @@ Item {
                             id: mainLabel
                             anchors.centerIn: parent
                             text: root.busy ? qsTr("Please wait")
-                                  : row.isAction ? (row.modelData.action === "back" ? qsTr("Back") : qsTr("Set up"))
+                                  : row.isAction && row.modelData.action === "back" ? qsTr("Back")
+                                  : row.isAction ? (root.shareChoices !== null ? qsTr("Connect") : qsTr("Set up"))
                                   : row.modelData.kind === "mobile" ? qsTr("Share…")
                                   : row.modelData.connected && !row.modelData.lost ? qsTr("Open")
                                   : row.modelData.computer && row.modelData.computer.routes.length > 1 ? qsTr("Connections…")
@@ -712,6 +776,8 @@ Item {
             anchors.bottom: parent.bottom
             anchors.margins: Tokens.spaceXl
             text: root.busy ? qsTr("Esc close")
+                  : root.sshRetry ? qsTr("R retry · Esc close")
+                  : root.shareChoices !== null ? qsTr("Enter connect · Esc back")
                   : root.routeKey !== "" ? qsTr("Enter choose · R refresh · Esc back")
                   : qsTr("Enter connect · R refresh · Esc close")
             color: Tokens.foregroundDim

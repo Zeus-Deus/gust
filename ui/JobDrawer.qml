@@ -25,6 +25,45 @@ Rectangle {
         return [Math.round(p.x), Math.round(p.y)]
     }
     readonly property bool paused: active && !!job.paused
+    readonly property bool writingToDisk: active && !!job.writing_to_disk
+    readonly property bool itemProgress: active && (!!job.item_progress || job.bytes_total <= 0)
+
+    property var stopHint: null
+
+    function showStopHint(owner, strip, text) {
+        strip.message = text
+        stopHint = { owner, strip, text }
+        if (strip.displayText === text)
+            stopHintTimeout.restart()
+        else
+            clearStopHint()
+    }
+
+    function clearStopHint() {
+        if (!stopHint) return
+        const hint = stopHint
+        stopHint = null
+        stopHintTimeout.stop()
+        // A hidden hint must never leave the transfer armed.
+        if (hint.owner)
+            hint.owner.job_stop_shortcut(false)
+        if (hint.strip.message === hint.text)
+            hint.strip.message = ""
+    }
+
+    onModelChanged: clearStopHint()
+    Connections {
+        target: root.stopHint ? root.stopHint.strip : null
+        function onDisplayTextChanged() {
+            if (root.stopHint && root.stopHint.strip.displayText !== root.stopHint.text)
+                root.clearStopHint()
+        }
+    }
+    Timer {
+        id: stopHintTimeout
+        interval: 2000
+        onTriggered: root.clearStopHint()
+    }
 
     // When the stop was asked for. A stop waits for the read or write in
     // flight, which on a dropped connection can take many seconds; counting
@@ -55,6 +94,8 @@ Rectangle {
             return ""
         if (root.job.stopping)
             return qsTr("Stopping")
+        if (root.writingToDisk)
+            return qsTr("Writing to disk…")
         if (root.job.paused)
             return qsTr("Paused")
         switch (root.job.state) {
@@ -104,13 +145,19 @@ Rectangle {
             Text {
                 textFormat: Text.PlainText
                 id: stateText
+                objectName: "jobPhase"
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.stateText
                 color: root.stateColour
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontSmall
                 font.bold: true
-                width: Math.round(96 * Tokens.spacingScale)
+                width: {
+                    const base = Math.round(96 * Tokens.spacingScale)
+                    if (root.writingToDisk && !root.stopping)
+                        return Math.max(base, Math.min(implicitWidth, detailText.x - Tokens.spaceLg))
+                    return base
+                }
                 elide: Text.ElideRight
             }
 
@@ -119,6 +166,7 @@ Rectangle {
                 id: messageText
                 objectName: "jobMessage"
                 anchors.left: stateText.right
+                anchors.leftMargin: root.writingToDisk && !root.stopping ? Tokens.spaceSm : 0
                 anchors.right: detailText.left
                 anchors.rightMargin: Tokens.spaceLg
                 anchors.verticalCenter: parent.verticalCenter
@@ -150,16 +198,20 @@ Rectangle {
                     if (!root.active)
                         return ""
                     var parts = []
-                    // Bytes when there are any worth counting; a batch of
-                    // empty files or folders is better told in items.
                     if (root.stopping)
                         return root.stoppingFor >= 2 ? qsTr("waiting %1 s").arg(root.stoppingFor) : ""
-                    if (root.job.paused)
-                        return root.job.bytes_text ? root.job.bytes_text + qsTr("  ·  paused") : qsTr("paused")
-                    if (root.job.bytes_text && root.job.state === "Running")
+                    if (root.writingToDisk)
+                        return ""
+                    if (!root.itemProgress && root.job.bytes_text && root.job.state === "Running")
                         parts.push(root.job.bytes_text)
                     else if (root.job.total > 0)
-                        parts.push(root.job.done + " / " + root.job.total + qsTr(" items"))
+                        parts.push(qsTr("%1 / %2 items")
+                                   .arg(Number(root.job.done).toLocaleString(Qt.locale(), "f", 0))
+                                   .arg(Number(root.job.total).toLocaleString(Qt.locale(), "f", 0)))
+                    if (root.job.paused) {
+                        parts.push(qsTr("paused"))
+                        return parts.join("  ·  ")
+                    }
                     if (root.job.speed) parts.push(root.job.speed)
                     if (root.job.eta) parts.push(root.job.eta)
                     if (root.job.refused > 0)
@@ -242,23 +294,23 @@ Rectangle {
         Rectangle {
             width: parent.width
             height: Math.max(3, Math.round(4 * Tokens.spacingScale))
+            opacity: root.writingToDisk ? 0 : 1
             color: Tokens.backgroundDark
             radius: Tokens.radius
 
             Rectangle {
+                objectName: "jobProgressFill"
+                visible: !root.writingToDisk
                 height: parent.height
                 radius: parent.radius
                 color: root.stateColour
                 width: {
                     if (!root.active || (root.job.total <= 0 && root.job.bytes_total <= 0))
                         return 0
-                    // Bytes are the honest measure WHILE running: one 4 GB
-                    // file among ten small ones is not 10 % of the work.
-                    // Once it has ended, show what actually landed — a
-                    // cancelled copy's partial file was removed, so the bar
-                    // must not stay 90 % full.
+                    // Item counts track transfers with entries that take no bytes.
+                    // After a transfer ends, they show how many items landed.
                     var running = root.job.state === "Running"
-                    var f = running && root.job.bytes_total > 0
+                    var f = running && !root.itemProgress
                             ? root.job.bytes_done / root.job.bytes_total
                             : (root.job.total > 0 ? root.job.done / root.job.total : 0)
                     f = Math.max(0, Math.min(1, f))

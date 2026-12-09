@@ -7,6 +7,8 @@ Rectangle {
     id: root
     property var model
     property bool picker: false
+    property bool canUseTemplates: false
+    onCanUseTemplatesChanged: if (visible) rebuildAndAnnounce(input.text)
     signal navigateRequested(string path)
     signal actionRequested(string action)
     /// Emitted whenever the palette stops being visible, so the window can put
@@ -109,6 +111,7 @@ Rectangle {
         { id: "toggle-hidden",label: "Toggle hidden files",   hint: "Ctrl+H", picker: true },
         { id: "new-folder",   label: "New folder",            hint: "Ctrl+N", picker: true },
         { id: "new-file",     label: "New file",              hint: "Ctrl+Shift+N" },
+        { id: "template-menu", label: qsTr("New from template"), hint: "▸" },
         { id: "make-link",    label: "Make link",             hint: "" },
         { id: "run",          label: "Run program…",          hint: "" },
         { id: "permissions",  label: "Permissions…",          hint: "" },
@@ -330,6 +333,7 @@ Rectangle {
         for (var i = 0; i < allActions.length; i++) {
             const a = allActions[i]
             if (root.picker && !a.picker) continue
+            if (a.id === "template-menu" && !root.canUseTemplates) continue
             if (lower === "" || a.label.toLowerCase().indexOf(lower) !== -1)
                 results.append({ kind: "action", label: a.label, payload: a.id,
                                  hint: a.hint })
