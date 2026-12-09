@@ -4774,7 +4774,7 @@ Window {
                 // thing, so Escape must close it before touching a job or
                 // the selection (DESIGN §6.9 rule 4).
                 if (quickLook.open) {
-                    dirModel.job_stop_shortcut(false)
+                    jobDrawer.clearStopHint()
                     quickLook.hide()
                     win.focusList()
                     win.qaDump("quicklook")
@@ -4783,13 +4783,13 @@ Window {
                 // Settings opened by mouse may not hold the keyboard yet;
                 // Escape still closes it rather than acting underneath.
                 if (settingsPanel.open) {
-                    dirModel.job_stop_shortcut(false)
+                    jobDrawer.clearStopHint()
                     settingsPanel.hide()
                     win.qaDump("settings-closed")
                     event.accepted = true; return
                 }
                 if (dirModel.clipboard_busy()) {
-                    dirModel.job_stop_shortcut(false)
+                    jobDrawer.clearStopHint()
                     dirModel.cancel_clip_paste()
                     hints.message = qsTr("Paste cancelled")
                     win.qaDump("clipboard-cancelled")
@@ -4799,26 +4799,26 @@ Window {
                         || (dirModel.sel_count() === 0 && dirModel.filter === ""
                             && !dirModel.finding && !filterBar.filterActive))) {
                     // Escape in an Open/Save dialog is Cancel, as everywhere.
-                    dirModel.job_stop_shortcut(false)
+                    jobDrawer.clearStopHint()
                     win.chooserCancel()
                     event.accepted = true; return
                 }
                 if (dirModel.finding) {
                     // Leaving search results returns to the folder the user
                     // was browsing, not to wherever a result happened to be.
-                    dirModel.job_stop_shortcut(false)
+                    jobDrawer.clearStopHint()
                     dirModel.find_clear()
                     win.qaDump("find-clear")
                     event.accepted = true; return
                 }
                 if (dirModel.sel_count() > 0) {
-                    dirModel.job_stop_shortcut(false)
+                    jobDrawer.clearStopHint()
                     dirModel.sel_clear()
                     win.qaDump("select")
                     event.accepted = true; return
                 }
                 if (filterBar.filterActive || dirModel.filter !== "") {
-                    dirModel.job_stop_shortcut(false)
+                    jobDrawer.clearStopHint()
                     filterInput.text = ""
                     dirModel.set_filter_text("")
                     filterBar.filterActive = false
@@ -4830,16 +4830,14 @@ Window {
                     if (!event.isAutoRepeat) {
                         const action = dirModel.job_stop_shortcut(true)
                         if (action === "stop") {
+                            jobDrawer.clearStopHint()
                             dirModel.cancel_job()
                             hints.message = qsTr("Cancelling…")
                             win.qaDump("job-cancel")
                         } else if (action !== "") {
                             const hint = action === "move" ? qsTr("Press Esc again to stop moving")
                                                            : qsTr("Press Esc again to stop copying")
-                            hints.message = hint
-                            jobDrawer.expireStopHint(() => {
-                                if (hints.message === hint) hints.message = ""
-                            })
+                            jobDrawer.showStopHint(dirModel, hints, hint)
                             win.qaDump("job-stop-hint")
                         }
                     }

@@ -176,7 +176,7 @@ impl JobObserver {
 
 impl JobHandle {
     /// Confirm only a second press on this job within the shortcut window.
-    /// A press consumed by another layer clears the pending confirmation.
+    /// The caller disarms with `None` when the confirmation hint is dismissed.
     pub fn confirm_stop_shortcut(&mut self, now: Option<std::time::Instant>) -> bool {
         use std::time::Duration;
         let previous = self.stop_shortcut_at.take();

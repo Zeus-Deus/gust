@@ -28,20 +28,41 @@ Rectangle {
     readonly property bool writingToDisk: active && !!job.writing_to_disk
     readonly property bool itemProgress: active && (!!job.item_progress || job.bytes_total <= 0)
 
-    function expireStopHint(clear) {
-        stopHintTimeout.clearHint = clear
-        stopHintTimeout.restart()
+    property var stopHint: null
+
+    function showStopHint(owner, strip, text) {
+        strip.message = text
+        stopHint = { owner, strip, text }
+        if (strip.displayText === text)
+            stopHintTimeout.restart()
+        else
+            clearStopHint()
     }
 
+    function clearStopHint() {
+        if (!stopHint) return
+        const hint = stopHint
+        stopHint = null
+        stopHintTimeout.stop()
+        // A hidden hint must never leave the transfer armed.
+        if (hint.owner)
+            hint.owner.job_stop_shortcut(false)
+        if (hint.strip.message === hint.text)
+            hint.strip.message = ""
+    }
+
+    onModelChanged: clearStopHint()
+    Connections {
+        target: root.stopHint ? root.stopHint.strip : null
+        function onDisplayTextChanged() {
+            if (root.stopHint && root.stopHint.strip.displayText !== root.stopHint.text)
+                root.clearStopHint()
+        }
+    }
     Timer {
         id: stopHintTimeout
         interval: 2000
-        property var clearHint: null
-        onTriggered: {
-            const clear = clearHint
-            clearHint = null
-            clear()
-        }
+        onTriggered: root.clearStopHint()
     }
 
     // When the stop was asked for. A stop waits for the read or write in
