@@ -2039,18 +2039,25 @@ successful comparison does not freeze kernel topology or filesystem contents.
 
 ### What counts as a device worth showing
 
-A volume is offered when it is **removable or hotplug** and is not the
-system's own storage. Concretely:
+The sidebar offers removable volumes and eligible internal data partitions.
+Its worker capture extends the checked lsblk profile with all mountpoints,
+partition type and filesystem/partition identifiers. The sidebar excludes
+system mounts, fstab-managed volumes, root-disk partitions, system storage
+ancestors and filesystem peers, ESP, swap and volume-manager members. Internal
+admission requires complete evidence. Empty drives are hidden. The standalone
+removable-device projection remains available to other callers.
 
-| Shown | Not shown |
-|---|---|
-| USB sticks and drives (`rm` or `hotplug`) | the root disk and its partitions |
-| SD cards | swap, zram |
-| Optical discs, with "no disc" stated | LVM/device-mapper internals |
-| Phones exposing storage | loop devices (an image file is not a device) |
-
-An empty optical drive is listed and described as empty rather than hidden:
-"nothing in the drive" is a fact the user can act on; a missing row is not.
+Sidebar partition actions also require a sysfs partition-directory identity
+alongside the reported major/minor and disk sequence. The disk sequence alone
+cannot identify a recreated partition. Workers retain the selected identity
+through mount/unlock, take fresh eligibility and instance observations before
+changing requests and navigation, and bind the newly unlocked cleartext instance
+before mounting it. The sidebar accepts an exact cleartext PATH or a DEVNAME
+obtained from the bound sysfs device for the cleartext row. Other callers keep
+the exact-PATH rule. The sidebar permits UDisks to request system authorization
+for selected internal data volumes, while removable-volume requests still use
+the noninteractive service path. These observations cannot make a UDisks call
+atomic.
 
 ### Mount and eject are the user's decision
 
@@ -3708,6 +3715,17 @@ private storage. Home Trash remains preferred on its filesystem; cross-volume
 copy/delete and permanent-delete fallbacks are never substituted. Layout and
 relative volume restore paths follow the freedesktop Trash specification.
 
+Native Trash information records retain the mode and the descriptor's Linux
+`statfs` filesystem ID alongside the existing inode, size and nanosecond mtime.
+A change in the anonymous device number alone is admitted when the slot and
+Trash directory are still on the same rename domain and both agree with this
+persisted filesystem ID. Older records lack both fields. Their compatibility
+exception is limited to anonymous Btrfs device numbers and requires matching
+current slot/Trash filesystem IDs and device numbers, plus all recorded
+non-device fields. A legacy record cannot attest historical mode or filesystem
+identity. Once admitted, the receipt uses the current exact identities for all
+restore, deletion and in-process undo checks.
+
 `TrashLocation { trash, topdir }` provides list, trash_path, receipt_named and
 restore. TrashReceipt retains the byte slot, location, exact data/info
 identities and full subtree; APP holds it behind an opaque ID. QML does not
@@ -3885,6 +3903,13 @@ same-user mutation inside a newly created private namespace.
 
 ## 7.6 Confirmed Empty Trash
 
+The Trash panel and sidebar menu use the same confirmation and worker. The
+window holds an opaque plan owner, reports progress and provides cancellation
+while retaining the worker through its terminal acknowledgement. The
+irreversible job retains the journal record and the worker owns the History
+lock. Private UI tests admit only their synthetic Trash inventory.
+
+
 `trash::prepare_empty(locations, cancel)` runs on a worker over the complete
 explicit location scope from checked mount discovery, never visible/cache rows.
 It returns an opaque plan with memory-only summary/cache accounting. Aggregate
@@ -3893,8 +3918,11 @@ never return a confirmed prefix. Duplicate or overlapping locations refuse.
 Every files/info entry is enumerated; eligible pairs retain complete original
 receipts and no-follow same-mount inventories. Unpaired entries and any root
 containing reserved Gust recovery names are retained and counted, not swept.
-A paired item that cannot be completely admitted refuses preparation. Original
-restore-parent paths are not opened just to permanently discard Trash data.
+An individually unverifiable pair stays at its public names and is counted
+separately as an unchecked item. It gives no deletion authority. Cancellation,
+inventory limits and mount or scope uncertainty still refuse preparation.
+Original restore-parent paths are not opened just to permanently discard Trash
+data.
 
 The caller retains the plan behind an opaque ID and obtains an explicit
 irreversible confirmation of its item/descendant counts and retained evidence.

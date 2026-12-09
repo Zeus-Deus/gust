@@ -8,7 +8,9 @@ pub(crate) mod lineage;
 use super::{TrashDir, TrashEntry, TrashedItem};
 use crate::{
     anchor::{self, DirHandle, FileIdentity},
+    fs_identity::FilesystemIdentity,
     history_tree,
+    journal::RecordedIdentity,
 };
 pub use empty::{
     prepare_empty, ConfirmedEmptyTrash, EmptyTrashError, EmptyTrashFailure, EmptyTrashOutcome,
@@ -271,10 +273,85 @@ fn decode(value: &[u8]) -> io::Result<Vec<u8>> {
     }
     Ok(out)
 }
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct NativeIdentity {
+    #[serde(flatten)]
+    file: RecordedIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    filesystem: Option<FilesystemIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<u32>,
+}
+
+impl NativeIdentity {
+    fn volume_matches(self, dev: u64, current: Option<FilesystemIdentity>) -> bool {
+        if let Some(recorded) = self.filesystem {
+            return current == Some(recorded);
+        }
+        self.file.dev == dev
+            || (self.mode.is_none()
+                && rustix::fs::major(self.file.dev) == 0
+                && rustix::fs::major(dev) == 0
+                && current.is_some_and(FilesystemIdentity::is_btrfs))
+    }
+
+    fn matches(self, files: &DirHandle, data: FileIdentity) -> io::Result<bool> {
+        if files.stat_self()?.st_dev != data.dev {
+            return Err(invalid("Trash data is on a different filesystem"));
+        }
+        let current = if self.filesystem.is_some() || self.file.dev != data.dev {
+            FilesystemIdentity::read(files.as_fd())?
+        } else {
+            None
+        };
+        if !self.volume_matches(data.dev, current) {
+            return Err(invalid(
+                "Trash data filesystem no longer matches its record",
+            ));
+        }
+        let expected = RecordedIdentity {
+            dev: data.dev,
+            ..self.file
+        };
+        Ok(expected.matches(&data) && self.mode.is_none_or(|mode| mode == data.mode))
+    }
+
+    fn matches_at(
+        self,
+        files: &DirHandle,
+        name: &OsStr,
+        data: FileIdentity,
+        mount: Option<u64>,
+    ) -> io::Result<bool> {
+        if !self.matches(files, data)? {
+            return Ok(false);
+        }
+        if self.file.dev == data.dev {
+            return Ok(true);
+        }
+        let mount = match mount {
+            Some(mount) => mount,
+            None => crate::permanent::mount_id(files, OsStr::new("")).map_err(inventory_error)?,
+        };
+        check_mount_at(files, name, Some(mount))?;
+        let slot = rustix::fs::openat(
+            files.as_fd(),
+            name,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        check_fd_mount(slot.as_fd(), OsStr::new(""), Some(mount))?;
+        let slot_fs = FilesystemIdentity::read(slot.as_fd())?;
+        Ok(FileIdentity::from_stat(&rustix::fs::fstat(&slot)?) == data
+            && slot_fs.is_some()
+            && slot_fs == FilesystemIdentity::read(files.as_fd())?)
+    }
+}
+
 fn parse_info(
     bytes: &[u8],
     location: &TrashLocation,
-) -> io::Result<(PathBuf, String, Option<crate::journal::RecordedIdentity>)> {
+) -> io::Result<(PathBuf, String, Option<NativeIdentity>)> {
     let mut lines = bytes.split(|b| *b == b'\n');
     if lines.next() != Some(b"[Trash Info]".as_slice()) {
         return Err(invalid("Invalid Trash record header"));
@@ -641,7 +718,11 @@ impl TrashLocation {
                     "[Trash Info]\nPath={}\nDeletionDate={}\nX-Gust-Identity={}\n",
                     super::percent_encode(original.as_os_str().as_bytes()),
                     super::iso_now(),
-                    serde_json::to_string(&crate::journal::RecordedIdentity::from(data))?
+                    serde_json::to_string(&NativeIdentity {
+                        file: RecordedIdentity::from(data),
+                        filesystem: FilesystemIdentity::read(files.as_fd()).ok().flatten(),
+                        mode: Some(data.mode),
+                    })?
                 )
                 .into_bytes();
                 record.write_all(&bytes)?;
@@ -713,7 +794,11 @@ impl TrashLocation {
         let data = *tree
             .get(&path)
             .ok_or_else(|| invalid("Missing Trash data"))?;
-        if recorded.is_some_and(|id| !id.matches(&data)) {
+        if recorded
+            .map(|id| id.matches_at(&files, name, data, mount))
+            .transpose()?
+            == Some(false)
+        {
             let binding = lineage::Binding::new(
                 self,
                 name,
@@ -927,7 +1012,14 @@ impl TrashLocation {
             let Ok(stat) = files.stat_child(name) else {
                 continue;
             };
-            if recorded.is_some_and(|id| !id.matches(&FileIdentity::from_stat(&stat))) {
+            let data = FileIdentity::from_stat(&stat);
+            let matches = recorded
+                .map(|id| id.matches_at(&files, name, data, None))
+                .transpose();
+            let Ok(matches) = matches else {
+                continue;
+            };
+            if matches == Some(false) {
                 let tree = history_tree::snapshot_at(
                     &files,
                     name,
@@ -957,7 +1049,7 @@ impl TrashLocation {
                 trashed_name: name.to_os_string(),
                 original,
                 deleted,
-                data_id: FileIdentity::from_stat(&stat),
+                data_id: data,
                 info_id,
             });
             if out.len() > 200_000 {
@@ -1288,7 +1380,55 @@ pub fn locations(home: &TrashDir) -> io::Result<Vec<TrashLocation>> {
     existing_locations(Some(home))
 }
 pub fn existing_locations(home: Option<&TrashDir>) -> io::Result<Vec<TrashLocation>> {
+    #[cfg(debug_assertions)]
+    if let Some(fixture) = std::env::var_os("GUST_QA_TRASH_FIXTURE") {
+        return fixture_locations(home, Path::new(&fixture));
+    }
     locations_with_home(home, &mounts()?)
+}
+
+#[cfg(debug_assertions)]
+fn fixture_locations(home: Option<&TrashDir>, fixture: &Path) -> io::Result<Vec<TrashLocation>> {
+    let bad_fixture =
+        || invalid("Empty Trash QA requires a private synthetic home and Trash scope");
+    let Some(run) = fixture
+        .parent()
+        .filter(|p| p.parent() == Some(Path::new("/tmp")))
+    else {
+        return Err(bad_fixture());
+    };
+    if fixture.file_name() != Some(OsStr::new("home"))
+        || !run
+            .file_name()
+            .is_some_and(|s| s.as_bytes().starts_with(b"gust-sidebar-qa-"))
+        || std::env::var_os("HOME").as_deref() != Some(fixture.as_os_str())
+        || std::env::var_os("GUST_QA_STATE").as_deref() != Some(run.join("state.json").as_os_str())
+    {
+        return Err(bad_fixture());
+    }
+    private(&history_tree::open_dir(run)?)?;
+    private(&history_tree::open_dir(fixture)?)?;
+    let home = home
+        .filter(|home| home.root() == fixture.join(".local/share/Trash"))
+        .ok_or_else(bad_fixture)?;
+    let volume = fixture.join("volume");
+    let uid = rustix::process::geteuid().as_raw();
+    let locations = vec![
+        TrashLocation {
+            trash: home.clone(),
+            topdir: None,
+        },
+        TrashLocation {
+            trash: TrashDir::at(volume.join(format!(".Trash-{uid}"))),
+            topdir: Some(volume),
+        },
+    ];
+    // Validate every exact candidate before returning any. No global
+    // inventory or fallback discovery is allowed in this fixture.
+    for location in &locations {
+        location.handles(false)?;
+    }
+    Ok(locations)
 }
 #[cfg(test)]
 fn locations_with(home: &TrashDir, mounts: &MountInfo) -> io::Result<Vec<TrashLocation>> {
@@ -1629,7 +1769,10 @@ impl TrashReceipt {
         if original != self.original {
             return Err(invalid("Trash receipt has invalid original binding"));
         }
-        if recorded.is_some_and(|id| !id.matches(&self.data))
+        if recorded
+            .map(|id| id.matches(&files, self.data))
+            .transpose()?
+            == Some(false)
             && !self.lineage_binding().matches_with_mount(
                 &info,
                 &self.tree,
@@ -1765,6 +1908,98 @@ mod tests {
         };
         (root, l, file)
     }
+    fn update_native_info(path: &Path, update: impl FnOnce(&mut NativeIdentity)) {
+        let bytes = fs::read_to_string(path).unwrap();
+        let (header, identity) = bytes.split_once("X-Gust-Identity=").unwrap();
+        let mut identity: NativeIdentity = serde_json::from_str(identity).unwrap();
+        update(&mut identity);
+        fs::write(
+            path,
+            format!(
+                "{header}X-Gust-Identity={}\n",
+                serde_json::to_string(&identity).unwrap()
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn native_trash_survives_device_renumbering_for_list_restore_and_empty() {
+        let (root, location, original) = fixture();
+        let cancel = CancelToken::new();
+        let renumber = |path: &Path| {
+            update_native_info(path, |id| {
+                assert!(id.filesystem.is_some());
+                assert!(id.mode.is_some());
+                id.file.dev ^= 1;
+            })
+        };
+        let receipt = location.trash_path(&original, &cancel).unwrap();
+        renumber(&receipt.item.info_file);
+        let entries = location.list().unwrap();
+        assert_eq!(entries.len(), 1);
+        location.restore_listed(&entries[0], &cancel).unwrap();
+        assert_eq!(fs::read(&original).unwrap(), b"original");
+
+        let receipt = location.trash_path(&original, &cancel).unwrap();
+        renumber(&receipt.item.info_file);
+        let plan = prepare_empty(std::slice::from_ref(&location), &cancel).unwrap();
+        assert_eq!(plan.summary().items, 1);
+        let mut history = crate::history::History::open(root.join("state/history")).unwrap();
+        let outcome = plan
+            .confirm_irreversible()
+            .execute(&mut history, &cancel, |_| {})
+            .unwrap();
+        assert_eq!(outcome.items_completed, 1);
+        assert!(location.list().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn renumbered_trash_still_refuses_replaced_data_and_different_filesystem() {
+        let (root, location, original) = fixture();
+        let cancel = CancelToken::new();
+        let receipt = location.trash_path(&original, &cancel).unwrap();
+        let name = &receipt.item.trashed_name;
+        let info = &receipt.item.info_file;
+        let original_info = fs::read(info).unwrap();
+        update_native_info(info, |id| {
+            id.file.dev ^= 1;
+            id.filesystem = Some(
+                serde_json::from_value(serde_json::json!({"kind":0x9123_683e_u64,"id":[1,2]}))
+                    .unwrap(),
+            );
+        });
+        assert!(location.list().unwrap().is_empty());
+        assert!(location.receipt_named(name, &cancel).is_err());
+        fs::write(info, &original_info).unwrap();
+        update_native_info(info, |id| {
+            id.file.dev ^= 1;
+            id.mode = id.mode.map(|mode| mode ^ 0o100);
+        });
+        assert!(location.list().unwrap().is_empty());
+        assert!(location.receipt_named(name, &cancel).is_err());
+        fs::write(info, &original_info).unwrap();
+        update_native_info(info, |id| id.file.dev ^= 1);
+        fs::rename(location.trash.files.join(name), root.join("saved-data")).unwrap();
+        fs::write(location.trash.files.join(name), b"original").unwrap();
+        assert!(location.list().unwrap().is_empty());
+        assert!(location.receipt_named(name, &cancel).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_renumbering_requires_anonymous_btrfs_devices() {
+        let fs =
+            serde_json::from_value(serde_json::json!({"kind":0x9123_683e_u64,"id":[1,2]})).unwrap();
+        let record: NativeIdentity =
+            serde_json::from_str(r#"{"dev":56,"ino":256,"mtime":1,"mtime_nsec":2,"size":4}"#)
+                .unwrap();
+        assert!(record.volume_matches(57, Some(fs)));
+        assert!(!record.volume_matches(57, None));
+        assert!(!record.volume_matches(0x801, Some(fs)));
+    }
+
     #[test]
     fn absent_parent_receipt_never_recreates_a_parent_renamed_after_initial_open() {
         let (root, location, file) = fixture();
@@ -1970,6 +2205,46 @@ mod tests {
             SHARED_OPEN_PROBE.with(|probe| probe.replace(None)),
             Some(false)
         );
+    }
+    #[test]
+    fn empty_trash_discovers_and_executes_home_and_private_volume_scopes() {
+        let (root, home, file) = fixture();
+        let volume = root.join("volume");
+        fs::create_dir(&volume).unwrap();
+        let volume_file = volume.join("volume-file");
+        fs::write(&volume_file, b"volume fixture").unwrap();
+        let volume_trash = TrashLocation {
+            trash: TrashDir::at(
+                volume.join(format!(".Trash-{}", rustix::process::geteuid().as_raw())),
+            ),
+            topdir: Some(volume.clone()),
+        };
+        let cancel = CancelToken::new();
+        home.trash_path(&file, &cancel).unwrap();
+        volume_trash.trash_path(&volume_file, &cancel).unwrap();
+        let mounts = parse_mounts(&table(
+            &[
+                (1, 0, "/", "autofs"),
+                (2, 1, root.to_str().unwrap(), "ext4"),
+                (3, 2, volume.to_str().unwrap(), "ext4"),
+            ],
+            false,
+        ))
+        .unwrap();
+        // Limit the fake inventory to paths wholly inside this fixture.
+        let locations = locations_with(&home.trash, &mounts).unwrap();
+        assert_eq!(locations, [home.clone(), volume_trash.clone()]);
+        let plan = prepare_empty(&locations, &cancel).unwrap();
+        assert_eq!(plan.summary().items, 2);
+        let mut history = crate::history::History::open(root.join("state/history")).unwrap();
+        let outcome = plan
+            .confirm_irreversible()
+            .execute(&mut history, &cancel, |_| {})
+            .unwrap();
+        assert_eq!(outcome.items_completed, 2);
+        assert!(home.list().unwrap().is_empty());
+        assert!(volume_trash.list().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn local_over_autofs_stays_available_without_record_order_assumptions() {
