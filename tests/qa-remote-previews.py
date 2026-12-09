@@ -42,6 +42,7 @@ def make_preview_fixtures(documents):
     pdf += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets)
     pdf += f"trailer << /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
     (documents / "paper").write_bytes(pdf)
+    (documents / "notes.txt").write_text("first line\nsecond line")
 
 
 def exercise(binary, out):
@@ -155,7 +156,7 @@ exec sleep 90
         env["WAYLAND_DISPLAY"] = str(run_dir / (out / "display").read_text())
         with (out / "gust.log").open("w") as log:
             spawn([str(binary), str(documents)], log)
-        wait(lambda: state().get("model", {}).get("count") == 2, "fixture folder")
+        wait(lambda: state().get("model", {}).get("count") == 3, "fixture folder")
         wait(lambda: set(state()["model"].get("visible_thumbnails", ())) == {"doc", "paper"},
              "extensionless PNG and PDF have Grid thumbnails")
         for key, name in (("Home", "doc"), ("End", "paper")):
@@ -164,6 +165,17 @@ exec sleep 90
                  f"extensionless {name} has a Quick Look image")
             shot(f"quick-look-{name}.png")
             press("-k", "Escape")
+        press("-k", "Home")
+        wait(lambda: state().get("model", {}).get("cursor") == 0, "focus first Grid item")
+        press("-k", "Right")
+        wait(lambda: state().get("model", {}).get("cursor") == 1, "focus text file")
+        press("-k", "space")
+        wait(lambda: state().get("quickLookName") == "notes.txt"
+             and state().get("quickLookKind") == "Plain text"
+             and state().get("quickLookLines") == 2 and state().get("quickLookFacts"),
+             "Quick Look publishes text and metadata together")
+        shot("quick-look-text.png")
+        press("-k", "Escape")
         press(":")
         wait(lambda: state().get("paletteOpen"), "palette")
         press("connect")

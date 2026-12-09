@@ -321,7 +321,69 @@ fn actual_qt_navigation_layout_persistent_mapping_metadata_and_hold() {
     model.pin_mut().stop_watch();
     drop(model);
     app.process_events();
+    quick_look_facts_are_async_and_ignore_superseded_reads(app, &fixture);
     smb_consent_survives_same_folder_reload_and_is_discarded_on_navigation(app, &fixture);
+}
+
+fn quick_look_facts_are_async_and_ignore_superseded_reads(
+    app: &QCoreApplication,
+    fixture: &Fixture,
+) {
+    let dir = fixture.0.join("quick-look-facts");
+    std::fs::create_dir(&dir).unwrap();
+    let first = dir.join("first.txt");
+    std::fs::write(&first, "old first file\n").unwrap();
+    std::fs::write(dir.join("second.txt"), "second file\n").unwrap();
+    let mut model = qobject::gust_test_new_model();
+    model.pin_mut().navigate_path(dir);
+    wait(app, &model, |m| m.settled && m.count == 2);
+    assert_eq!(model.path_of_row(0).as_ref(), Some(&first));
+
+    let facts = |model: &qobject::DirModel| {
+        serde_json::from_str::<serde_json::Value>(&model.peek_facts.to_string()).unwrap_or_default()
+    };
+    let seed: serde_json::Value = serde_json::from_str(&model.peek_row(0).to_string()).unwrap();
+    assert_eq!(seed["name"], "first.txt");
+    assert_eq!(seed["loading"], true);
+    assert!(seed.get("lines").is_none());
+
+    let ui_thread = std::thread::current().id();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    model.pin_mut().preview_track(0);
+    let stale = model
+        .pin_mut()
+        .start_peek_facts(move |path, contents, show_program| {
+            assert_ne!(
+                std::thread::current().id(),
+                ui_thread,
+                "Quick Look read ran on the GUI thread"
+            );
+            let json = qobject::DirModel::peek_json(path, contents, show_program);
+            started_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            json
+        })
+        .unwrap();
+    started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // We can select another row and receive its facts while the first
+    // worker is still held. Returning to the first path requires new facts.
+    model.pin_mut().preview_track(1);
+    model.pin_mut().request_peek_facts();
+    wait(app, &model, |m| facts(m)["lines"][0] == "second file");
+    assert_eq!(facts(&model)["kindWords"], "Plain text");
+
+    std::fs::write(&first, "fresh first file\n").unwrap();
+    model.pin_mut().preview_track(0);
+    model.pin_mut().request_peek_facts();
+    wait(app, &model, |m| facts(m)["lines"][0] == "fresh first file");
+    release_tx.send(()).unwrap();
+    stale.join().unwrap();
+    app.process_events();
+    assert_eq!(facts(&model)["lines"][0], "fresh first file");
+    model.pin_mut().preview_track(-1);
+    model.pin_mut().stop_watch();
 }
 
 // Keep one QCoreApplication for the real QObject tests in this process.
