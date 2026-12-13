@@ -28,6 +28,111 @@ fn finish(s: &mut SearchSession) -> SearchReport {
     panic!("small fixture never finished")
 }
 #[test]
+fn finishing_once_matches_incremental_ranking_metadata_and_limits() {
+    let f = Fixture::new("one-shot");
+    fs::create_dir(f.0.join("sub")).unwrap();
+    for i in 0..700 {
+        let name = match i % 4 {
+            0 => format!("REPORT-{i}.txt"),
+            1 => format!("sub/Report-{i}"),
+            2 => format!("my-report-{i}"),
+            _ => format!("r-e-p-o-r-t-{i}"),
+        };
+        fs::write(f.0.join(name), b"notes").unwrap();
+    }
+    let cancel = CancelToken::new();
+    let mut scope = f.scope();
+    scope.max_results = 600;
+    let query = SearchQuery::filename("rEpOrT");
+    let mut session = SearchSession::new(scope.clone(), SearchOptions::default());
+    session.set_query(query.clone());
+    let mut resumed = SearchSession::new(scope.clone(), SearchOptions::default());
+    resumed.set_query(query.clone());
+    assert_eq!(
+        resumed.advance(13, &cancel, |_| {}).state,
+        SearchState::Running
+    );
+    let expected = session.advance(usize::MAX, &cancel, |_| {});
+    assert_eq!(expected.state, SearchState::Limited(SearchLimit::Results));
+    let projected = resumed.finish(&cancel);
+    assert_eq!(projected.entries.len(), 600);
+    assert_eq!(projected.report.state, expected.state);
+    assert_eq!(projected.report.stats.visited, expected.stats.visited);
+    assert_eq!(projected.report.stats.cached, expected.stats.cached);
+    assert_eq!(projected.report.stats.path_bytes, expected.stats.path_bytes);
+    let mut streamed = 0;
+    let once = find_with_report(&scope, query, SearchOptions::default(), &cancel, |_| {
+        streamed += 1
+    });
+    assert_eq!(streamed, 600);
+    assert_eq!(once.state, expected.state);
+    for (i, row) in projected.entries.iter().enumerate() {
+        assert_eq!(f.0.join(&row.relative_path), expected.hits[i].path);
+        assert_eq!(row.metadata.size, 5);
+        assert_eq!(row.path, projected.report.hits[i].path);
+        assert_eq!(row.path, once.hits[i].path);
+        assert_eq!(once.hits[i].score, expected.hits[i].score);
+    }
+}
+
+#[test]
+fn finishing_a_replay_counts_discarded_misses_against_the_same_budget() {
+    let f = Fixture::new("one-shot-bounds");
+    for i in 0..70 {
+        fs::write(f.0.join(format!("note-{i:02}")), b"").unwrap();
+    }
+    let cancel = CancelToken::new();
+    let options = SearchOptions {
+        max_candidates: 50,
+        ..Default::default()
+    };
+    let mut session = SearchSession::new(f.scope(), options.clone());
+    session.set_query(SearchQuery::filename("note"));
+    assert_eq!(session.advance(7, &cancel, |_| {}).hits.len(), 7);
+    session.set_query(SearchQuery::filename("absent"));
+    let projected = session.finish(&cancel);
+    assert!(projected.entries.is_empty());
+    assert_eq!(
+        projected.report.state,
+        SearchState::Limited(SearchLimit::CachedCandidates)
+    );
+    assert_eq!(projected.report.stats.cached, 50);
+    let mut streamed = 0;
+    let report = find_with_report(
+        &f.scope(),
+        SearchQuery::filename("absent"),
+        options,
+        &cancel,
+        |_| streamed += 1,
+    );
+    assert_eq!(streamed, 0);
+    assert_eq!(report.state, projected.report.state);
+    assert_eq!(report.stats.cached, 50);
+    assert_eq!(report.stats.path_bytes, projected.report.stats.path_bytes);
+}
+
+#[test]
+fn one_shot_cancellation_stops_in_the_middle_of_a_chunk() {
+    let f = Fixture::new("one-shot-cancel");
+    for i in 0..20 {
+        fs::write(f.0.join(format!("hit-{i}")), b"").unwrap();
+    }
+    let token = CancelToken::new();
+    let report = find_with_report(
+        &f.scope(),
+        SearchQuery::filename("hit"),
+        SearchOptions::default(),
+        &token,
+        |_| token.cancel(),
+    );
+    assert_eq!(report.state, SearchState::Cancelled);
+    assert_eq!(report.hits.len(), 1);
+    let projection = SearchSession::new(f.scope(), SearchOptions::default()).finish(&token);
+    assert_eq!(projection.report.state, SearchState::Cancelled);
+    assert!(projection.entries.is_empty() && projection.report.hits.is_empty());
+}
+
+#[test]
 fn streams_before_completion_and_reuses_candidates_for_new_queries() {
     let f = Fixture::new("reuse");
     for name in ["alpha", "beta", "alphabet", "gamma"] {

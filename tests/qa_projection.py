@@ -917,9 +917,24 @@ def run_handoff(api, app):
 
     if api.handoff_kind in ("menu", "all"):
         name = api.names[2]
-        point = api.state()["rowPoints"][name]
-        palette("Sort by size", ("-s", "10", "/", "-s", "10", api.names[0]))
-        api.pointer(point, button="right")
+        # Submit the whole query in one edit. Typing each character can
+        # consume the entire metadata pass on a fast local filesystem.
+        api.offer_text(api.names[0])
+        palette("Sort by size", ("-s", "10", "/", "-s", "10", "-M", "ctrl", "-k", "v", "-m", "ctrl"))
+        # Opening the filter moves the viewport. Locate the same original
+        # filename after the bar appears, while the old rows are still shown.
+        point = None
+
+        def pending_target():
+            nonlocal point
+            state = api.state()
+            if (state.get("filterBarActive") and state.get("filterPending")
+                    and state["model"]["filter"] == api.names[0]):
+                point = state.get("rowPoints", {}).get(name)
+            return point
+
+        api.wait(pending_target, "original target is visible below the pending filter", 2)
+        api.pointer(point, button="right-now")
         api.wait(lambda: api.state().get("menuOpen")
                  and api.state()["model"].get("cursor_name") == name
                  and not projection().get("selection_pending", True),

@@ -4,7 +4,8 @@ use gust_core::entry::{Completeness, DirectorySnapshot, Entry, EntryKind};
 use gust_core::lister::{list_names, list_names_unordered, CancelToken};
 use gust_core::LocationKey;
 use std::collections::VecDeque;
-use std::ffi::OsString;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -32,8 +33,66 @@ fn stamp(path: &Path) -> Option<Stamp> {
 struct Names {
     path: PathBuf,
     stamp: Stamp,
-    rows: Vec<(OsString, EntryKind)>,
+    names: Vec<u8>,
+    rows: Vec<(u32, EntryKind)>,
     bytes: usize,
+}
+
+impl Names {
+    // The byte budget bounds every end offset. Preserve the OS bytes without
+    // keeping a second heap allocation and an OsString header for every name.
+    fn pack(
+        path: &Path,
+        stamp: Stamp,
+        snapshot: &DirectorySnapshot,
+        cancel: &CancelToken,
+    ) -> Option<Self> {
+        let count = snapshot.entries.len();
+        let fixed = std::mem::size_of::<Self>()
+            + path.as_os_str().len()
+            + count * std::mem::size_of::<(u32, EntryKind)>();
+        let budget = MAX_BYTES.checked_sub(fixed)?;
+        let mut length = 0;
+        for (i, entry) in snapshot.entries.iter().enumerate() {
+            if i % 128 == 0 && cancel.is_cancelled() {
+                return None;
+            }
+            length += entry.name.len();
+            if length > budget {
+                return None;
+            }
+        }
+        let mut names = Vec::with_capacity(length);
+        let mut rows = Vec::with_capacity(count);
+        for (i, entry) in snapshot.entries.iter().enumerate() {
+            if i % 128 == 0 && cancel.is_cancelled() {
+                return None;
+            }
+            names.extend_from_slice(entry.name.as_bytes());
+            rows.push((u32::try_from(names.len()).ok()?, entry.kind));
+        }
+        Some(Self {
+            path: path.to_owned(),
+            stamp,
+            names,
+            rows,
+            bytes: fixed + length,
+        })
+    }
+
+    fn unpack(&self, cancel: &CancelToken) -> Option<Vec<Entry>> {
+        let mut entries = Vec::with_capacity(self.rows.len());
+        let mut start = 0;
+        for (i, &(end, kind)) in self.rows.iter().enumerate() {
+            if i % 128 == 0 && cancel.is_cancelled() {
+                return None;
+            }
+            let name = OsStr::from_bytes(&self.names[start..end as usize]);
+            entries.push(Entry::new(name.to_owned(), kind));
+            start = end as usize;
+        }
+        Some(entries)
+    }
 }
 
 #[derive(Default)]
@@ -54,34 +113,18 @@ impl Cache {
         Some(names)
     }
 
-    fn insert(&mut self, path: &Path, stamp: Stamp, snapshot: &DirectorySnapshot) {
+    fn replace(&mut self, path: &Path, names: Option<Names>) {
         if let Some(i) = self.recent.iter().position(|n| n.path == path) {
             self.bytes -= self.recent.remove(i).unwrap().bytes;
         }
-        let bytes = std::mem::size_of::<Names>()
-            + path.as_os_str().len()
-            + snapshot.entries.len() * std::mem::size_of::<(OsString, EntryKind)>()
-            + snapshot.entries.iter().map(|e| e.name.len()).sum::<usize>();
-        if bytes > MAX_BYTES {
-            return;
-        }
-        while self.bytes + bytes > MAX_BYTES || self.recent.len() >= MAX_LOCATIONS {
+        let Some(names) = names else { return };
+        while self.bytes + names.bytes > MAX_BYTES || self.recent.len() >= MAX_LOCATIONS {
             if let Some(old) = self.recent.pop_front() {
                 self.bytes -= old.bytes;
             }
         }
-        let rows = snapshot
-            .entries
-            .iter()
-            .map(|e| (e.name.clone(), e.kind))
-            .collect();
-        self.recent.push_back(Arc::new(Names {
-            path: path.to_owned(),
-            stamp,
-            rows,
-            bytes,
-        }));
-        self.bytes += bytes;
+        self.bytes += names.bytes;
+        self.recent.push_back(Arc::new(names));
     }
 }
 
@@ -121,11 +164,13 @@ fn list_impl(
             let names = cache().lock().ok().and_then(|mut c| c.get(path, before));
             if let Some(names) = names {
                 let mut snapshot = DirectorySnapshot::empty(key.clone(), generation);
-                snapshot.entries = names
-                    .rows
-                    .iter()
-                    .map(|(n, k)| Entry::new(n.clone(), *k))
-                    .collect();
+                let Some(entries) = names.unpack(cancel) else {
+                    snapshot.complete = Completeness::Failed {
+                        error: "cancelled".into(),
+                    };
+                    return snapshot;
+                };
+                snapshot.entries = entries;
                 if !cancel.is_cancelled() && stamp(path) == Some(before) {
                     snapshot.complete = Completeness::Complete;
                     snapshot.settled = false;
@@ -145,9 +190,10 @@ fn list_impl(
     };
     if !cancel.is_cancelled() && snapshot.complete == Completeness::Complete {
         if let (Some(path), Some(before)) = (local, before) {
-            if stamp(path) == Some(before) {
+            let packed = Names::pack(path, before, &snapshot, cancel);
+            if !cancel.is_cancelled() && stamp(path) == Some(before) {
                 if let Ok(mut cache) = cache().lock() {
-                    cache.insert(path, before, &snapshot);
+                    cache.replace(path, packed);
                 }
             }
         }
@@ -158,6 +204,7 @@ fn list_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
 
     fn fixture() -> PathBuf {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -221,14 +268,46 @@ mod tests {
         let mut old = DirectorySnapshot::empty(key.clone(), 1);
         old.entries
             .push(Entry::new(OsString::from("cached-only"), EntryKind::File));
-        cache()
-            .lock()
-            .unwrap()
-            .insert(&path, stamp(&path).unwrap(), &old);
+        let packed = Names::pack(&path, stamp(&path).unwrap(), &old, &cancel);
+        cache().lock().unwrap().replace(&path, packed);
         assert_eq!(list(&key, 2, &cancel, true).entries.len(), 1);
         assert!(list(&key, 3, &cancel, false).entries.is_empty());
         assert!(list(&key, 4, &cancel, true).entries.is_empty());
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn packed_names_preserve_boundaries_kinds_and_allow_cancellation() {
+        use std::os::unix::ffi::OsStringExt;
+        let path = Path::new("/compact");
+        let stamp = Stamp(1, 2, 3, 4, 5, 6);
+        let cancel = CancelToken::new();
+        let mut snapshot = DirectorySnapshot::empty(LocationKey::local(path), 1);
+        for i in 0..100_000 {
+            let kind = if i % 2 == 0 {
+                EntryKind::Dir
+            } else {
+                EntryKind::Symlink
+            };
+            let mut raw = format!("file-{i}").into_bytes();
+            raw.push(0xff);
+            snapshot
+                .entries
+                .push(Entry::new(OsString::from_vec(raw), kind));
+        }
+        let packed = Names::pack(path, stamp, &snapshot, &cancel).unwrap();
+        assert!(packed.bytes < 2 * 1024 * 1024);
+        let entries = packed.unpack(&cancel).unwrap();
+        assert_eq!(entries.len(), snapshot.entries.len());
+        for (entry, original) in entries.iter().zip(&snapshot.entries) {
+            assert_eq!(entry.name, original.name);
+            assert_eq!(entry.kind, original.kind);
+            assert_eq!(entry.id, original.id);
+            assert!(entry.meta.is_none());
+        }
+        cancel.cancel();
+        assert!(Names::pack(path, stamp, &snapshot, &cancel).is_none());
+        assert!(packed.unpack(&cancel).is_none());
     }
 
     #[test]
@@ -238,7 +317,8 @@ mod tests {
         let mut snapshot = DirectorySnapshot::empty(key, 1);
         let s = Stamp(1, 2, 3, 4, 5, 6);
         for i in 0..MAX_LOCATIONS + 1 {
-            cache.insert(Path::new(&format!("/{i}")), s, &snapshot);
+            let path = PathBuf::from(format!("/{i}"));
+            cache.replace(&path, Names::pack(&path, s, &snapshot, &CancelToken::new()));
         }
         assert!(cache.get(Path::new("/0"), s).is_none());
         assert!(cache
@@ -248,7 +328,8 @@ mod tests {
             OsString::from("x".repeat(MAX_BYTES)),
             EntryKind::File,
         ));
-        cache.insert(Path::new("/large"), s, &snapshot);
+        let large = Path::new("/large");
+        cache.replace(large, Names::pack(large, s, &snapshot, &CancelToken::new()));
         assert!(cache.get(Path::new("/large"), s).is_none());
         assert!(cache.bytes <= MAX_BYTES && cache.recent.len() <= MAX_LOCATIONS);
     }

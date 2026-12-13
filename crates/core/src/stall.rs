@@ -12,6 +12,7 @@
 //! thing that reliably ends a stuck FUSE wait. The child holds the stuck
 //! syscall; the window keeps running.
 
+use crate::lister::CancelToken;
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,8 @@ pub enum Reachability {
     Stalled { waited_ms: u64 },
     /// It answered, with an error (permission denied, gone, and so on).
     Failed { error: String },
+    /// The caller no longer needs this location. Do not publish a failure.
+    Cancelled,
 }
 
 impl Reachability {
@@ -42,7 +45,7 @@ impl Reachability {
     /// happening and what Gust did about it.
     pub fn message(&self, place: &str) -> String {
         match self {
-            Reachability::Responsive => String::new(),
+            Reachability::Responsive | Reachability::Cancelled => String::new(),
             Reachability::Stalled { waited_ms } => format!(
                 "{place} stopped responding after {:.0} seconds. \
                  Browsing is still available everywhere else; reconnect to try again.",
@@ -131,20 +134,32 @@ pub fn needs_probe(path: &Path) -> bool {
 /// `timeout`, it is killed and the location is reported as stalled. Gust's
 /// own threads never touch the path until this has returned Responsive.
 ///
-/// The child is `ls -A --` with the path as a separate argument: no shell,
+/// The child is `ls -AU --` with the path as a separate argument: no shell,
 /// so a directory called `; rm -rf ~` is a directory name and nothing else.
 pub fn probe(path: &Path, timeout: Duration) -> Reachability {
+    probe_cancellable(path, timeout, &CancelToken::new())
+}
+
+/// Let a superseding navigation release the worker before the timeout.
+pub fn probe_cancellable(path: &Path, timeout: Duration, cancel: &CancelToken) -> Reachability {
+    if cancel.is_cancelled() {
+        return Reachability::Cancelled;
+    }
     let started = Instant::now();
     let child = Command::new("ls")
-        .arg("-A")
+        .arg("-AU")
         .arg("--")
         .arg(path)
+        // The app recognizes the same failure reasons as io::Error.
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        // We only need the exit status. An unread pipe can fill and block
+        // a perfectly healthy directory listing until the deadline.
+        .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn();
 
-    let mut child = match child {
+    let child = match child {
         Ok(c) => c,
         Err(e) => {
             return Reachability::Failed {
@@ -153,6 +168,15 @@ pub fn probe(path: &Path, timeout: Duration) -> Reachability {
         }
     };
 
+    wait_for_probe(child, started, timeout, cancel)
+}
+
+fn wait_for_probe(
+    mut child: std::process::Child,
+    started: Instant,
+    timeout: Duration,
+    cancel: &CancelToken,
+) -> Reachability {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -178,7 +202,8 @@ pub fn probe(path: &Path, timeout: Duration) -> Reachability {
                 return Reachability::Failed { error: err };
             }
             Ok(None) => {
-                if started.elapsed() >= timeout {
+                let cancelled = cancel.is_cancelled();
+                if cancelled || started.elapsed() >= timeout {
                     // SIGKILL, not SIGTERM: a process in uninterruptible
                     // sleep ignores catchable signals, and even this only
                     // takes effect when the wait finally ends. What matters
@@ -189,6 +214,9 @@ pub fn probe(path: &Path, timeout: Duration) -> Reachability {
                     // reaps it whenever the kernel lets it die, so it never
                     // lingers as a zombie of the Gust process.
                     reap_in_background(child);
+                    if cancelled {
+                        return Reachability::Cancelled;
+                    }
                     return Reachability::Stalled {
                         waited_ms: started.elapsed().as_millis() as u64,
                     };
@@ -196,9 +224,11 @@ pub fn probe(path: &Path, timeout: Duration) -> Reachability {
                 std::thread::sleep(Duration::from_millis(25));
             }
             Err(e) => {
+                let _ = child.kill();
+                reap_in_background(child);
                 return Reachability::Failed {
                     error: e.to_string(),
-                }
+                };
             }
         }
     }
@@ -285,6 +315,19 @@ mod tests {
     }
 
     #[test]
+    fn a_listing_larger_than_a_pipe_is_responsive() {
+        let d = tempfile::tempdir().unwrap();
+        let prefix = "a".repeat(220);
+        for i in 0..1024 {
+            std::fs::File::create(d.path().join(format!("{prefix}-{i}"))).unwrap();
+        }
+        assert_eq!(
+            probe(d.path(), Duration::from_secs(2)),
+            Reachability::Responsive
+        );
+    }
+
+    #[test]
     fn a_missing_directory_fails_rather_than_stalling() {
         let r = probe(
             Path::new("/tmp/gust-probe-does-not-exist-at-all"),
@@ -296,49 +339,47 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_stall_reports_how_long_it_waited() {
-        // A FIFO nobody writes to: opening it blocks, exactly like a hung
-        // mount, without needing a network.
-        let d = std::env::temp_dir().join("gust-probe-stall");
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let fifo = d.join("blocker");
-        let out = Command::new("mkfifo").arg(&fifo).output();
-        if out.map(|o| !o.status.success()).unwrap_or(true) {
-            eprintln!("mkfifo unavailable, skipping");
-            return;
-        }
-        // `ls` of the directory does not block, but reading the FIFO does;
-        // use `cat` to stand in for the stuck syscall.
-        let started = Instant::now();
-        let mut child = Command::new("cat")
-            .arg(&fifo)
-            .stdin(Stdio::null())
+    // Keep the write end of stdin open so the helper blocks on a read.
+    fn held_read() -> std::process::Child {
+        Command::new("cat")
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .unwrap();
-        let mut stalled = false;
-        loop {
-            match child.try_wait().unwrap() {
-                Some(_) => break,
-                None => {
-                    if started.elapsed() >= Duration::from_millis(600) {
-                        let _ = child.kill();
-                        stalled = true;
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            }
-        }
-        assert!(stalled, "a blocked read must be detectable by timeout");
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "detection itself must be bounded"
+            .unwrap()
+    }
+
+    #[test]
+    fn a_stall_reports_how_long_it_waited() {
+        let started = Instant::now();
+        let result = wait_for_probe(
+            held_read(),
+            started,
+            Duration::from_millis(600),
+            &CancelToken::new(),
         );
-        std::fs::remove_dir_all(&d).ok();
+        assert!(matches!(result, Reachability::Stalled { waited_ms: 600.. }));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn cancellation_releases_a_held_probe_before_its_deadline() {
+        let token = CancelToken::new();
+        let stop = token.clone();
+        let child = held_read();
+        let started = Instant::now();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            stop.cancel();
+        });
+        let result = wait_for_probe(child, started, Duration::from_secs(4), &token);
+        thread.join().unwrap();
+        assert_eq!(result, Reachability::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            probe_cancellable(Path::new("/usr"), Duration::from_secs(4), &token),
+            Reachability::Cancelled
+        );
     }
 
     #[test]

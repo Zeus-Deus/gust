@@ -16,6 +16,7 @@ mod preferences;
 mod projection;
 mod qa_state;
 mod row_cache;
+mod search_work;
 mod sort_state;
 mod thumbnails;
 mod trash_work;

@@ -1122,6 +1122,9 @@ Window {
     /// (DESIGN §2.2.1). Anything that counts, names or acts on the selection
     /// waits for it rather than using the previous one: say so and refuse.
     function selectionSettling() {
+        // The previous rows stay painted until the new query is published.
+        // Their selection must never stand in for the pending results.
+        if (dirModel && dirModel.find_pending) return true
         if (!dirModel || !dirModel.selection_pending) return false
         // The same words the model uses when it refuses for this reason.
         win.alertText = qsTr("Selection is still being applied; wait and try again.")
@@ -1892,32 +1895,32 @@ Window {
             if (confirm.visible && confirm.purpose === "trash") confirm.close()
         }
         if (win.trashPanelModel && win.trashPanelModel !== dirModel) trashPanel.hide()
-        win.syncFilterBar()
+        win.syncFilterBar(true)
     }
 
-    /// The filter bar shows the filter of the list on screen. Going to
-    /// another folder clears the model's filter and switching tab or pane
-    /// swaps the model; the bar used to keep the old text over a list that
-    /// was no longer filtered (or stay hidden over one that was).
-    function syncFilterBar() {
+    /// The editor belongs to one folder in one tab. A delayed keystroke must
+    /// never start a walk in a newly focused pane. An unused field may stay
+    /// open when cycling tabs.
+    function syncFilterBar(switched = false) {
+        if (switched) {
+            searchDebounce.stop()
+            if (searchInput.text !== "" || !dirModel || dirModel.finding || dirModel.filter !== "") {
+                filterBar.searchActive = false
+                searchInput.text = ""
+            }
+        }
         if (!dirModel || filterBar.searchActive) return
         const text = dirModel.filter
-        if (text === filterInput.text && filterBar.filterActive === (text !== "" || filterInput.activeFocus))
-            return
-        filterBar.syncing = true
+        if (!switched && text === filterInput.text && filterInput.activeFocus) return
+        const typing = filterInput.activeFocus
         filterInput.text = text
-        filterBar.syncing = false
-        if (text !== "") {
-            filterBar.filterActive = true
-        } else if (filterBar.filterActive) {
-            const typing = filterInput.activeFocus
-            filterBar.filterActive = false
-            if (typing) win.focusList()
-        }
+        filterBar.filterActive = text !== ""
+        if (typing && !filterBar.filterActive) win.focusList()
     }
     Connections {
         target: dirModel
         function onFilterChanged() { win.syncFilterBar() }
+        function onLocationChanged() { win.syncFilterBar(true) }
     }
 
     // Back/Forward availability. can_go_back() is a call, which QML never
@@ -2194,41 +2197,58 @@ Window {
         }
     }
 
-    // Return keyboard control to the file list.
-    //
-    // Overlays (palette, confirm, filter) take focus into their own text
-    // fields; if it is not handed back the window looks frozen to the
-    // keyboard. Focus is only taken when no overlay is still up, so this can
-    // be called freely.
-    /// Ctrl+F: search this folder and below as you type.
-    function openSearch() {
-        // The last action's words ("Selected Work") outrank the model's
-        // status, so the result count would never show while searching.
+    function clearFilter() {
+        dirModel.set_filter_text("")
+        filterBar.filterActive = false
         hints.message = ""
-        if (filterBar.filterActive) {
-            filterInput.text = ""
-            dirModel.set_filter_text("")
-            filterBar.filterActive = false
+        win.focusList()
+        win.qaDump("filter-cleared")
+    }
+
+    function keepFilter() {
+        if (filterInput.text === "") win.clearFilter()
+        else win.focusList()
+    }
+
+    function openFilter() {
+        if (filterBar.searchActive) win.closeSearch(true)
+        filterBar.filterActive = true
+        filterInput.forceActiveFocus()
+    }
+
+    /// Ctrl+F edits the same query whose results are on screen.
+    function openSearch(insideFiles = false) {
+        hints.message = ""
+        if (filterBar.filterActive) win.clearFilter()
+        if (!filterBar.searchActive) {
+            filterBar.contentSearch = dirModel.find_content
+            searchInput.text = dirModel.finding ? dirModel.findNeedle : ""
+            filterBar.searchActive = true
         }
-        filterBar.searchActive = true
-        searchInput.text = dirModel.finding ? dirModel.findNeedle : ""
-        searchInput.selectAll()
+        if (insideFiles) {
+            searchDebounce.stop()
+            filterBar.contentSearch = true
+        }
         searchInput.forceActiveFocus()
+        searchInput.selectAll()
         win.qaDump("search-open")
     }
 
-    /// Leave the search field. `keep`: stay on the results with the list
-    /// focused (Escape there goes back); otherwise return to the folder and
-    /// the row the search started from.
+    function applySearch() {
+        const query = searchInput.text.trim()
+        if (query === "") dirModel.find_clear()
+        else if (!dirModel.finding || query !== dirModel.findNeedle || filterBar.contentSearch !== dirModel.find_content) {
+            if (filterBar.contentSearch) dirModel.grep_start(query)
+            else dirModel.find_start(query)
+        }
+    }
+
+    /// Enter submits even before the debounce expires. Escape restores the
+    /// folder and the row the search started from.
     function closeSearch(keep) {
         searchDebounce.stop()
-        if (keep) {
-            const t = searchInput.text.trim()
-            // Enter before the pause ran: search for what is typed now.
-            if (t !== "" && t !== dirModel.findNeedle) dirModel.find_start(t)
-        } else {
-            dirModel.find_clear()
-        }
+        if (keep) win.applySearch()
+        else dirModel.find_clear()
         filterBar.searchActive = false
         win.focusList()
         win.qaDump(keep ? "search-kept" : "search-closed")
@@ -2415,7 +2435,7 @@ Window {
     /// is ever launched from here, and a row is only a choice where the
     /// dialog is choosing files.
     function chooserActivate(row) {
-        if (row < 0 || row >= dirModel.count) return
+        if (dirModel.find_pending || row < 0 || row >= dirModel.count) return
         const kind = dirModel.chooser_enter(row)
         if (kind === "folder") {
             win.qaDump("activate")
@@ -2767,6 +2787,19 @@ Window {
     /// dispatcher, so a menu entry and its palette twin can never drift.
     function runAction(a) {
         if (!win.chooserFits(a)) return
+        // More and the command palette are also reachable with the mouse
+        // while a search is pending. Never act on the preceding query's
+        // selection. Navigation and changing the query remain available.
+        if (dirModel && dirModel.find_pending
+                && (a.startsWith("custom:") || a.startsWith("openwith:") || a.startsWith("tag-")
+                    || ["open", "open-with", "open-tab", "open-other-pane", "quicklook", "run",
+                        "copy", "cut", "copy-path", "paste-into", "pin-row", "unpin-row", "device-share-folder",
+                        "rename", "bulk", "bulk-pattern", "duplicate", "trash", "permissions", "owner",
+                        "compress", "extract", "make-link", "send-copy", "send-move", "device-send",
+                        "select-all", "invert-selection", "deselect-all"].includes(a))) {
+            win.alertText = qsTr("Search is still running. Wait for the results and try again.")
+            return
+        }
         if (a === "open") win.activateRow(dirModel.cursor)
         else if (a.startsWith("chooser-types-page-")) {
             win.openChooserFilterMenu(parseInt(a.substring(19)))
@@ -2910,7 +2943,7 @@ Window {
         else if (a === "undo") win.doUndo()
         else if (a === "new-tab") win.newTab("")
         else if (a === "palette") { palette.open(); return }
-        else if (a === "grep") { palette.openWith("grep "); return }
+        else if (a === "grep") { win.openSearch(true); return }
         else if (a === "invert-selection") { dirModel.sel_invert(); win.qaDump("select") }
         else if (a === "deselect-all") { dirModel.sel_clear(); win.qaDump("select") }
         else if (a === "owner") win.askOwner()
@@ -2952,6 +2985,7 @@ Window {
             return // Keep the keyboard in the search field.
         }
         else if (a === "close-search") win.closeSearch(false)
+        else if (a === "clear-filter") win.clearFilter()
         else if (a === "compress") {
             const cerr = dirModel.compress_selection(dirModel.cursor)
             if (cerr !== "") win.alertText = cerr
@@ -2977,7 +3011,7 @@ Window {
             connectPanel.hide()
             // The whole sheet offers Send only for files someone explicitly
             // selected; the cursor alone is not a choice to send anything.
-            const selection = dirModel.sel_count() > 0 ? dirModel.prepare_device_send(-1) : ""
+            const selection = !dirModel.find_pending && dirModel.sel_count() > 0 ? dirModel.prepare_device_send(-1) : ""
             deviceSharing.show(dirModel, selection, "", a.startsWith("device-share:") ? a.substring(13) : "", "")
         }
         else if (a === "device-send") {
@@ -3032,8 +3066,8 @@ Window {
             win.qaDump("find-start")
         }
         else if (a.startsWith("filter:")) {
-            filterBar.filterActive = true
-            filterInput.text = a.substring(7)
+            if (filterBar.searchActive) win.closeSearch(true)
+            dirModel.set_filter_text(a.substring(7))
         }
         else hints.message = a + " is not wired up yet"
         win.qaDump("action")
@@ -3123,6 +3157,7 @@ Window {
 
     function openContextMenu(row, x, y, fromKeyboard) {
         if (!dirModel) return
+        if (row >= 0 && dirModel.find_pending) return
         win.alertText = ""
         // A row's menu counts and names the selection ("Open 3 items"). The
         // right-click that opens it usually selects that row first; while
@@ -3251,9 +3286,9 @@ Window {
         const sep = { separator: true }
         const p = moreButton.mapToItem(null, 0, moreButton.height)
         const overflow = actionTools.visible ? [] : [
-            filterBar.searchActive
+            ...(primaryTools.visible ? [] : [filterBar.showSearch
                 ? { label: qsTr("Close search"), action: "close-search" }
-                : { label: qsTr("Search"), hint: "Ctrl+F", action: "search" },
+                : { label: qsTr("Search"), hint: "Ctrl+F", action: "search" }]),
             { label: qsTr("Sort by %1").arg(sortButton.word), action: "sort-menu" },
             ...viewSwitches.model.map(v => ({
                 label: v.nm, hint: win.viewMode === v.m ? "✓" : "", action: "view-" + v.m
@@ -3266,7 +3301,8 @@ Window {
             { label: qsTr("New file"), hint: "", action: "new-file" },
             { label: qsTr("Paste"), hint: "Ctrl+V", action: "paste", enabled: dirModel.can_paste() },
             sep,
-            { label: qsTr("Select all"), hint: "Ctrl+A", action: "select-all", enabled: dirModel.count > 0 },
+            { label: qsTr("Select all"), hint: "Ctrl+A", action: "select-all",
+              enabled: dirModel.count > 0 && !dirModel.find_pending },
             { label: qsTr("Undo"), hint: "Ctrl+Z", action: "undo" },
             sep,
             { label: qsTr("New tab"), hint: "Ctrl+T", action: "new-tab" },
@@ -3312,7 +3348,7 @@ Window {
 
     function askNewFolder() {
         prompt.mode = "newfolder"
-        prompt.openWith(qsTr("New folder"), "", qsTr("Created in this folder."), -1)
+        prompt.openWith(qsTr("New folder"), "", qsTr("Create in %1").arg(dirModel.tabLabel), -1)
         win.qaDump("prompt")
     }
 
@@ -3654,7 +3690,7 @@ Window {
         // Share the available height between the toolbar (1.5 rows), footer
         // and file area (one each), plus the rows that are currently open.
         readonly property real rowCount: 3.5 + (win.activePaneTabCount > 1 ? 1 : 0)
-            + (win.adminMode ? 1 : 0) + (filterBar.filterActive || filterBar.searchActive ? 1 : 0)
+            + (win.adminMode ? 1 : 0) + (filterBar.shown ? 1 : 0)
         readonly property int controlHeight: Math.min(Tokens.controlHeight,
             Math.floor(Math.max(0, height - chooserBar.height - chooserFooter.height) / rowCount))
 
@@ -3970,31 +4006,36 @@ Window {
                 anchors.verticalCenter: parent.verticalCenter
                 x: leftTools.x + leftTools.width + Tokens.spaceLg + Tokens.spaceSm * 2
                 width: Math.max(0, Math.min(implicitWidth,
-                    (actionTools.visible ? actionTools.x : menuTools.x) - x - Tokens.spaceLg * 2))
+                    (primaryTools.visible ? primaryTools.x : menuTools.x) - x - Tokens.spaceLg * 2))
+                readonly property real reservedEnd: x + Tokens.spaceLg * 2
+                                                    + Math.min(implicitWidth, Tokens.fontBody * 7)
                 onPathChosen: (p) => { dirModel.navigate(p); win.focusList() }
             }
 
             Row {
-                id: actionTools
-                anchors.right: menuTools.left
+                id: primaryTools
+                anchors.right: actionTools.visible ? actionTools.left : menuTools.left
                 anchors.rightMargin: Tokens.spaceSm + Tokens.spaceXs * 2
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Tokens.spaceXs
-                // Measure the full row even while hidden, so resize, zoom and
-                // the current sort label can bring these actions back inline.
-                visible: x >= leftTools.x + leftTools.width + Tokens.spaceLg
+                visible: x >= crumbs.reservedEnd
+
+                // Leave room for the path on small tiles. Large windows
+                // can name both actions directly, without waiting for a tip.
+                readonly property bool captions: headerBar.width >= Tokens.fontBody * 74 + Tokens.controlHeight * 3
 
                 // The everyday actions, one click away: they were reachable
                 // only by key or by right-clicking empty space, which a full
                 // list does not have.
                 BarButton {
                     id: searchButton
+                    showLabel: primaryTools.captions
                     height: windowLayout.controlHeight
                     objectName: "searchButton"
                     icon: "search"
                     label: qsTr("Search")
                     keys: "Ctrl+F"
-                    active: filterBar.searchActive
+                    active: filterBar.showSearch
                     onClicked: {
                         if (filterBar.searchActive) win.closeSearch(false)
                         else win.openSearch()
@@ -4002,6 +4043,7 @@ Window {
                 }
                 BarButton {
                     id: newFolderButton
+                    showLabel: primaryTools.captions
                     height: windowLayout.controlHeight
                     objectName: "newFolderButton"
                     icon: "new-folder"
@@ -4010,7 +4052,17 @@ Window {
                     onClicked: win.askNewFolder()
                 }
 
-                Item { width: Tokens.spaceSm; height: 1 }
+            }
+
+            // In a narrow tile, move sorting and views into More first.
+            // Keep Search and New folder beside a readable location.
+            Row {
+                id: actionTools
+                anchors.right: menuTools.left
+                anchors.rightMargin: Tokens.spaceSm + Tokens.spaceXs * 2
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Tokens.spaceXs
+                visible: x >= crumbs.reservedEnd + primaryTools.width + primaryTools.anchors.rightMargin
 
                 // Sort: what the list is ordered by, and a menu to change it,
                 // where Nautilus keeps the same control. Every view, not
@@ -4112,6 +4164,197 @@ Window {
                         radius: Tokens.radius
                         color: Tokens.danger
                     }
+                }
+            }
+        }
+
+        // Keep the search scope and query beside the location, including
+        // after Enter has returned the keyboard to the matching files.
+        Rectangle {
+            id: filterBar
+            property bool filterActive: false
+            property bool searchActive: false
+            property bool contentSearch: false
+            readonly property bool showSearch: searchActive || (!filterActive && !!dirModel && dirModel.finding)
+            readonly property bool shown: filterActive || showSearch
+            readonly property bool editingContent: searchActive ? contentSearch : !!dirModel && dirModel.find_content
+            width: parent.width
+            height: shown ? windowLayout.controlHeight : 0
+            visible: shown
+            color: Tokens.backgroundDark
+            onFilterActiveChanged: win.qaDump("filterbar")
+            onSearchActiveChanged: win.qaDump("searchbar")
+
+            Row {
+                id: searchRow
+                anchors.fill: parent
+                anchors.leftMargin: Tokens.rowPaddingX
+                anchors.rightMargin: Tokens.spaceLg
+                spacing: Tokens.spaceLg
+                readonly property real queryReserve: Math.min(width / 2, Tokens.fontBody * 8)
+                readonly property real remaining: Math.max(0, width - clearButton.width - spacing * 2
+                    - (contentSubmit.visible ? contentSubmit.width + spacing : 0))
+                readonly property real querySpace: Math.max(0, remaining - searchLabel.width)
+
+                Text {
+                    id: searchLabel
+                    textFormat: Text.PlainText
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: filterBar.filterActive ? (dirModel && dirModel.finding ? qsTr("Filter results") : qsTr("Filter"))
+                        : filterBar.editingContent ? qsTr("File contents") : qsTr("Search names")
+                    width: Math.min(implicitWidth, Math.max(0, searchRow.remaining - searchRow.queryReserve))
+                    elide: Text.ElideRight
+                    color: Tokens.foregroundBright
+                    font.family: Tokens.fontFamily
+                    font.pixelSize: Tokens.fontBody
+                    font.bold: true
+                }
+
+                Item {
+                    id: queryField
+                    height: parent.height
+                    width: Math.max(0, searchRow.querySpace - (searchHint.visible ? searchHint.width + searchRow.spacing : 0))
+                    clip: true
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: filterBar.filterActive ? filterInput.text === ""
+                                 : filterBar.searchActive && searchInput.text === ""
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width
+                        elide: Text.ElideRight
+                        text: filterBar.filterActive ? (dirModel && dirModel.finding
+                                ? qsTr("Narrow these results") : qsTr("This folder only"))
+                             : qsTr("This folder and subfolders")
+                        color: Tokens.foregroundDim
+                        font.family: Tokens.fontFamily
+                        font.pixelSize: Tokens.fontBody
+                    }
+                    TextInput {
+                        id: filterInput
+                        objectName: "filterInput"
+                        visible: filterBar.filterActive
+                        anchors.fill: parent
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Tokens.foregroundBright
+                        font.family: Tokens.fontFamily
+                        font.pixelSize: Tokens.fontBody
+                        selectByMouse: true
+                        selectionColor: Tokens.accent
+                        selectedTextColor: Tokens.background
+                        onTextEdited: dirModel.set_filter_text(text)
+                        Keys.onEscapePressed: win.clearFilter()
+                        Keys.onReturnPressed: win.keepFilter()
+                        Keys.onEnterPressed: win.keepFilter()
+                        Keys.onDownPressed: win.keepFilter()
+                        Accessible.role: Accessible.EditableText
+                        Accessible.name: searchLabel.text
+                    }
+                    TextInput {
+                        id: searchInput
+                        objectName: "searchInput"
+                        visible: filterBar.searchActive
+                        anchors.fill: parent
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Tokens.foregroundBright
+                        font.family: Tokens.fontFamily
+                        font.pixelSize: Tokens.fontBody
+                        selectByMouse: true
+                        selectionColor: Tokens.accent
+                        selectedTextColor: Tokens.background
+                        // Content search reads files. Wait for submission
+                        // instead of scanning again on every pause in typing.
+                        onTextEdited: if (!filterBar.contentSearch) searchDebounce.restart()
+                        Keys.onEscapePressed: win.closeSearch(false)
+                        Keys.onReturnPressed: win.closeSearch(true)
+                        Keys.onEnterPressed: win.closeSearch(true)
+                        Keys.onDownPressed: if (!filterBar.contentSearch) win.closeSearch(true)
+                        Accessible.role: Accessible.EditableText
+                        Accessible.name: searchLabel.text
+                        Accessible.description: qsTr("This folder and subfolders")
+                    }
+                    Text {
+                        id: keptQuery
+                        textFormat: Text.PlainText
+                        visible: filterBar.showSearch && !filterBar.searchActive
+                        anchors.fill: parent
+                        verticalAlignment: Text.AlignVCenter
+                        text: dirModel ? dirModel.findNeedle : ""
+                        elide: Text.ElideRight
+                        color: Tokens.foregroundBright
+                        font.family: Tokens.fontFamily
+                        font.pixelSize: Tokens.fontBody
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.IBeamCursor
+                            onClicked: win.openSearch()
+                        }
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Edit search for %1").arg(text)
+                        Accessible.onPressAction: win.openSearch()
+                    }
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: Tokens.borderWidth
+                        visible: searchInput.activeFocus || filterInput.activeFocus
+                        color: Tokens.accent
+                    }
+                }
+
+                Text {
+                    id: searchHint
+                    textFormat: Text.PlainText
+                    anchors.verticalCenter: parent.verticalCenter
+                    readonly property bool notice: filterBar.showSearch && !!dirModel
+                                                   && dirModel.count > 0 && !!dirModel.find_notice
+                    readonly property real available: Math.max(0, searchRow.querySpace - searchRow.queryReserve - searchRow.spacing)
+                    visible: notice ? available > Tokens.fontBody * 4 : implicitWidth <= available
+                    width: Math.min(implicitWidth, available)
+                    elide: Text.ElideRight
+                    text: notice ? dirModel.find_notice
+                        : dirModel && dirModel.find_pending ? qsTr("Searching…")
+                        : contentSubmit.visible ? qsTr("Enter to search · Esc to close")
+                        : filterBar.searchActive || filterInput.activeFocus ? qsTr("Enter to browse · Esc to close")
+                        : filterBar.filterActive ? qsTr("Esc to clear")
+                        : qsTr("Click to edit · Esc to close")
+                    color: notice ? Tokens.foregroundBright : Tokens.foregroundDim
+                    font.family: Tokens.fontFamily
+                    font.pixelSize: Tokens.fontSmall
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
+                    Accessible.ignored: !notice
+                }
+
+                BarButton {
+                    id: contentSubmit
+                    visible: filterBar.searchActive && filterBar.contentSearch
+                    showLabel: visible
+                    height: parent.height
+                    icon: "search"
+                    label: qsTr("Search")
+                    keys: "Enter"
+                    available: visible && searchInput.text.trim() !== ""
+                    onClicked: win.closeSearch(true)
+                }
+
+                BarButton {
+                    id: clearButton
+                    height: parent.height
+                    icon: "close"
+                    keys: "Esc"
+                    label: filterBar.filterActive ? qsTr("Clear filter") : qsTr("Clear search")
+                    onClicked: filterBar.filterActive ? win.clearFilter() : win.closeSearch(false)
+                }
+            }
+
+            Timer {
+                id: searchDebounce
+                interval: 120
+                onTriggered: {
+                    if (!filterBar.searchActive || !dirModel) return
+                    win.applySearch()
+                    win.qaDump("search-typed")
                 }
             }
         }
@@ -4218,6 +4461,7 @@ Window {
                     viewMode: win.paneAView
                     dropAsMove: win.dropAsMove
                     onActivated: (r) => { win.focusPane(0); win.activateRow(r) }
+                    onEmptyAction: (action) => { win.focusPane(0); win.runAction(action) }
                     onOpenInNewTab: (r) => win.openRowInBackgroundTab(win.paneAModel, r)
                     // A click in the list gives the list the keyboard, even
                     // when this pane was already active (e.g. from a text
@@ -4260,6 +4504,7 @@ Window {
                         viewMode: win.paneBView
                         dropAsMove: win.dropAsMove
                         onActivated: (r) => { win.focusPane(1); win.activateRow(r) }
+                        onEmptyAction: (action) => { win.focusPane(1); win.runAction(action) }
                     onOpenInNewTab: (r) => win.openRowInBackgroundTab(win.paneBModel, r)
                         onSelectionTouched: { win.menuIntent = null; win.focusPane(1); win.focusList(); win.qaDump("select") }
                         onScrollObserved: { if (win.activePane === 1 && win.qaStatePath !== "") qaSettle.restart() }
@@ -4383,120 +4628,6 @@ Window {
                     color: "transparent"
                     border.width: Math.max(1, Tokens.borderWidth)
                     border.color: Tokens.accent
-                }
-            }
-        }
-
-        // Filter bar, shown only while filtering.        // Filter bar, shown only while filtering.
-        Rectangle {
-            id: filterBar
-            width: parent.width
-            height: (filterActive || searchActive) ? windowLayout.controlHeight : 0
-            visible: filterActive || searchActive
-            color: Tokens.backgroundDark
-            property bool filterActive: false
-            // Search as you type (Ctrl+F): the same bar, asking a different
-            // question. The filter narrows this folder; search walks this
-            // folder and below, on a worker, ranked (DESIGN §6.3).
-            property bool searchActive: false
-            // The field is being set FROM the model: not a keystroke to send back.
-            property bool syncing: false
-            onFilterActiveChanged: win.qaDump("filterbar")
-            onSearchActiveChanged: win.qaDump("searchbar")
-
-            Row {
-                id: searchRow
-                anchors.fill: parent
-                anchors.leftMargin: Tokens.rowPaddingX
-                anchors.rightMargin: filterBar.searchActive ? Tokens.rowPaddingX : 0
-                spacing: Tokens.spaceLg
-                // Leave room to type before offering the optional keyboard hint.
-                readonly property real queryReserve: Math.min(width / 2, Tokens.fontBody * 8)
-                readonly property real querySpace: Math.max(0, width - searchLabel.width - spacing)
-
-                Text {
-                    id: searchLabel
-                    textFormat: Text.PlainText
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: filterBar.searchActive ? qsTr("search") : "/"
-                    width: filterBar.searchActive ? Math.min(implicitWidth, Math.max(0, searchRow.width
-                                                       - searchRow.spacing - searchRow.queryReserve)) : implicitWidth
-                    elide: Text.ElideRight
-                    color: Tokens.accent
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontBody
-                }
-                TextInput {
-                    id: filterInput
-                    objectName: "filterInput"
-                    visible: !filterBar.searchActive
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - Tokens.spaceXxl * 3
-                    color: Tokens.foregroundBright
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontBody
-                    selectByMouse: true
-                    // While this field has focus it owns every key: h/j/k/l,
-                    // / and : are text here, not commands.
-                    onTextChanged: if (!filterBar.syncing) dirModel.set_filter_text(text)
-                    Keys.onEscapePressed: {
-                        text = ""
-                        dirModel.set_filter_text("")
-                        filterBar.filterActive = false
-                        // Focus must go back to the list or every later key
-                        // press lands in this hidden field.
-                        win.focusList()
-                    }
-                    Keys.onReturnPressed: win.focusList()
-                    Keys.onEnterPressed: win.focusList()
-                    Accessible.role: Accessible.EditableText
-                    Accessible.name: "Filter this folder"
-                }
-                TextInput {
-                    id: searchInput
-                    objectName: "searchInput"
-                    visible: filterBar.searchActive
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: searchRow.querySpace - (searchHint.visible ? searchHint.width + searchRow.spacing : 0)
-                    color: Tokens.foregroundBright
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontBody
-                    selectByMouse: true
-                    clip: true
-                    // A walk per keystroke would be wasted work while a word
-                    // is still being typed; a short pause starts it.
-                    onTextChanged: if (filterBar.searchActive) searchDebounce.restart()
-                    Keys.onEscapePressed: win.closeSearch(false)
-                    Keys.onReturnPressed: win.closeSearch(true)
-                    Keys.onEnterPressed: win.closeSearch(true)
-                    // Down moves into the results without losing them.
-                    Keys.onDownPressed: win.closeSearch(true)
-                    Accessible.role: Accessible.EditableText
-                    Accessible.name: "Search this folder and below"
-                }
-                Text {
-                    id: searchHint
-                    visible: filterBar.searchActive && implicitWidth + searchRow.spacing
-                             + searchRow.queryReserve <= searchRow.querySpace
-                    textFormat: Text.PlainText
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: dirModel.finding
-                          ? qsTr("Enter keeps results · Esc goes back")
-                          : qsTr("type to search here and below")
-                    color: Tokens.foregroundDim
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontSmall
-                }
-            }
-            Timer {
-                id: searchDebounce
-                interval: 120
-                repeat: false
-                onTriggered: {
-                    const t = searchInput.text.trim()
-                    if (t === "") dirModel.find_clear()
-                    else dirModel.find_start(t)
-                    win.qaDump("search-typed")
                 }
             }
         }
@@ -4662,6 +4793,22 @@ Window {
                 if (used) { win.qaDump("quicklook-key"); event.accepted = true; return }
             }
 
+            // Return can leave either query editor before its rows arrive.
+            // Keep navigation and editing available, but don't apply a second
+            // Return or a selection shortcut to the previous query's rows.
+            const changingFilter = dirModel.filter_pending && dirModel.filter !== dirModel.shown_filter
+            if ((dirModel.find_pending || changingFilter) && event.key !== Qt.Key_Escape
+                    && event.key !== Qt.Key_Backspace && event.key !== Qt.Key_F3
+                    && event.key !== Qt.Key_Tab && event.key !== Qt.Key_Backtab
+                    && event.text !== "/"
+                    && !((event.modifiers & Qt.ControlModifier)
+                         && [Qt.Key_F, Qt.Key_L, Qt.Key_T, Qt.Key_W, Qt.Key_H, Qt.Key_R].includes(event.key))
+                    && !((event.modifiers & Qt.AltModifier)
+                         && [Qt.Key_Up, Qt.Key_Left, Qt.Key_Right].includes(event.key))) {
+                event.accepted = true
+                return
+            }
+
             if (win.chooserReturn(event)) { event.accepted = true; return }
 
             // Preset-aware chords from the shared key table (gust-core
@@ -4674,8 +4821,7 @@ Window {
 
             // Filter and palette are shared by both presets.
             if (event.text === "/") {
-                filterBar.filterActive = true
-                filterInput.forceActiveFocus()
+                win.openFilter()
                 event.accepted = true; return
             }
             if (event.text === ":" && win.chooserMode === "") {
@@ -4694,18 +4840,27 @@ Window {
             const step = win.activePaneItem().pageStep()
             const extend = (event.modifiers & Qt.ShiftModifier) !== 0
 
-            // Shift+movement extends from the anchor; plain movement drops
-            // the selection so the next command cannot act on a stale set.
-            if (extend && (event.key === Qt.Key_Down || event.key === Qt.Key_Up
-                        || event.key === Qt.Key_Home || event.key === Qt.Key_End)) {
-                let target = dirModel.cursor
-                if (event.key === Qt.Key_Down) target = dirModel.cursor + step
-                else if (event.key === Qt.Key_Up) target = dirModel.cursor - step
-                else if (event.key === Qt.Key_Home) target = 0
-                else target = dirModel.count - 1
-                target = Math.max(0, Math.min(dirModel.count - 1, target))
-                dirModel.sel_range_to(target)
-                win.qaDump("select")
+            // Keep one line of context while paging. Like arrow keys, plain
+            // paging moves the cursor and Shift extends from the selection anchor.
+            const pageKey = event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp
+            const tileKey = win.viewMode === "grid" && !(event.modifiers & Qt.AltModifier)
+                            && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)
+            if (pageKey || tileKey || event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
+                const distance = pageKey ? win.currentView().pageDistance() : tileKey ? 1 : step
+                const back = event.key === Qt.Key_PageUp || event.key === Qt.Key_Left || event.key === Qt.Key_Up
+                const delta = back ? -distance : distance
+                if (extend) {
+                    dirModel.sel_range_to(dirModel.cursor + delta)
+                    win.qaDump("select")
+                } else dirModel.move_cursor(delta)
+                event.accepted = true; return
+            }
+            if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                const target = event.key === Qt.Key_Home ? 0 : dirModel.count - 1
+                if (extend) {
+                    dirModel.sel_range_to(target)
+                    win.qaDump("select")
+                } else dirModel.focus_row(target)
                 event.accepted = true; return
             }
 
@@ -4737,18 +4892,6 @@ Window {
                 if (event.modifiers & Qt.ControlModifier) break
                 win.toggleQuickLook()
                 event.accepted = true; return
-            case Qt.Key_Down:  dirModel.move_cursor(step);  event.accepted = true; return
-            case Qt.Key_Up:    dirModel.move_cursor(-step); event.accepted = true; return
-            case Qt.Key_Right:
-                if (win.viewMode === "grid") { dirModel.move_cursor(1); event.accepted = true; return }
-                break
-            case Qt.Key_Left:
-                if (win.viewMode === "grid") { dirModel.move_cursor(-1); event.accepted = true; return }
-                break
-            case Qt.Key_Home:  dirModel.focus_row(0);   event.accepted = true; return
-            case Qt.Key_End:   dirModel.focus_row(dirModel.count - 1); event.accepted = true; return
-            case Qt.Key_PageDown: dirModel.move_cursor(10);  event.accepted = true; return
-            case Qt.Key_PageUp:   dirModel.move_cursor(-10); event.accepted = true; return
             case Qt.Key_Return:
             case Qt.Key_Enter:
                 win.activateRow(dirModel.cursor); event.accepted = true; return
@@ -4797,17 +4940,15 @@ Window {
                 }
                 if (chooserBar.active && (win.chooserBusy
                         || (dirModel.sel_count() === 0 && dirModel.filter === ""
-                            && !dirModel.finding && !filterBar.filterActive))) {
+                            && !dirModel.finding && !filterBar.shown))) {
                     // Escape in an Open/Save dialog is Cancel, as everywhere.
                     jobDrawer.clearStopHint()
                     win.chooserCancel()
                     event.accepted = true; return
                 }
-                if (dirModel.finding) {
-                    // Leaving search results returns to the folder the user
-                    // was browsing, not to wherever a result happened to be.
+                if (filterBar.showSearch) {
                     jobDrawer.clearStopHint()
-                    dirModel.find_clear()
+                    win.closeSearch(false)
                     win.qaDump("find-clear")
                     event.accepted = true; return
                 }
@@ -4819,11 +4960,7 @@ Window {
                 }
                 if (filterBar.filterActive || dirModel.filter !== "") {
                     jobDrawer.clearStopHint()
-                    filterInput.text = ""
-                    dirModel.set_filter_text("")
-                    filterBar.filterActive = false
-                    hints.message = ""
-                    win.qaDump("filter-cleared")
+                    win.clearFilter()
                     event.accepted = true; return
                 }
                 if (dirModel.job_running()) {
@@ -5045,6 +5182,8 @@ Window {
         id: prompt
         anchors.fill: parent
         property string mode: ""
+        acceptText: mode === "newfolder" || mode === "newfile" || mode === "template" ? qsTr("Create")
+                  : mode === "rename" ? qsTr("Rename") : qsTr("OK")
         allowEmpty: mode === "share-user" && win.shareBrowseServer === ""
         emptyAcceptText: mode === "share-user" ? qsTr("Connect automatically") : ""
         onVisibleChanged: win.qaDump("prompt")
@@ -5153,7 +5292,9 @@ Window {
         // was seeing the snapshot from before anything was typed.
         onResultsChanged: win.qaDump("palette-results")
         onJumpFirstChanged: win.qaDump("palette-results")
-        onClosed: win.focusList()
+        // A command runs before the palette closes. Search already gave
+        // its editor the keyboard, so don't take it back for the list.
+        onClosed: if (!searchInput.activeFocus) win.focusList()
         onNavigateRequested: (p) => { dirModel.navigate(p); win.focusList() }
         onActionRequested: (a) => win.runAction(a)
     }
@@ -5745,6 +5886,16 @@ Window {
             preset: win.keyPreset,
             filterBarActive: filterBar.filterActive,
             searchBarActive: filterBar.searchActive,
+            queryVisible: filterBar.shown,
+            queryClearPoint: filterBar.shown ? win.qaPoint(clearButton) : null,
+            contentSubmitPoint: contentSubmit.visible ? win.qaPoint(contentSubmit) : null,
+            queryEditPoint: keptQuery.visible ? win.qaPoint(keptQuery) : null,
+            findPending: dirModel.find_pending,
+            findContent: dirModel.find_content,
+            findNotice: dirModel.find_notice,
+            emptyScope: dirModel.empty_scope,
+            emptyActionPoint: win.currentView().emptyActionPoint(),
+            pageDistance: win.currentView().pageDistance(),
             searchText: searchInput.text,
             searchFieldEdges: [win.qaPoint(searchInput, 0)[0], win.qaPoint(searchInput, searchInput.width)[0]],
             searchTextFits: searchInput.contentWidth > 0 && searchInput.contentWidth < searchInput.width,

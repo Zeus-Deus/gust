@@ -73,6 +73,7 @@ Item {
     QtObject {
         id: model
         property bool selection_pending: false
+        property bool find_pending: false
         property int count: 5
         property bool filter_pending: false
         property int cursor: 2
@@ -80,6 +81,7 @@ Item {
         property var calls: []
         property var holds: []
         function note(n) { calls.push(n) }
+        function refresh_templates() { note("refresh_templates") }
         function sel_count() { note("sel_count"); return selected }
         function bulk_names(c) { note("bulk_names"); return "a\nb\nc" }
         property string deleteRoute: "trash"
@@ -106,6 +108,7 @@ Item {
 
     Item {
         id: win
+        property var templateMenuModel: null
         property var dirModel: model
         property string alertText: ""
         property var deleteModel: null
@@ -143,6 +146,7 @@ Item {
         function init() {
             win.deleteModel = null
             model.selection_pending = false
+            model.find_pending = false
             model.calls = []
             confirm.opened = []
             prompt.opened = []
@@ -167,6 +171,16 @@ Item {
                 { tag: "open-many", run: () => win.activateRow(2),
                   effect: () => model.calls.filter(c => c === "activate_selection").length }
             ]
+        }
+
+        function test_previous_rows_are_not_search_results_data() { return actions() }
+        function test_previous_rows_are_not_search_results(data) {
+            model.find_pending = true
+            data.run()
+            compare(data.effect(), 0)
+            compare(model.calls.filter(c => selectionReads.indexOf(c) >= 0), [])
+            win.openContextMenu(2, 10, 10)
+            compare(contextMenu.popups, [])
         }
 
         function test_refused_while_selection_pending_data() { return actions() }

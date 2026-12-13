@@ -86,20 +86,22 @@ int main(int argc, char **argv) {
     const char *action = argc >= 6 ? argv[5] : "left";
     const bool wheel_up = strcmp(action, "wheel-up") == 0;
     const bool wheel = wheel_up || strcmp(action, "wheel-down") == 0;
+    const bool immediate = strcmp(action, "right-now") == 0;
+    const bool right = immediate || strcmp(action, "right") == 0;
     if ((argc != 5 && argc != 6 && argc != 8 && argc != 10) ||
         !number(argv[1], &x) || !number(argv[2], &y) ||
         !number(argv[3], &width) || !number(argv[4], &height) ||
         !width || !height || x >= width || y >= height ||
-        (!wheel && strcmp(action, "left") && strcmp(action, "right")) ||
-        (wheel && argc != 6) ||
+        (!wheel && !right && strcmp(action, "left")) ||
+        ((wheel || immediate) && argc != 6) ||
         (argc >= 8 && (!number(argv[6], &end_x) || !number(argv[7], &end_y) ||
                        end_x >= width || end_y >= height)) ||
         (argc == 10 && (!number(argv[8], &finish_x) || !number(argv[9], &finish_y) ||
                         finish_x >= width || finish_y >= height))) {
-        fputs("usage: wayland-pointer X Y WIDTH HEIGHT [wheel-up|wheel-down|left|right [END_X END_Y [FINISH_X FINISH_Y]]]\n", stderr);
+        fputs("usage: wayland-pointer X Y WIDTH HEIGHT [wheel-up|wheel-down|right-now|left|right [END_X END_Y [FINISH_X FINISH_Y]]]\n", stderr);
         return 2;
     }
-    const uint32_t button = strcmp(action, "right") == 0 ? BTN_RIGHT : BTN_LEFT;
+    const uint32_t button = right ? BTN_RIGHT : BTN_LEFT;
     const char *display_name = getenv("WAYLAND_DISPLAY");
     if (!private_display(getenv("GUST_OPTIMIZATION_LAB"), display_name)) {
         fputs("refused: pointer requires the owned private QA socket\n", stderr);
@@ -120,8 +122,9 @@ int main(int argc, char **argv) {
     zwlr_virtual_pointer_v1_motion_absolute(pointer, now_ms(), x, y, width, height);
     zwlr_virtual_pointer_v1_frame(pointer);
     if (wl_display_roundtrip(display) < 0) return 1;
-    /* Let Qt receive pointer entry before the press; this is not a timing probe. */
-    settle(75000000);
+    /* Allow Qt to receive pointer entry. The filter handoff needs a quick
+       press before rows are replaced, without waiting for hover effects. */
+    settle(immediate ? 16000000 : 75000000);
     if (wheel) {
         const int steps = wheel_up ? -1 : 1;
         zwlr_virtual_pointer_v1_axis_source(pointer, WL_POINTER_AXIS_SOURCE_WHEEL);

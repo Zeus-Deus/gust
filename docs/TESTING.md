@@ -149,6 +149,36 @@ CI uses an isolated, pinned Qt Python environment. These component tests do not
 establish filesystem, CXX transport or real desktop input behavior.
 
 ```sh
+flock -w 120 /tmp/gust-qa.lock python3 tests/qa-lists-and-columns.py \
+  --binary target/release/gust --output /tmp/gust-list-journeys-fresh
+```
+
+This runner starts a private labwc desktop with synthetic files. Pass
+`--case search_fast_enter` or `--case filter_fast_enter` to check two rapid
+Return presses against a large folder. Both cases check the resulting path
+and reject opening a row from the unfiltered list. The full run also
+covers empty-folder actions, clearing filters, search recovery, viewport-sized
+page selection, and list and column navigation. Use a fresh output directory.
+
+For a visual check at 640 pixels wide, compare the [original list](screens/browsing/narrow-before.png)
+with the [updated list](screens/browsing/narrow-after.png). The long PDF name
+and its two tags should end before the size column. After Enter, the
+[search results](screens/browsing/search-results.png) should keep the query
+visible. A [folder containing only hidden files](screens/browsing/hidden-files.png)
+should offer to reveal them.
+
+```sh
+python3 tests/qa-optimization.py --binary target/release/gust \
+  --projection-handoff all --output /tmp/gust-handoff-fresh
+```
+
+The handoff test pastes a filter and right-clicks an original row after
+the toolbar moves. It requires the replacement rows to arrive while the
+menu is open, verifies the exact clipboard target, and checks both files
+through a two-file rename and Undo. If the machine completes the metadata
+pass before the click lands, use a larger fixture such as `--entries 350000`.
+
+```sh
 python3 tests/qa-source-cancel.py --binary /path/to/release/gust --output /tmp/gust-source-cancel-fresh
 ```
 
@@ -261,13 +291,16 @@ python3 tests/qa-remote-state.py --binary target/debug/gust --output /tmp/gust-r
 
 This native Rust/CXX/QML journey requires a C compiler, FUSE 3 development
 headers, unprivileged `/dev/fuse`, Pillow and the private labwc tools described
-above. Its private FUSE fixture identifies as SSHFS to exercise remote-path
-admission, but serves only two synthetic text files and opens no network socket.
-It injects a failed listing, retries the identical path after recovery, and
-holds tag metadata until the initial Grid delegates exist. Pixel checks verify
-that the existing tagged delegate gains its dot without navigation, scrolling
-or a sort change. HOME/XDG, D-Bus, compositor, mount and screenshots are private;
-cleanup stops only owned PIDs and the owned mount. Prerequisites are exit 77 and
+above. Its private FUSE fixture identifies as SSHFS and opens no network socket.
+It injects a permission refusal, retries the identical path after recovery,
+and holds tag metadata until the initial Grid delegates exist. Pixel checks
+verify that the existing tagged delegate gains its dot without navigation,
+scrolling or a sort change. The same fixture then lists 8,192 files to
+exercise a probe larger than a pipe buffer. Finally it holds a directory
+read while the user leaves, verifying that the worker is released before
+the probe deadline and a different folder on the same mount can open while
+the first read is still held. HOME/XDG, D-Bus, compositor, mount and screenshots are private.
+Cleanup stops only owned PIDs and the owned mount. Prerequisites are exit 77 and
 a busy QA lease is exit 75. This qualifies focused remote UI state, not a live
 SSH server, provider account or full release.
 

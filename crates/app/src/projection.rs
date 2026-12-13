@@ -9,6 +9,7 @@ use gust_core::location::LocationKey;
 use gust_core::projection::{self, Cancellation};
 use gust_core::search::PreparedQuery;
 use gust_core::selection::{RangeMode, Selection, SelectionScratch};
+use gust_core::stall::{self, Reachability};
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::ops::{Deref, Index};
@@ -32,18 +33,20 @@ pub struct Entries {
     drop_notice: Mutex<Option<Arc<Mutex<Vec<String>>>>>,
     raw: Arc<Vec<Entry>>,
     prepared: bool,
+    hidden_count: usize,
     pub name_index: Arc<crate::name_index::NameIndex>,
     pub thumbs: Arc<crate::row_cache::Cache<String>>,
     pub dir_sizes: Arc<crate::row_cache::SizeCache>,
     details: crate::lazy_pages::Pages<OnceLock<Entry>>,
     pub listing: u64,
     pub load_revision: u64,
-    search: Option<SearchId>,
+    pub search: Option<SearchId>,
     pub key: LocationKey,
     pub generation: u64,
     pub complete: Completeness,
     pub settled: bool,
     pub ranked: bool,
+    pub search_notice: &'static str,
     pub risky: bool,
     pub meta_known: AtomicU64,
     pub sort_metadata_ready: bool,
@@ -56,11 +59,17 @@ impl Entries {
         let index = Arc::new(crate::name_index::NameIndex::empty(raw.clone()));
         let thumbs = Arc::new(crate::row_cache::Cache::new(index.clone()));
         let dir_sizes = Arc::new(crate::row_cache::SizeCache::new(index.clone()));
-        let known = raw.iter().filter(|e| e.meta.is_some()).count() as u64;
+        let mut known = 0;
+        let mut hidden_count = 0;
+        for entry in raw.iter() {
+            known += u64::from(entry.meta.is_some());
+            hidden_count += usize::from(entry.is_hidden());
+        }
         Self {
             #[cfg(test)]
             drop_notice: Mutex::new(None),
             prepared: raw.is_empty(),
+            hidden_count,
             name_index: index,
             thumbs,
             dir_sizes,
@@ -71,6 +80,7 @@ impl Entries {
             details: crate::lazy_pages::Pages::new(0),
             raw,
             ranked: false,
+            search_notice: "",
             risky: true,
             listing,
             load_revision: 0,
@@ -134,6 +144,7 @@ impl Entries {
             drop_notice: Mutex::new(self.drop_notice.lock().unwrap().clone()),
             raw: self.raw.clone(),
             prepared: true,
+            hidden_count: self.hidden_count,
             name_index: index,
             details,
             thumbs,
@@ -146,12 +157,16 @@ impl Entries {
             complete: self.complete.clone(),
             settled: self.settled,
             ranked: self.ranked,
+            search_notice: self.search_notice,
             risky: self.risky,
             meta_known: AtomicU64::new(self.meta_known.load(Ordering::Relaxed)),
             sort_metadata_ready: self.sort_metadata_ready,
             preflight: Vec::new(),
             validated_thumbnail_count,
         }))
+    }
+    pub fn count_before_filter(&self, show_hidden: bool) -> usize {
+        self.len() - if show_hidden { 0 } else { self.hidden_count }
     }
     pub fn get(&self, index: usize) -> Option<&Entry> {
         self.details
@@ -607,6 +622,13 @@ fn retire() -> &'static Arc<Pool> {
     POOL.get_or_init(|| Pool::new(Kind::Retire, "gust-retire", 1))
 }
 
+/// The filename walker has already acquired these facts from held objects.
+/// Only the content walker still needs row metadata.
+pub enum SearchRows {
+    Names(Vec<gust_core::search::SearchEntry>),
+    Content(Vec<std::path::PathBuf>),
+}
+
 #[derive(Clone)]
 pub struct Producer {
     pane: Arc<Pane>,
@@ -615,8 +637,9 @@ impl Producer {
     /// Called on the existing Find worker, before sending its lightweight wake.
     pub fn find(
         &self,
-        paths: Vec<std::path::PathBuf>,
-        root: Option<std::path::PathBuf>,
+        rows: SearchRows,
+        key: LocationKey,
+        notice: &'static str,
         search: SearchId,
         cancel: &CancelToken,
     ) -> bool {
@@ -636,36 +659,41 @@ impl Producer {
         if cancel.is_cancelled() || !self.pane.state.lock().unwrap().search_current(search) {
             return reject();
         }
-        let mut snapshot = DirectorySnapshot::empty(
-            root.as_ref()
-                .map(LocationKey::local)
-                .unwrap_or_else(|| LocationKey::local("/")),
-            search.generation,
-        );
-        snapshot.complete = Completeness::Complete;
-        for (index, path) in paths.into_iter().enumerate() {
-            if cancel.is_cancelled()
-                || (index % 128 == 0 && !self.pane.state.lock().unwrap().search_current(search))
-            {
-                return reject();
-            }
-            let label = root
-                .as_ref()
-                .and_then(|root| path.strip_prefix(root).ok())
-                .unwrap_or(&path)
-                .as_os_str()
-                .to_os_string();
-            let kind = if path.is_dir() {
-                gust_core::entry::EntryKind::Dir
-            } else {
-                gust_core::entry::EntryKind::File
-            };
-            snapshot.entries.push(Entry::new(label, kind));
-        }
-        // The existing search worker provides immutable metadata-sort input;
-        // a later size/mtime request must not reload the origin directory.
         let metadata_start = Instant::now();
-        gust_core::lister::fill_metadata_unordered(&mut snapshot, cancel);
+        let mut snapshot = DirectorySnapshot::empty(key, search.generation);
+        snapshot.complete = Completeness::Complete;
+        match rows {
+            SearchRows::Names(matches) => {
+                snapshot.entries.reserve(matches.len());
+                for hit in matches {
+                    if cancel.is_cancelled() {
+                        return reject();
+                    }
+                    let mut row = Entry::new(hit.relative_path.into_os_string(), hit.kind);
+                    row.meta = Some(hit.metadata);
+                    snapshot.entries.push(row);
+                }
+            }
+            SearchRows::Content(paths) => {
+                for path in paths {
+                    if cancel.is_cancelled() {
+                        return reject();
+                    }
+                    let Some(name) = snapshot
+                        .key
+                        .as_path()
+                        .and_then(|root| path.strip_prefix(root).ok())
+                    else {
+                        return reject();
+                    };
+                    snapshot.entries.push(Entry::new(
+                        name.as_os_str().to_owned(),
+                        gust_core::EntryKind::File,
+                    ));
+                }
+                gust_core::lister::fill_metadata_unordered(&mut snapshot, cancel);
+            }
+        }
         self.pane.metrics.search_metadata_us_max.fetch_max(
             metadata_start.elapsed().as_micros() as u64,
             Ordering::Relaxed,
@@ -693,6 +721,7 @@ impl Producer {
         };
         let mut entries = Entries::new(snapshot, serial);
         entries.ranked = true;
+        entries.search_notice = notice;
         entries.search = Some(search);
         entries.load_revision = search.load_revision;
         let mut state = self.pane.state.lock().unwrap();
@@ -1199,15 +1228,27 @@ impl Pane {
             return;
         }
         let mut snapshot = if let Some(path) = load.key.as_path() {
-            let reach = gust_core::stall::probe_if_risky(
-                path,
-                std::time::Duration::from_millis(gust_core::stall::DEFAULT_PROBE_MS),
-            );
-            if !reach.is_responsive() {
+            // This worker just rechecked the mount type. A new navigation
+            // must also retire a probe that is waiting on the old mount.
+            let reach = if risky {
+                stall::probe_cancellable(
+                    path,
+                    std::time::Duration::from_millis(stall::DEFAULT_PROBE_MS),
+                    &cancel,
+                )
+            } else {
+                Reachability::Responsive
+            };
+            if cancel.is_cancelled() {
+                DirectorySnapshot::empty(load.key.clone(), load.generation)
+            } else if !reach.is_responsive() {
                 let mut snapshot = DirectorySnapshot::empty(load.key.clone(), load.generation);
-                snapshot.complete = Completeness::Failed {
-                    error: reach.message(&gust_core::stall::place_name_for(path)),
+                // Keep the raw reason for the same UI translation as local I/O.
+                let error = match reach {
+                    Reachability::Failed { error } => error,
+                    _ => reach.message(&stall::place_name_for(path)),
                 };
+                snapshot.complete = Completeness::Failed { error };
                 snapshot.settled = true;
                 snapshot
             } else {
@@ -1547,6 +1588,11 @@ fn prepare(
     job_phase("filter");
     let visible = if selection_only {
         base.visible.clone()
+    } else if request.query.is_empty()
+        && request.chooser_globs.is_empty()
+        && (request.hidden || entries.hidden_count == 0)
+    {
+        order.clone()
     } else {
         let mut visible = projection::filter_indices(
             &entries,
@@ -1637,7 +1683,24 @@ fn prepare(
     let mapping = if selection_only {
         Vec::new()
     } else {
-        projection::map_visible_rows(&base.all, &base.visible, &entries, &visible, cancel)?
+        // The inverse table was just prepared. The immutable backing also
+        // has an exact-name index, so even a relist needs no extra hash table.
+        let mut mapped = Vec::with_capacity(base.visible.len());
+        for (row, &old) in base.visible.iter().enumerate() {
+            if row % 128 == 0 && cancel.checkpoint() {
+                return Err(projection::ProjectionError::Cancelled);
+            }
+            let target = if same {
+                row_of[old]
+            } else {
+                entries
+                    .name_index
+                    .get(&base.all.raw[old].name)
+                    .map_or(-1, |&i| row_of[i])
+            };
+            mapped.push(target);
+        }
+        mapped
     };
     let cursor = if selection_only {
         request.cursor

@@ -8,6 +8,8 @@ FocusScope {
     required property var model
     readonly property bool bandActive: columnBand.pressed
     signal activated(int row)
+    signal emptyAction(string action)
+    function emptyActionPoint() { return emptyState.actionPoint() }
     signal selectionTouched()
     signal scrollObserved()
     // Declared so every view exposes the same drag contract, even where the
@@ -73,6 +75,8 @@ FocusScope {
     /// Middle-click on a row: open it in a new tab (Main decides).
     signal middleClicked(int row)
 
+    function pageDistance() { return Math.max(1, Math.floor(list.height / Tokens.rowHeight) - 1) }
+
     // Rows on screen, so details are read for what is visible (RowsView).
     function reportRows() {
         if (!root.visible || !root.model || list.count === 0) return
@@ -83,8 +87,9 @@ FocusScope {
     }
     Timer { id: colsReport; interval: 40; onTriggered: root.reportRows() }
 
-    // Where the user was looking survives a re-sort, re-filter or live
-    // change that replaces the rows (DESIGN §2.2.1).
+    FileNameTip { id: nameTip }
+    onDragActiveChanged: if (dragActive) nameTip.dismiss()
+    // Keep the viewport on the same files after a sort, filter or live update.
     ViewportAnchor { view: list }
 
     // Parent and preview columns, filled on a worker (see request_columns).
@@ -159,7 +164,9 @@ FocusScope {
             // Parent column: where we came from, kept in view.
             Rectangle {
                 id: parentCol
-                width: Math.round(parent.width * 0.26)
+                // Keep the current folder usable in narrow tiled and split windows.
+                width: parent.width >= Tokens.fontBody * 40 ? Math.round(parent.width * 0.26) : 0
+                visible: width > 0
                 height: parent.height
                 color: Tokens.backgroundDark
 
@@ -174,14 +181,21 @@ FocusScope {
                     boundsBehavior: Flickable.StopAtBounds
                     model: root.side && root.side.parent ? root.side.parent.names : []
                     header: Text {
+                        textFormat: Text.PlainText
                         width: parentList.width
                         height: Tokens.controlHeight
                         leftPadding: Tokens.rowPaddingX
                         verticalAlignment: Text.AlignVCenter
-                        text: root.side && root.side.parent
-                              ? (root.side.parent.error !== "" ? root.side.parent.error
-                                 : root.side.parent.path)
-                              : ""
+                        rightPadding: Tokens.rowPaddingX
+                        text: {
+                            const folder = root.side && root.side.parent
+                            if (!folder) return ""
+                            if (folder.error) return folder.error
+                            const home = root.model && root.model.home_path
+                            if (home && (folder.path === home || folder.path.startsWith(home + "/")))
+                                return qsTr("Home") + folder.path.slice(home.length)
+                            return folder.path
+                        }
                         color: Tokens.foregroundDim
                         font.family: Tokens.fontFamily
                         font.pixelSize: Tokens.fontCaption
@@ -237,6 +251,7 @@ FocusScope {
                         }
                     }
                     footer: Text {
+                        textFormat: Text.PlainText
                         visible: root.side && root.side.parent && root.side.parent.more > 0
                         width: parentList.width
                         leftPadding: Tokens.rowPaddingX
@@ -263,7 +278,8 @@ FocusScope {
             // Current column.
             Rectangle {
                 id: currentCol
-                width: Math.round(parent.width * 0.37)
+                width: parent.width < Tokens.fontBody * 25 ? parent.width
+                       : Math.round((parent.width - parentCol.width) / 2)
                 height: parent.height
                 color: Tokens.background
 
@@ -272,6 +288,7 @@ FocusScope {
                     objectName: "columnsList"
                     anchors.fill: parent
                     model: root.visible ? root.model : null
+                    reuseItems: true
                     clip: true
                     focus: true
                     currentIndex: model ? root.model.cursor : -1
@@ -279,7 +296,7 @@ FocusScope {
                     boundsBehavior: Flickable.StopAtBounds
                     keyNavigationEnabled: false
                     WheelScroll { view: list }
-                    onContentYChanged: colsReport.restart()
+                    onContentYChanged: { nameTip.dismiss(); colsReport.restart() }
                     onHeightChanged: colsReport.restart()
                     onCountChanged: colsReport.restart()
                     onCurrentIndexChanged: colsReport.restart()
@@ -305,6 +322,9 @@ FocusScope {
                             z: 5
                         }
 
+                        HoverHandler {
+                            onHoveredChanged: nameTip.hover(fileName, hovered && !root.dragActive)
+                        }
                         Row {
                             anchors.fill: parent
                             anchors.leftMargin: Tokens.rowPaddingX
@@ -322,6 +342,8 @@ FocusScope {
                             Text {
                                 textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
+                                id: fileName
+                                objectName: "fileName"
                                 text: name
                                 // Hidden and cut files dimmed; copied ones in the accent.
                                 color: clipMark === "copy" ? Tokens.accent
@@ -330,8 +352,8 @@ FocusScope {
                                 font.family: Tokens.fontFamily
                                 font.pixelSize: Tokens.fontBody
                                 elide: Text.ElideMiddle
-                                width: parent.width - chevron.width - Tokens.spaceLg
-                                       - (colIcon.visible ? colIcon.width + Tokens.spaceLg : 0)
+                                width: Math.max(0, parent.width - chevron.width - Tokens.spaceLg
+                                                - (colIcon.visible ? colIcon.width + Tokens.spaceLg : 0))
                             }
                             Text {
                                 textFormat: Text.PlainText
@@ -443,6 +465,14 @@ FocusScope {
                     cellHeight: Tokens.rowHeight
                     onBandChanged: root.selectionTouched()
                 }
+                EmptyState {
+                    id: emptyState
+                    anchors.fill: list
+                    z: 2
+                    visible: list.count === 0
+                    model: root.model
+                    onRequested: (action) => root.emptyAction(action)
+                }
                 ScrollIndicator {
                     id: currentScroll
                     target: list
@@ -455,6 +485,7 @@ FocusScope {
             // a worker. Nothing is decoded here and nothing is run.
             Rectangle {
                 width: parent.width - parentCol.width - currentCol.width
+                visible: width > 0
                 height: parent.height
                 color: Tokens.backgroundDark
                 readonly property var peek: root.side ? root.side.peek : null
@@ -473,7 +504,7 @@ FocusScope {
                         color: Tokens.foregroundBright
                         font.family: Tokens.fontFamily
                         font.pixelSize: Tokens.fontSubtitle
-                        wrapMode: Text.WrapAnywhere
+                        wrapMode: Text.Wrap
                     }
                     Text {
                         textFormat: Text.PlainText

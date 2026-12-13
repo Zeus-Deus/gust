@@ -10,6 +10,7 @@ Rectangle {
     property string icon: ""
     /// What the button does, in words: its accessible name and its tip.
     property string label: ""
+    property bool showLabel: false
     /// The key that does the same, shown in the tip ("" for none).
     property string keys: ""
     /// Chosen state (the current view, an open search).
@@ -17,7 +18,7 @@ Rectangle {
     property bool available: true
     signal clicked()
 
-    width: Tokens.controlHeight
+    width: Tokens.controlHeight + (showLabel ? caption.implicitWidth + Tokens.spaceLg : 0)
     height: Tokens.controlHeight
     radius: Tokens.radius
     color: root.active ? Tokens.withAlpha(Tokens.accent, 0.22)
@@ -26,66 +27,94 @@ Rectangle {
     border.width: root.active ? Math.max(1, Tokens.borderWidth) : 0
     border.color: Tokens.accent
 
+    function dismissTip() {
+        tipDelay.stop()
+        tip.active = false
+    }
+    // The tip lives outside the toolbar, so hiding its owner must also
+    // dismiss it when a resize moves the action into the More menu.
+    onVisibleChanged: if (!visible) dismissTip()
     HoverHandler {
         id: hover
         onHoveredChanged: {
             if (hovered && root.label !== "") tipDelay.restart()
-            else { tipDelay.stop(); tip.visible = false }
+            else root.dismissTip()
         }
     }
 
     Glyph {
-        anchors.centerIn: parent
+        id: glyph
+        width: root.showLabel ? Tokens.controlHeight : parent.width
+        anchors.verticalCenter: parent.verticalCenter
         name: root.icon
         color: !root.available ? Tokens.withAlpha(Tokens.foreground, 0.3)
              : root.active ? Tokens.foregroundBright : Tokens.foreground
     }
 
+    // The toolbar uses this width to decide which actions fit. It must
+    // stay stable even while the parent row is hidden.
+    Loader {
+        id: caption
+        active: root.showLabel
+        anchors.left: glyph.right
+        anchors.verticalCenter: parent.verticalCenter
+        sourceComponent: Text {
+            textFormat: Text.PlainText
+            text: root.label
+            color: glyph.color
+            font.family: Tokens.fontFamily
+            font.pixelSize: Tokens.fontSmall
+        }
+    }
+
     MouseArea {
         anchors.fill: parent
         cursorShape: root.available ? Qt.PointingHandCursor : Qt.ArrowCursor
-        onPressed: { tipDelay.stop(); tip.visible = false }
+        onPressed: root.dismissTip()
         onClicked: if (root.available) root.clicked()
     }
 
     Timer {
         id: tipDelay
         interval: 600
-        onTriggered: tip.place()
+        onTriggered: if (root.visible && hover.hovered) tip.active = true
     }
 
     // Drawn in the window, not in the toolbar: the file area is painted
     // after the toolbar and would cover a tip that hangs below it.
-    Rectangle {
+    Loader {
         id: tip
-        visible: false
+        active: false
+        visible: active
         parent: root.Window.contentItem
         z: 200
-        width: tipText.implicitWidth + Tokens.spaceLg * 2
-        height: tipText.implicitHeight + Tokens.spaceSm * 2
-        color: Tokens.menuBackground
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
-        radius: Tokens.radius
 
         // Under the button, pulled in from the window's edge.
-        function place() {
+        onLoaded: {
             if (!parent) return
             const p = root.mapToItem(parent, root.width / 2, root.height)
             x = Math.max(Tokens.spaceSm,
                          Math.min(Math.round(p.x - width / 2), parent.width - width - Tokens.spaceSm))
             y = Math.round(p.y + Tokens.spaceSm)
-            visible = true
         }
 
-        Text {
-            id: tipText
-            textFormat: Text.PlainText
-            anchors.centerIn: parent
-            text: root.keys !== "" ? root.label + "  " + root.keys : root.label
-            color: Tokens.foreground
-            font.family: Tokens.fontFamily
-            font.pixelSize: Tokens.fontSmall
+        sourceComponent: Rectangle {
+            width: tipText.implicitWidth + Tokens.spaceLg * 2
+            height: tipText.implicitHeight + Tokens.spaceSm * 2
+            color: Tokens.menuBackground
+            border.width: Math.max(1, Tokens.borderWidth)
+            border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+            radius: Tokens.radius
+            Text {
+                id: tipText
+                objectName: "buttonTipText"
+                textFormat: Text.PlainText
+                anchors.centerIn: parent
+                text: root.keys !== "" ? root.label + "  " + root.keys : root.label
+                color: Tokens.foreground
+                font.family: Tokens.fontFamily
+                font.pixelSize: Tokens.fontSmall
+            }
         }
     }
 

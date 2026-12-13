@@ -19,7 +19,13 @@ Item {
         property int cursor: 0
         property int count: 3
         property bool selection_pending: false
+        property bool find_pending: false
+        property bool find_content: false
+        property string find_notice: ""
+        property string findNeedle: ""
         property bool filter_pending: false
+        property string filter: ""
+        function set_filter_text(value) { filter = value }
         property string location: "/home/a/Downloads"
         property string selection_text: ""
         property string tabLabel: "Downloads"
@@ -41,6 +47,8 @@ Item {
         property var launches: []
         function can_paste() { return false }
         function sel_count() { return 1 }
+        function sel_all() { record("select-all") }
+        function clip_copy(row) { return record("copy") }
         function prepare_device_send(row) { return record("prepare-send") }
         function jump_prepare() {}
         function jump_stop() {}
@@ -58,6 +66,7 @@ Item {
         function run_custom_action(id) { return record("custom:" + id) }
         function grep_start(needle) { searched = "grep:" + needle }
         function find_start(needle) { searched = "find:" + needle }
+        function find_clear() { searched = "" }
         function chooser_target() { return JSON.stringify(target) }
         function chooser_check(name) {
             checks += 1
@@ -130,8 +139,6 @@ Item {
             id: deviceSharing
             function show(model, selection, folder, device, mode) { fake.record("show-sharing:" + device) }
         }
-        QtObject { id: filterBar; property bool filterActive: false }
-        QtObject { id: filterInput; property string text: "" }
         Item { id: actionTools }
         QtObject { id: windowLayout; property int controlHeight: Tokens.controlHeight }
         QtObject { id: headerBar; property int toolWidth: Tokens.controlHeight }
@@ -211,7 +218,11 @@ Item {
             fake.location = "/home/a/Downloads"
             fake.target = win.chooserTarget
             fake.selection_pending = false
+            fake.find_pending = false
+            fake.searched = ""
+            filterBar.searchActive = false
             fake.filter_pending = false
+            fake.filter = ""
             fake.checks = 0
             fake.accepts = []
             fake.navigated = []
@@ -355,7 +366,8 @@ Item {
         }
 
         function test_11b_accept_waits_for_displayed_projection_data() {
-            return [{ tag: "selection", key: "selection_pending" },
+            return [{ tag: "search", key: "find_pending" },
+                    { tag: "selection", key: "selection_pending" },
                     { tag: "filter", key: "filter_pending" }]
         }
         function test_11b_accept_waits_for_displayed_projection(data) {
@@ -924,7 +936,68 @@ Item {
             const point = contextMenu.itemPoints()[label]
             verify(point !== undefined, label)
             mouseClick(contextMenu, point[0], point[1])
-            verify(palette.visible)
+            verify(!contextMenu.open)
+        }
+
+        function test_73_contents_search_from_more() {
+            start("open")
+            chooseMore("Search inside files…")
+            verify(!palette.visible)
+            verify(searchInput.activeFocus)
+            compare(searchInput.text, "")
+            compare(searchInput.Accessible.name, "File contents")
+            verify(!contentSubmit.available)
+            keyClick(Qt.Key_Space)
+            verify(!contentSubmit.available, "a blank phrase cannot start a scan")
+            keyClick(Qt.Key_A)
+            wait(200)
+            compare(fake.searched, "", "typing does not start a content scan")
+            verify(contentSubmit.available)
+            mouseClick(contentSubmit)
+            compare(fake.searched, "grep:a")
+            compare(fake.accepts, [])
+            verify(!filterBar.searchActive)
+            verify(!contentSubmit.available, "the dismissed editor cannot submit again")
+
+            chooseMore("Search inside files…")
+            keyClick(Qt.Key_B)
+            keyClick(Qt.Key_Return)
+            compare(fake.searched, "grep:b")
+            compare(fake.accepts, [])
+        }
+
+        function test_73_search_from_commands_keeps_the_editor_focused() {
+            start("open")
+            chooseMore("All commands…")
+            const input = find(palette, "paletteInput")
+            input.text = "search here"
+            compare(palette.resultLabels()[0], "Search here and below")
+            keyClick(Qt.Key_Return)
+            verify(!palette.visible)
+            verify(searchInput.activeFocus)
+            keyClick(Qt.Key_X)
+            keyClick(Qt.Key_Return)
+            compare(fake.searched, "find:x")
+            compare(fake.accepts, [])
+        }
+
+        function test_73_pending_results_cannot_act_on_previous_files() {
+            start("open")
+            win.chooserMode = ""
+            fake.launches = []
+            fake.find_pending = true
+            mouseClick(moreButton)
+            const select = contextMenu.items.find(item => item.action === "select-all")
+            compare(select.enabled, false)
+            contextMenu.close()
+            const commands = ["copy", "select-all", "openwith:viewer", "custom:mock"]
+            for (const command of commands) win.runAction(command)
+            compare(fake.launches, [])
+            win.runAction("find:replacement")
+            compare(fake.searched, "find:replacement")
+            fake.find_pending = false
+            for (const command of commands) win.runAction(command)
+            compare(fake.launches, commands)
         }
 
         function test_73_picker_palette() {
@@ -943,10 +1016,10 @@ Item {
                 compare(palette.resultLabels(), ['Filter this folder for "' + query + '"'])
             }
             keyClick(Qt.Key_Return)
-            compare(filterInput.text, "terminal")
+            compare(fake.filter, "terminal")
 
-            chooseMore("Search inside files…")
-            compare(input.text, "grep ")
+            chooseMore("All commands…")
+            verify(palette.visible)
             input.text = "cloud"
             compare(palette.resultLabels(), ['Filter this folder for "cloud"'])
             input.text = "grep invoice"

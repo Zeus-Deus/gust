@@ -54,6 +54,9 @@ Item {
         function focus_row(i) { cursor = i }
         function sel_contains(i) { return selection === String(i) }
         function sel_only(i) { selection = String(i) }
+        function sel_clear() { selection = "" }
+        function sel_toggle(i) { selection += " toggle " + i }
+        function sel_range_to(i) { selection += " range " + i }
         property var labelNavigations: []
         function navigate(path) { labelNavigations = labelNavigations.concat([path]) }
         function columns_navigate(token, revision) {
@@ -75,6 +78,9 @@ Item {
         function focus_row(i) { cursor = i }
         function sel_contains(i) { return selection === String(i) }
         function sel_only(i) { selection = String(i) }
+        function sel_clear() { selection = "" }
+        function sel_toggle(i) { selection += " toggle " + i }
+        function sel_range_to(i) { selection += " range " + i }
         property var labelNavigations: []
         function navigate(path) { labelNavigations = labelNavigations.concat([path]) }
         function columns_navigate(token, revision) {
@@ -100,6 +106,7 @@ Item {
         property int targetPane: 0
         property var model: win.models[targetPane]
         property bool suppressClick: false
+        property bool clickSelects: false
         property var side: ({revision: "rev7", parent: {path: "/parent", token: "local:2f706172656e74"},
                              peek: {kind: "dir", path: "/current/PickedFolder", token: "local:7069636b6564"}})
         property int selections: 0
@@ -184,7 +191,8 @@ Item {
         mouseClick(currentMouse, 20, 20, Qt.LeftButton)
         requireOwner(data.target)
         compare(root.model.cursor, 3)
-        compare(root.model.selection, "sentinel", "focusing must not change Columns selection policy")
+        compare(root.model.selection, "", "plain click clears the clicked pane's selection")
+        compare(win.models[1 - data.target].selection, "sentinel")
         compare(win.models[1 - data.target].cursor, 7)
         compare(root.selections, 1)
         compare(win.menuIntent, null, "a newer click drops a waiting row menu")
@@ -203,7 +211,8 @@ Item {
     function test_modified_left_preserves_selection(data) {
         mouseClick(currentMouse, 20, 20, Qt.LeftButton, data.mods)
         requireOwner(0)
-        compare(root.model.selection, "sentinel")
+        compare(root.model.selection, data.tag === "ctrl" ? "sentinel toggle 3" : "sentinel range 3")
+        compare(win.models[1].selection, "sentinel")
     }
     function test_suppressed_drag_click_does_not_claim_owner() {
         root.suppressClick = true

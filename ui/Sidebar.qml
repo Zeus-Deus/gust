@@ -552,20 +552,25 @@ Rectangle {
         // "Remote", with the way in: Connect… opens one list of every
         // computer, Tailscale device and cloud remote Gust knows about.
         Item {
+            id: remoteHeading
             width: column.width
-            height: Tokens.rowHeight
+            readonly property bool stacked: remoteHeader.implicitWidth + Tokens.spaceLg
+                                           + connectButton.width + Tokens.rowPaddingX > width
+            height: Tokens.rowHeight * (stacked ? 2 : 1)
             SectionLabel {
                 id: remoteHeader
-                anchors.verticalCenter: parent.verticalCenter
+                objectName: "sidebarRemoteHeading"
+                height: Tokens.rowHeight
+                verticalAlignment: Text.AlignVCenter
                 text: qsTr("Remote")
             }
             Rectangle {
                 id: connectButton
                 objectName: "sidebarConnect"
-                anchors.right: parent.right
-                anchors.rightMargin: Tokens.rowPaddingX
-                anchors.verticalCenter: parent.verticalCenter
-                width: connectLabel.implicitWidth + Tokens.spaceLg * 2
+                x: remoteHeading.stacked ? Tokens.rowPaddingX : parent.width - width - Tokens.rowPaddingX
+                y: parent.height - Tokens.rowHeight + (Tokens.rowHeight - height) / 2
+                width: Math.min(Math.max(0, parent.width - Tokens.rowPaddingX * 2),
+                                connectLabel.implicitWidth + Tokens.spaceLg * 2)
                 height: Tokens.rowHeight - Tokens.spaceSm
                 radius: Tokens.radius
                 color: connectMouse.containsMouse ? Tokens.withAlpha(Tokens.accent, 0.22) : "transparent"
@@ -575,6 +580,9 @@ Rectangle {
                     textFormat: Text.PlainText
                     id: connectLabel
                     anchors.centerIn: parent
+                    width: Math.max(0, parent.width - Tokens.spaceLg * 2)
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
                     text: qsTr("Connect…")
                     color: Tokens.foreground
                     font.family: Tokens.fontFamily
@@ -589,6 +597,7 @@ Rectangle {
                 }
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("Connect to another computer or cloud storage")
+                Accessible.onPressAction: root.connectChosen()
             }
         }
 
@@ -668,7 +677,8 @@ Rectangle {
             // when the list IS empty. Saying "no places added yet" beside a
             // connected place is a lie the rail must never tell.
             visible: root.remotePlaces.length === 0
-                     && placesHeight + Tokens.spaceXl + implicitHeight * 2
+                     && placesHeight + (remoteHeading.stacked ? Tokens.rowHeight : 0)
+                        + Tokens.spaceXl + implicitHeight * 2
                         <= rail.height
         }
     }

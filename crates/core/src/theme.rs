@@ -367,7 +367,9 @@ pub fn load_from_theme_dir(theme_dir: &Path, name: &str) -> Tokens {
 
 /// WCAG 2 minimums Gust holds every theme to, against `background`.
 pub const MIN_PRIMARY_CONTRAST: f64 = 4.5;
-pub const MIN_SECONDARY_CONTRAST: f64 = 3.0;
+// Sizes, dates and hints are smaller than the filename, so they also need
+// normal-text contrast. Keep their distinct ink when the palette allows it.
+pub const MIN_SECONDARY_CONTRAST: f64 = MIN_PRIMARY_CONTRAST;
 
 /// Tokens used for secondary text (dates, sizes, hints, dimmed hidden
 /// files). Omarchy's `dark_foreground` is a terminal colour, not a text
@@ -877,8 +879,8 @@ mod tests {
         t.colors.insert("dark_foreground".into(), "#475258".into());
         enforce_contrast(&mut t);
         let r = worst_contrast(&t, t.color("dark_foreground"));
-        assert!(r >= MIN_SECONDARY_CONTRAST, "{r}");
-        assert!(r < 4.5, "lifted to {r}: secondary text must stay secondary");
+        assert!(r >= 4.5, "small text needs normal-text contrast, got {r}");
+        assert!(r < worst_contrast(&t, t.color("foreground")));
     }
 
     #[test]

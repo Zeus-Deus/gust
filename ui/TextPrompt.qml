@@ -15,7 +15,9 @@ FocusScope {
     property string hint: ""
     property string errorText: ""
     property bool allowEmpty: false
+    property string acceptText: qsTr("OK")
     property string emptyAcceptText: ""
+    readonly property bool canAccept: allowEmpty || field.text.length > 0
     // The row this prompt refers to; -1 when it is not about a row.
     property int targetRow: -1
 
@@ -78,7 +80,11 @@ FocusScope {
 
     Behavior on opacity { NumberAnimation { duration: Tokens.animFast } }
 
-    // Click-away scrim.
+    // Keep controls behind a modal prompt visually separate from its actions.
+    Rectangle {
+        anchors.fill: parent
+        color: Tokens.withAlpha(Tokens.backgroundDark, 0.68)
+    }
     MouseArea {
         anchors.fill: parent
         enabled: root.opacity > 0
@@ -89,7 +95,7 @@ FocusScope {
         id: card
         anchors.centerIn: parent
         width: Math.min(parent.width - Tokens.spaceXl * 2, Math.round(420 * Tokens.spacingScale))
-        height: column.implicitHeight + Tokens.spaceLg * 2
+        height: column.implicitHeight + Tokens.spaceXxl * 2
         color: Tokens.menuBackground
         border.color: root.errorText !== "" ? Tokens.danger : Tokens.border
         border.width: Tokens.borderWidth
@@ -103,13 +109,15 @@ FocusScope {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            anchors.margins: Tokens.spaceLg
-            spacing: Tokens.spaceMd
+            anchors.margins: Tokens.spaceXxl
+            spacing: Tokens.spaceXl
 
             Text {
                 textFormat: Text.PlainText
                 text: root.title
-                color: Tokens.foreground
+                width: parent.width
+                elide: Text.ElideRight
+                color: Tokens.foregroundBright
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontSubtitle
                 font.bold: true
@@ -125,6 +133,9 @@ FocusScope {
 
                 TextInput {
                     id: field
+                    Accessible.role: Accessible.EditableText
+                    Accessible.name: root.title
+                    Accessible.description: root.errorText || root.hint
                     anchors.fill: parent
                     anchors.leftMargin: Tokens.spaceMd
                     anchors.rightMargin: Tokens.spaceMd
@@ -149,7 +160,7 @@ FocusScope {
                             root.close()
                             event.accepted = true
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                            if (!event.isAutoRepeat && (root.allowEmpty || field.text.length > 0))
+                            if (!event.isAutoRepeat && root.canAccept)
                                 root.accepted(field.text)
                             event.accepted = true
                         }
@@ -162,7 +173,7 @@ FocusScope {
                 textFormat: Text.PlainText
                 width: parent.width
                 text: root.errorText !== "" ? root.errorText : root.hint
-                color: root.errorText !== "" ? Tokens.danger : Tokens.muted
+                color: root.errorText !== "" ? Tokens.danger : Tokens.foregroundDim
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontSmall
                 wrapMode: Text.Wrap
@@ -172,9 +183,13 @@ FocusScope {
             Row {
                 spacing: Tokens.spaceMd
                 anchors.right: parent.right
+                // A prompt can change its action in the same event that
+                // opens the next step. Keep the right edge fixed before polish.
+                width: cancelButton.width + spacing + acceptButton.width
 
                 Rectangle {
-                    width: cancelLabel.implicitWidth + Tokens.spaceXxl
+                    id: cancelButton
+                    width: cancelLabel.implicitWidth + Tokens.rowPaddingX * 2
                     height: Tokens.controlHeight
                     color: cancelArea.containsMouse ? Tokens.backgroundLighter : "transparent"
                     border.color: Tokens.border
@@ -193,25 +208,35 @@ FocusScope {
                         id: cancelArea
                         anchors.fill: parent
                         hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
                         onClicked: root.close()
                     }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: cancelLabel.text
+                    Accessible.onPressAction: root.close()
                 }
 
                 Rectangle {
-                    width: okLabel.implicitWidth + Tokens.spaceXxl
+                    id: acceptButton
+                    width: Math.min(okLabel.implicitWidth + Tokens.rowPaddingX * 2,
+                                    Math.max(0, column.width - cancelButton.width - parent.spacing))
                     height: Tokens.controlHeight
-                    color: okArea.containsMouse ? Tokens.withAlpha(Tokens.accent, 0.22)
-                                                : "transparent"
-                    border.color: Tokens.accent
+                    enabled: root.canAccept
+                    color: enabled ? Tokens.withAlpha(Tokens.accent, okArea.containsMouse ? 0.22 : 0.1)
+                                   : "transparent"
+                    border.color: enabled ? Tokens.accent : Tokens.border
                     border.width: Tokens.borderWidth
                     radius: Tokens.radius
                     Text {
                         textFormat: Text.PlainText
                         id: okLabel
                         anchors.centerIn: parent
+                        width: Math.max(0, parent.width - Tokens.spaceMd * 2)
+                        elide: Text.ElideRight
+                        horizontalAlignment: Text.AlignHCenter
                         text: root.allowEmpty && root.emptyAcceptText !== "" && field.text.trim() === ""
-                              ? root.emptyAcceptText : qsTr("OK")
-                        color: Tokens.foregroundBright
+                              ? root.emptyAcceptText : root.acceptText
+                        color: root.canAccept ? Tokens.foregroundBright : Tokens.foregroundDim
                         font.family: Tokens.fontFamily
                         font.pixelSize: Tokens.fontBody
                         font.bold: true
@@ -220,8 +245,12 @@ FocusScope {
                         id: okArea
                         anchors.fill: parent
                         hoverEnabled: true
-                        onClicked: if (root.allowEmpty || field.text.length > 0) root.accepted(field.text)
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.accepted(field.text)
                     }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: okLabel.text
+                    Accessible.onPressAction: if (root.canAccept) root.accepted(field.text)
                 }
             }
         }

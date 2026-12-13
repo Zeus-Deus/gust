@@ -61,7 +61,8 @@ QtObject {
 FUNCTIONS = ["selectionSettling", "refreshChooserTarget", "chooserAccept", "chooserChecked", "chooserForgetCheck",
              "chooserAskReplace", "chooserReplaceConfirmed", "chooserAnswer", "chooserCancel",
              "chooserActivate", "chooserReturn", "chooserFits", "chooserMenu", "chooserFilterPage",
-             "openMoreMenu", "runAction", "runKeyAction", "shareDialogClosed"]
+             "openMoreMenu", "runAction", "runKeyAction", "shareDialogClosed",
+             "openSearch", "applySearch", "closeSearch", "clearFilter", "keepFilter"]
 
 
 def main():
@@ -89,6 +90,7 @@ def main():
     wiring = [block(text, "Shortcut {\n        sequences"),
               block(text, "Connections {\n        target: win.chooserMode")]
     bars = [block(text, "ChooserBar {\n            id: chooserBar"),
+            block(text, "Rectangle {\n            id: filterBar"),
             block(text, "ChooserFooter {\n            id: chooserFooter")]
     confirm = text[text.index("        id: confirm\n"):]
     fixture = (source / "ui/tests/tst_chooser_bar.qml.in").read_text()

@@ -114,6 +114,21 @@ TestCase {
         wait(0)
     }
     function cleanup() { panel.hide() }
+    function test_closed_panel_tracks_discovery_without_constructing_rows() {
+        const list = findChild(panel, "connectList")
+        verify(list.count > 0)
+        panel.hide()
+        compare(list.count, 0)
+        panel.places = {computers: [], cloud: [], mobile: [
+            {name: "tablet", os: "iPadOS", online: true, available: true}]}
+        compare(list.count, 0)
+        panel.show()
+        tryCompare(panel, "selectionKey", "mobile:tablet")
+        compare(list.count, panel.rows.length)
+        compare(list.currentIndex, panel.current)
+        compare(connectSpy.count, 0)
+    }
+
     function test_reopening_with_an_unchanged_snapshot_selects_a_real_row_for_enter() {
         panel.places = {computers: [], cloud: [], mobile: [
             {name: "ipad", target: "100.64.0.3", os: "iPadOS", online: true, available: true}]}

@@ -47,6 +47,7 @@ Item {
 
     Item {
         id: win
+        property var templateMenuModel: null
         property var dirModel: fakeA
         property string alertText: ""
         property var dumps: []

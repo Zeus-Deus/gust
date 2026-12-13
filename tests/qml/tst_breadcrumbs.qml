@@ -33,7 +33,8 @@ TestCase {
     Gust.Breadcrumbs {
         id: bar
         model: tab
-        width: Math.min(implicitWidth, 300)
+        property real available: 300
+        width: Math.min(implicitWidth, available)
     }
     SignalSpy { id: chosen; target: bar; signalName: "pathChosen" }
 
@@ -61,7 +62,7 @@ TestCase {
         return [p.x, p.x + d.width]
     }
 
-    function init() { tab.go(["Home"]); chosen.clear(); wait(0) }
+    function init() { bar.available = 300; tab.go(["Home"]); chosen.clear(); wait(0) }
 
     function test_a_short_path_is_whole_and_every_crumb_takes_a_drop() {
         tab.go(["Home", "Documents"])
@@ -123,5 +124,39 @@ TestCase {
         tab.go(["Home", "Documents"])
         tryCompare(bar, "overflowing", false)
         for (const d of drops()) verify(d.path !== "")
+    }
+
+    function test_resize_hides_a_partial_parent_as_a_whole() {
+        tab.go(["Home", "Documents", "Field notes"])
+        tryCompare(bar, "overflowing", false)
+        const all = drops()
+        const parent = all[1]
+        const leaf = all[2]
+        bar.available = leaf.width + parent.width / 2 + cut().width
+        tryCompare(bar, "overflowing", true)
+        tryCompare(parent, "path", "")
+        compare(bar.shownText(), "… / Field notes")
+        compare(Object.keys(bar.crumbPoints()), ["/home/sam/Documents/Field notes"])
+        verify(span(leaf)[0] >= cut().width)
+        bar.available = 300
+        tryCompare(bar, "overflowing", false)
+        compare(parent.path, "/home/sam/Documents")
+        compare(bar.shownText(), "Home / Documents / Field notes")
+    }
+
+    function test_a_long_current_folder_has_one_readable_click_target() {
+        const leaf = "Rainfall and flood measurements from the hills"
+        tab.go(["Home", "Documents", leaf])
+        bar.available = 130
+        tryCompare(bar, "overflowing", true)
+        const path = "/home/sam/Documents/" + leaf
+        tryVerify(() => Object.keys(bar.crumbPoints()).length === 1)
+        const point = bar.crumbPoints()[path]
+        verify(point[0] > cut().width && point[0] < bar.width)
+        const labels = collect(bar, "crumbLabel", [])
+        tryCompare(labels[labels.length - 1], "truncated", true)
+        mouseClick(bar, point[0], point[1])
+        compare(chosen.count, 1)
+        compare(chosen.signalArguments[0][0], path)
     }
 }
