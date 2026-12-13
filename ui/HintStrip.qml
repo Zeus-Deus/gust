@@ -8,6 +8,9 @@ Rectangle {
     property string preset: "standard"
     /// The folder's own status ("12 items"), bound to the model.
     property string status: ""
+    property string searchNotice: ""
+    readonly property bool showingSearchNotice: searchNotice !== "" && displayText === status
+                                                && status.endsWith(searchNotice)
     /// What the last action said. Outranks `status` until the model says
     /// something newer or the folder changes.
     property string message: ""
@@ -139,10 +142,10 @@ Rectangle {
         anchors.right: parent.right
         anchors.rightMargin: Tokens.rowPaddingX
         anchors.verticalCenter: parent.verticalCenter
-        // Make room for the failure and its next action before eliding either.
-        width: Math.min(implicitWidth, root.alertAction !== ""
+        // A search limit matters more than a repeated query or key hints.
+        width: Math.min(implicitWidth, root.alertAction !== "" || root.showingSearchNotice
                         ? root.width - 2 * Tokens.rowPaddingX : Math.round(root.width * 0.66))
-        elide: Text.ElideMiddle
+        elide: root.showingSearchNotice ? Text.ElideLeft : Text.ElideMiddle
         horizontalAlignment: Text.AlignRight
         text: root.displayText
         // An alert is the one thing here the user must actually read.

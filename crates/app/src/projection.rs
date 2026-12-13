@@ -634,22 +634,23 @@ pub struct Producer {
     pane: Arc<Pane>,
 }
 impl Producer {
+    fn reject_search(&self) -> bool {
+        self.pane
+            .metrics
+            .search_rejected
+            .fetch_add(1, Ordering::Relaxed);
+        false
+    }
+
     /// Called on the existing Find worker, before sending its lightweight wake.
     pub fn find(
         &self,
         rows: SearchRows,
         key: LocationKey,
-        notice: &'static str,
+        mut notice: &'static str,
         search: SearchId,
         cancel: &CancelToken,
     ) -> bool {
-        let reject = || {
-            self.pane
-                .metrics
-                .search_rejected
-                .fetch_add(1, Ordering::Relaxed);
-            false
-        };
         #[cfg(test)]
         let search_hook = self.pane.hooks.search.lock().unwrap().clone();
         #[cfg(test)]
@@ -657,7 +658,7 @@ impl Producer {
             hook();
         }
         if cancel.is_cancelled() || !self.pane.state.lock().unwrap().search_current(search) {
-            return reject();
+            return self.reject_search();
         }
         let metadata_start = Instant::now();
         let mut snapshot = DirectorySnapshot::empty(key, search.generation);
@@ -667,7 +668,7 @@ impl Producer {
                 snapshot.entries.reserve(matches.len());
                 for hit in matches {
                     if cancel.is_cancelled() {
-                        return reject();
+                        return self.reject_search();
                     }
                     let mut row = Entry::new(hit.relative_path.into_os_string(), hit.kind);
                     row.meta = Some(hit.metadata);
@@ -677,14 +678,23 @@ impl Producer {
             SearchRows::Content(paths) => {
                 for path in paths {
                     if cancel.is_cancelled() {
-                        return reject();
+                        return self.reject_search();
                     }
                     let Some(name) = snapshot
                         .key
                         .as_path()
                         .and_then(|root| path.strip_prefix(root).ok())
+                        .filter(|name| {
+                            !name.as_os_str().is_empty()
+                                && name
+                                    .components()
+                                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+                        })
                     else {
-                        return reject();
+                        if notice.is_empty() {
+                            notice = "Some results were skipped";
+                        }
+                        continue;
                     };
                     snapshot.entries.push(Entry::new(
                         name.as_os_str().to_owned(),
@@ -702,10 +712,31 @@ impl Producer {
             .metrics
             .search_metadata_entries
             .fetch_add(snapshot.entries.len() as u64, Ordering::Relaxed);
+        self.publish_search(snapshot, notice, search, cancel)
+    }
+
+    /// Retire the old rows before releasing the input guard. A newer query
+    /// or navigation rejects this empty frame just like any other result.
+    pub fn search_failed(&self, key: LocationKey, search: SearchId, cancel: &CancelToken) {
+        let mut snapshot = DirectorySnapshot::empty(key, search.generation);
+        let notice = "Search failed";
+        snapshot.complete = Completeness::Failed {
+            error: notice.into(),
+        };
+        self.publish_search(snapshot, notice, search, cancel);
+    }
+
+    fn publish_search(
+        &self,
+        snapshot: DirectorySnapshot,
+        notice: &'static str,
+        search: SearchId,
+        cancel: &CancelToken,
+    ) -> bool {
         let serial = loop {
             let mut state = self.pane.state.lock().unwrap();
             if cancel.is_cancelled() || !state.search_current(search) {
-                return reject();
+                return self.reject_search();
             }
             if state.candidate.is_none()
                 && !state.io_running
@@ -726,7 +757,7 @@ impl Producer {
         entries.load_revision = search.load_revision;
         let mut state = self.pane.state.lock().unwrap();
         if cancel.is_cancelled() || !state.search_current(search) {
-            return reject();
+            return self.reject_search();
         }
         debug_assert!(state.candidate.is_none());
         state.candidate = Some(Arc::new(entries));

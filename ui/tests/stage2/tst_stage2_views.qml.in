@@ -490,6 +490,12 @@ Item {
             s.fake.find_notice = "Deeper folders were skipped"
             compare(message.text, s.fake.find_notice)
             click("close-search")
+            s.fake.find_notice = "Search failed"
+            s.fake.empty_reason = s.fake.find_notice
+            compare(message.text, s.fake.find_notice)
+            compare(button.Accessible.name, "Try again")
+            click("retry-search")
+            s.fake.empty_reason = ""
             s.fake.publish(makeRows(4, "a"), 0, 0, {})
             settle(s.list)
             compare(s.view.emptyActionPoint(), null)

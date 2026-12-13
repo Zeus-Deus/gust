@@ -2240,6 +2240,8 @@ Window {
         else if (!dirModel.finding || query !== dirModel.findNeedle || filterBar.contentSearch !== dirModel.find_content) {
             if (filterBar.contentSearch) dirModel.grep_start(query)
             else dirModel.find_start(query)
+        } else if (dirModel.empty_reason) {
+            dirModel.find_retry()
         }
     }
 
@@ -2985,6 +2987,10 @@ Window {
             return // Keep the keyboard in the search field.
         }
         else if (a === "close-search") win.closeSearch(false)
+        else if (a === "retry-search") {
+            if (filterBar.searchActive) win.closeSearch(true)
+            else dirModel.find_retry()
+        }
         else if (a === "clear-filter") win.clearFilter()
         else if (a === "compress") {
             const cerr = dirModel.compress_selection(dirModel.cursor)
@@ -4306,13 +4312,13 @@ Window {
                     id: searchHint
                     textFormat: Text.PlainText
                     anchors.verticalCenter: parent.verticalCenter
-                    readonly property bool notice: filterBar.showSearch && !!dirModel
-                                                   && dirModel.count > 0 && !!dirModel.find_notice
+                    // A selection or alert can temporarily take over the status strip.
+                    readonly property bool notice: hints.searchNotice !== "" && !hints.showingSearchNotice
                     readonly property real available: Math.max(0, searchRow.querySpace - searchRow.queryReserve - searchRow.spacing)
                     visible: notice ? available > Tokens.fontBody * 4 : implicitWidth <= available
                     width: Math.min(implicitWidth, available)
                     elide: Text.ElideRight
-                    text: notice ? dirModel.find_notice
+                    text: notice ? hints.searchNotice
                         : dirModel && dirModel.find_pending ? qsTr("Searching…")
                         : contentSubmit.visible ? qsTr("Enter to search · Esc to close")
                         : filterBar.searchActive || filterInput.activeFocus ? qsTr("Enter to browse · Esc to close")
@@ -4701,6 +4707,7 @@ Window {
             // to `status` here destroyed this binding after the first action
             // ("12 items" and "reading…" never reached the strip again).
             status: dirModel.status
+            searchNotice: dirModel.count > 0 || dirModel.shown_filter !== "" ? dirModel.find_notice : ""
             // Bound, not assigned: a selection is live state and must not go
             // stale behind a message some earlier keystroke left here.
             selection: win.selectionText
@@ -4716,6 +4723,12 @@ Window {
             Connections {
                 target: dirModel
                 function onLocationChanged() { hints.message = "" }
+                function onFind_pendingChanged() {
+                    if (dirModel.find_pending) hints.message = ""
+                }
+                function onFilterChanged() {
+                    if (dirModel.finding) hints.message = ""
+                }
                 function onSelection_pendingChanged() {
                     if (dirModel.selection_pending) hints.messageAboutSelection = false
                 }

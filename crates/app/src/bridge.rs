@@ -607,6 +607,9 @@ pub mod qobject {
         /// Start a scoped, cancellable filename search.
         #[qinvokable]
         fn find_start(self: Pin<&mut DirModel>, needle: QString);
+        /// Repeat the failed search without discarding its secondary filter.
+        #[qinvokable]
+        fn find_retry(self: Pin<&mut DirModel>);
         /// Leave the results and go back to the folder being browsed.
         #[qinvokable]
         fn find_clear(self: Pin<&mut DirModel>);
@@ -6374,6 +6377,22 @@ impl qobject::DirModel {
         self.start_search(needle, true);
     }
 
+    fn find_retry(self: Pin<&mut Self>) {
+        let model = self.as_ref();
+        if model.finding
+            && !model.find_pending
+            && !model.empty_reason.is_empty()
+            && model
+                .frame
+                .all
+                .search
+                .is_some_and(|id| model.runtime.search_current(id))
+        {
+            let needle = model.find_needle.to_string();
+            self.run_search(needle);
+        }
+    }
+
     /// The two searches share an origin, a return cursor and a cancellation
     /// boundary. Editing a query must never replace that cursor with a hit.
     fn start_search(mut self: Pin<&mut Self>, needle: QString, content: bool) {
@@ -6426,9 +6445,13 @@ impl qobject::DirModel {
             .name(if content { "gust-grep" } else { "gust-find" }.into())
             .spawn(move || {
                 let key = scope.root.clone();
-                let (rows, notice) = crate::search_work::collect(scope, needle, content, &cancel);
-                if !cancel.is_cancelled() {
-                    producer.find(rows, key, notice, search, &cancel);
+                let published = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let (rows, notice) =
+                        crate::search_work::collect(scope, needle, content, &cancel);
+                    producer.find(rows, key.clone(), notice, search, &cancel)
+                }));
+                if !matches!(published, Ok(true)) && !cancel.is_cancelled() {
+                    producer.search_failed(key, search, &cancel);
                 }
             });
         if worker.is_err() {
@@ -6937,6 +6960,9 @@ impl qobject::DirModel {
 
     fn publish_empty_reason(mut self: Pin<&mut Self>, complete: &gust_core::entry::Completeness) {
         let reason = match complete {
+            gust_core::entry::Completeness::Failed { error } if self.as_ref().frame.all.ranked => {
+                error.clone()
+            }
             gust_core::entry::Completeness::Failed { error } => empty_reason_for(error),
             _ => String::new(),
         };

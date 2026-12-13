@@ -57,8 +57,10 @@ expect "Esc from kept results returns to the row you left" "d['model']['cursor_n
 ctrl f
 wait_for "d['searchBarActive']" "True" 5 >/dev/null
 typ "b"; typ "ench-2026"
-wait_for "d['hintStatus'].split(' ')[0]" "1" 5 >/dev/null
-expect_contains "results match the final text" "d['hintStatus']" "\"bench-2026\""
+wait_for "d['findNeedle'] == 'bench-2026' and not d['findPending']" "True" 5 >/dev/null
+expect "results match the final text" \
+  "(d['model']['count'], d['model']['cursor_name'])" "(1, 'Work/field/a/bench-2026.md')"
+expect_contains "the visible status explains the omitted folders" "d['hintShown']" "Generated folders were skipped"
 key Escape
 wait_for "d['finding']" "False" 5 >/dev/null
 stop_gust

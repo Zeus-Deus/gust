@@ -676,6 +676,43 @@ fn ranked_find_keeps_hit_order_and_clears_prior_directory_selection() {
 }
 
 #[test]
+fn content_search_skips_out_of_scope_hits_and_keeps_the_rest() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("folder");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("inside"), b"data").unwrap();
+    std::fs::write(temp.path().join("outside"), b"data").unwrap();
+    let mut current = frame(2);
+    let runtime = Runtime::new(current.clone());
+    runtime.request(request(1, ""));
+    for (notice, expected) in [
+        ("", "Some results were skipped"),
+        ("Result limit reached", "Result limit reached"),
+    ] {
+        let cancel = CancelToken::new();
+        let ticket = runtime.begin_search(1, cancel.clone());
+        assert!(runtime.producer().find(
+            SearchRows::Content(vec![
+                temp.path().join("outside"),
+                root.join("inside"),
+                root.join("../outside"),
+                root.clone(),
+            ]),
+            LocationKey::local(&root),
+            notice,
+            ticket,
+            &cancel
+        ));
+        let next = receive(&runtime);
+        assert_eq!(next.all.search, Some(ticket));
+        assert_eq!(next.all.search_notice, expected);
+        assert_eq!(next.all.len(), 1);
+        assert_eq!(next.all[0].name, "inside");
+        install(&runtime, &mut current, next);
+    }
+}
+
+#[test]
 fn relisting_revalidates_thumbnail_versions_even_when_listing_metadata_matches() {
     let names = [OsString::from("photo.png")];
     let old = entries(&names, "/old", 1);
@@ -885,6 +922,13 @@ fn search_ticket_survives_presentation_but_not_search_or_navigation_replacement(
             &cancel
         ));
         assert_ne!(ticket, replacement);
+        // Even a late failure that missed cancellation must not clear the
+        // replacement query or publish an error over its results.
+        runtime
+            .producer()
+            .search_failed(LocationKey::local(&root), ticket, &CancelToken::new());
+        assert!(runtime.search_current(replacement));
+        assert!(runtime.pane.state.lock().unwrap().candidate.is_none());
         let mut nav = request(4, "");
         nav.generation = 2;
         runtime.request(nav);

@@ -25,7 +25,7 @@ Loader {
             const m = root.model
             if (!m || m.settled === false) return "loading"
             if (m.find_pending) return "searching"
-            if (m.empty_reason) return "error"
+            if (m.empty_reason) return m.finding ? "search" : "error"
             if (m.shown_filter) return "filtered"
             if (m.empty_scope === "file-type") return "file-type"
             if (m.finding) return "search"
@@ -35,7 +35,7 @@ Loader {
         readonly property string action: {
             switch (kind) {
             case "error": return "reload"
-            case "search": return "close-search"
+            case "search": return root.model.empty_reason ? "retry-search" : "close-search"
             case "filtered": return "clear-filter"
             case "hidden": return "toggle-hidden"
             case "empty": return "new-folder"
@@ -117,6 +117,7 @@ Loader {
                     elide: Text.ElideRight
                     text: {
                         switch (state.action) {
+                        case "retry-search":
                         case "reload": return qsTr("Try again")
                         case "close-search": return qsTr("Clear search")
                         case "clear-filter": return qsTr("Clear filter")

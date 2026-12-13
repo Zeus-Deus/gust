@@ -832,10 +832,18 @@ phrase with Search or Enter. The `:grep` command still works independently.
 `finding` covers both an outstanding query and its displayed results.
 `find_pending` lasts until publication of that search's rows. `find_content`
 distinguishes content from name searches and `find_notice` carries a scope
-limit, omission or failure with the matching rows. The query stays visible
-when Enter moves focus to results. Clearing a search restores the origin
-cursor. An explicit navigation or reload supersedes the search, including
-its return target. A pending edit belongs to one tab and folder only.
+limit, omission or failure with the matching rows. A failed worker publishes
+an empty result for its own query so a previous query's rows never become
+actionable under a new query. A superseded worker cannot publish a failure.
+Only a failed search offers Try again. `find_retry` repeats that query in
+the same mode, keeping any secondary filter and the original return cursor.
+Content hits outside the origin are omitted and the remaining results are
+marked incomplete. The status includes the reason for incomplete results
+even when the user narrows them with a filter or the query bar is short.
+The query stays visible when Enter moves focus to results. Clearing a search
+restores the origin cursor. An explicit navigation or reload supersedes the
+search, including its return target. A pending edit belongs to one tab and
+folder only.
 An empty result, a filtered list, an unreadable folder and a genuinely empty
 folder have distinct messages in all three views.
 For an otherwise unfiltered listing with no visible rows, `empty_scope`

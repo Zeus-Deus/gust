@@ -298,7 +298,7 @@ impl qobject::DirModel {
                 ""
             };
             self.as_mut().set_empty_scope(QString::from(scope));
-            if frame
+            let notice = if frame
                 .all
                 .search
                 .is_some_and(|id| self.as_ref().runtime.search_current(id))
@@ -306,43 +306,43 @@ impl qobject::DirModel {
                 self.as_mut()
                     .set_find_notice(QString::from(frame.all.search_notice));
                 self.as_mut().set_find_pending(false);
-            }
+                frame.all.search_notice
+            } else {
+                ""
+            };
+            let count = frame.visible.len();
             let status = match &frame.all.complete {
                 _ if self.as_ref().find_pending => "Searching…".into(),
                 gust_core::entry::Completeness::Failed { .. } => {
                     self.as_ref().empty_reason.to_string()
                 }
-                _ if !frame.query.is_empty() => {
-                    if frame.chooser_globs.is_empty() {
-                        format!(
-                            "{} of {available} match \"{}\"",
-                            frame.visible.len(),
-                            frame.query
-                        )
+                // In a narrow tile make room for the reason before repeating
+                // the query. A filter may hide every hit of a partial search.
+                _ if !frame.query.is_empty() && !frame.chooser_globs.is_empty() => {
+                    let items = count_items(count);
+                    if notice.is_empty() {
+                        items
                     } else {
-                        count_items(frame.visible.len())
+                        format!("{items} · {notice}")
                     }
+                }
+                _ if !frame.query.is_empty() && !notice.is_empty() => {
+                    format!("{count} of {available} · {notice}")
+                }
+                _ if !frame.query.is_empty() => {
+                    format!("{count} of {available} match \"{}\"", frame.query)
                 }
                 _ if frame.all.ranked && self.as_ref().finding => {
-                    let count = frame.visible.len();
-                    if count == 0 {
-                        // The pane already shows the full reason next to the
-                        // action that clears the search.
-                        if frame.all.search_notice.is_empty() {
-                            "0 results".to_owned()
-                        } else {
-                            "Search incomplete".to_owned()
-                        }
-                    } else {
-                        let needle = self.as_ref().find_needle.to_string();
-                        // The persistent query bar owns the Escape hint.
-                        format!(
-                            "{count} result{} for \"{needle}\"",
-                            if count == 1 { "" } else { "s" }
-                        )
+                    let noun = if count == 1 { "result" } else { "results" };
+                    match (count, notice) {
+                        (0, "") => "0 results".to_owned(),
+                        // The empty pane shows the full reason beside Clear search.
+                        (0, _) => "Search incomplete".to_owned(),
+                        (_, "") => format!("{count} {noun} for \"{}\"", self.as_ref().find_needle),
+                        _ => format!("{count} {noun} · {notice}"),
                     }
                 }
-                _ => count_items(frame.visible.len()),
+                _ => count_items(count),
             };
             self.as_mut().set_status(QString::from(&status));
             if frame.focus_revision == self.as_ref().focus_revision {

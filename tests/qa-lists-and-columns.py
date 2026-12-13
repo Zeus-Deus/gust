@@ -785,6 +785,44 @@ def search_and_empty_actions(lab):
     assert lab.model()["cursor_name"] == "returned.txt"
 
 
+def partial_search_status(lab):
+    folder = lab.fixture / "surveys"
+    deep = folder / "archive/a/b/c/d/e/f/g/h"
+    deep.mkdir(parents=True)
+    for path in (folder / "field notes.txt", folder / "field budget.csv", deep / "field log.txt"):
+        path.write_text("survey")
+    lab.launch(folder)
+    lab.key("f", "ctrl")
+    lab.run("wtype", "-s", "55", "field", "-k", "Return")
+
+    def check(count, prefix):
+        def shown():
+            state = lab.state()
+            return (state.get("model", {}).get("count") == count and not state.get("findPending")
+                    and state.get("hintShown") == f"{prefix} · Deeper folders were skipped")
+        wait(shown, f"the displayed status explains the incomplete search with {count} visible hits")
+
+    check(2, "2 results")
+    lab.key("slash")
+    lab.type("budget")
+    check(1, "1 of 2")
+    lab.shot("partial-search-filter")
+    lab.key("a", "ctrl")
+    lab.type("absent")
+    check(0, "0 of 2")
+    lab.key("Escape")
+    check(2, "2 results")
+    lab.key("Escape")
+    lab.ready(folder, 3)
+    assert not lab.state()["findNotice"] and "skipped" not in lab.state()["hintShown"]
+    # A previous action's message must yield to a command-palette search too.
+    lab.key("equal", "ctrl")
+    wait(lambda: lab.state().get("hintShown", "").startswith("Zoom "), "zoom message")
+    lab.palette("grep survey", 'Search inside files for "survey" in this folder and below')
+    check(2, "2 results")
+    assert lab.state()["findContent"]
+
+
 def fast_enter(lab, *, local_filter):
     folder = lab.fixture / ("fast-filter" if local_filter else "fast-search")
     wrong = folder / "Aardvark"
@@ -878,8 +916,8 @@ def keyboard_pages(lab):
 CASES = {case.__name__: case for case in (
     up_history, background_sort, locale_dates, folders_first, scroll_track,
     modal_wheel, columns_selection, columns_arrows, new_template,
-    empty_file_creation, transfer_conflict_display, search_and_empty_actions, search_fast_enter,
-    filter_fast_enter, keyboard_pages,
+    empty_file_creation, transfer_conflict_display, search_and_empty_actions, partial_search_status,
+    search_fast_enter, filter_fast_enter, keyboard_pages,
 )}
 
 

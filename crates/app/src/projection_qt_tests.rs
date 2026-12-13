@@ -315,6 +315,7 @@ fn actual_qt_navigation_layout_persistent_mapping_metadata_and_hold() {
     publication_attribution_reenters_qt(app, &fixture);
     marks_do_not_reset_or_layout(app, &mut model, &fixture);
     search_rows_and_return_target_belong_to_their_query(app, &mut model, &fixture);
+    failed_search_releases_the_pane_without_exposing_old_rows(app, &mut model, &fixture);
     search_output_uses_latest_presentation_and_rejects_replacement(app, &mut model, &fixture);
     search_survives_automatic_origin_relist_and_job_completion(app, &mut model, &fixture);
     bounded_cache_renewal_and_cancelled_publications(app, &mut model, &fixture);
@@ -819,14 +820,79 @@ fn search_rows_and_return_target_belong_to_their_query(
     }
 
     std::fs::create_dir_all(root.join("a/b/c/d/e/f/g/h")).unwrap();
+    model.pin_mut().find_start(QString::from("return-here"));
+    wait(app, model, |m| m.finding && !m.find_pending);
+    assert_eq!(model.count, 1);
+    assert_eq!(model.find_notice.to_string(), "Deeper folders were skipped");
+    assert!(model
+        .status
+        .to_string()
+        .ends_with(" · Deeper folders were skipped"));
+    for (filter, count) in [("here", 1), ("absent", 0)] {
+        model.pin_mut().set_filter_text(&QString::from(filter));
+        wait(app, model, |m| !m.filter_pending);
+        assert_eq!(model.count, count);
+        assert_eq!(
+            model.status.to_string(),
+            format!("{count} of 1 · Deeper folders were skipped")
+        );
+    }
     model.pin_mut().find_start(QString::from("missing"));
     wait(app, model, |m| m.finding && !m.find_pending);
     assert_eq!(model.count, 0);
     assert!(model.find_notice.to_string().contains("Deeper"));
+    assert_eq!(model.status.to_string(), "Search incomplete");
     model.pin_mut().reload_all();
     wait(app, model, |m| m.settled && !m.frame.all.ranked);
     assert!(!model.finding && !model.find_pending && model.find_notice.is_empty());
     assert!(model.find_origin.is_none() && model.find_return.is_none());
+}
+
+fn failed_search_releases_the_pane_without_exposing_old_rows(
+    app: &QCoreApplication,
+    model: &mut cxx::UniquePtr<qobject::DirModel>,
+    fixture: &Fixture,
+) {
+    let root = fixture.0.join("b");
+    model.pin_mut().navigate_path(root.clone());
+    wait(app, model, |m| {
+        m.settled && m.key == LocationKey::local(&root)
+    });
+    model.pin_mut().find_start(QString::from("only"));
+    wait(app, model, |m| m.finding && !m.find_pending);
+    assert_eq!(model.count, 1);
+    model.runtime.set_search_hook(Some(std::sync::Arc::new(|| {
+        panic!("controlled search failure")
+    })));
+    model.pin_mut().grep_start(QString::from("b"));
+    assert!(model.find_pending && model.find_notice.is_empty());
+    wait(app, model, |m| !m.find_pending);
+    model.runtime.set_search_hook(None);
+    assert!(model.finding && model.find_content && model.frame.all.ranked);
+    assert_eq!(model.count, 0);
+    assert!(model.entry_at(0).is_none());
+    assert_eq!(model.find_notice.to_string(), "Search failed");
+    assert_eq!(model.empty_reason, model.find_notice);
+
+    model.pin_mut().set_filter_text(&QString::from("only"));
+    wait(app, model, |m| !m.filter_pending);
+    model.pin_mut().find_retry();
+    assert!(model.find_pending);
+    let revision = model.runtime.slots()["search_revision"].clone();
+    model.pin_mut().find_retry();
+    assert_eq!(model.runtime.slots()["search_revision"], revision);
+    wait(app, model, |m| !m.find_pending);
+    assert!(model.find_notice.is_empty() && model.empty_reason.is_empty());
+    assert!(model.find_content);
+    assert_eq!(model.find_needle.to_string(), "b");
+    assert_eq!(model.shown_filter.to_string(), "only");
+    assert_eq!(model.entry_at(0).unwrap().name, "only-b");
+    model.pin_mut().find_retry();
+    assert!(!model.find_pending);
+    model.pin_mut().set_filter_text(&QString::default());
+    model.pin_mut().find_clear();
+    wait(app, model, |m| m.settled && !m.frame.all.ranked);
+    assert_eq!(model.entry_at(model.cursor).unwrap().name, "only-b");
 }
 
 fn search_output_uses_latest_presentation_and_rejects_replacement(
