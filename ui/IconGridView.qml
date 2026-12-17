@@ -8,6 +8,8 @@ FocusScope {
     required property var model
     property int tileSize: Math.round(96 * Tokens.spacingScale)
     signal activated(int row)
+    signal emptyAction(string action)
+    function emptyActionPoint() { return emptyState.actionPoint() }
     signal selectionTouched()
     // Declared so every view exposes the same drag contract, even where the
     // gesture is not wired yet: a handler assigned to a missing signal stops
@@ -83,6 +85,10 @@ FocusScope {
     // Columns per row, so Up/Down move a full row rather than one tile.
     function columns() { return Math.max(1, Math.floor(grid.width / grid.cellWidth)) }
 
+    function pageDistance() {
+        return Math.max(1, Math.floor(grid.height / grid.cellHeight) - 1) * root.columns()
+    }
+
     // Rows on screen, so details are read for what is visible (RowsView).
     function reportRows() {
         if (!root.visible || !root.model || grid.count === 0) return
@@ -93,8 +99,9 @@ FocusScope {
     Timer { id: gridReport; interval: 40; onTriggered: root.reportRows() }
     onVisibleChanged: if (visible) gridReport.restart()
 
-    // Where the user was looking survives a re-sort, re-filter or live
-    // change that replaces the rows (DESIGN §2.2.1).
+    FileNameTip { id: nameTip }
+    onDragActiveChanged: if (dragActive) nameTip.dismiss()
+    // Keep the viewport on the same files after a sort, filter or live update.
     ViewportAnchor { view: grid }
 
     Rectangle {
@@ -127,7 +134,7 @@ FocusScope {
             boundsBehavior: Flickable.StopAtBounds
             keyNavigationEnabled: false
             WheelScroll { view: grid }
-            onContentYChanged: gridReport.restart()
+            onContentYChanged: { nameTip.dismiss(); gridReport.restart() }
             onHeightChanged: gridReport.restart()
             onWidthChanged: gridReport.restart()
             onCellWidthChanged: gridReport.restart()
@@ -138,9 +145,15 @@ FocusScope {
             // Fixed cell geometry for every tile. Deriving the label height
             // from the font rather than leaving it implicit keeps rows aligned
             // — a taller selected tile used to push its row out of line.
-            readonly property real labelHeight: Math.round(Tokens.fontSmall * 2.6)
-            cellWidth: root.tileSize + Tokens.spaceXl
-            cellHeight: root.tileSize + labelHeight + Tokens.spaceLg
+            FontMetrics {
+                id: labelMetrics
+                font.family: Tokens.fontFamily
+                font.pixelSize: Tokens.fontSmall
+            }
+            readonly property real labelHeight: Math.ceil(labelMetrics.height) * 2
+            readonly property real tile: Math.max(1, Math.min(root.tileSize, width - Tokens.spaceXl))
+            cellWidth: tile + Tokens.spaceXl
+            cellHeight: tile + labelHeight + Tokens.spaceLg
 
             delegate: Item {
                 id: cell
@@ -161,7 +174,10 @@ FocusScope {
                     border.color: Tokens.accent
                     radius: Tokens.radius
 
-                    HoverHandler { id: hover }
+                    HoverHandler {
+                        id: hover
+                        onHoveredChanged: nameTip.hover(fileName, hovered && !root.dragActive)
+                    }
 
                     // The folder a held drag would land in (DESIGN §6.1).
                     Rectangle {
@@ -178,8 +194,8 @@ FocusScope {
                     // sandboxed thumbnailer, never decoded in this process.
                     Rectangle {
                         id: preview
-                        width: root.tileSize - Tokens.spaceLg
-                        height: root.tileSize - Tokens.spaceLg
+                        width: Math.max(0, grid.tile - Tokens.spaceLg)
+                        height: width
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.top: parent.top
                         anchors.topMargin: Tokens.spaceSm
@@ -230,7 +246,7 @@ FocusScope {
                                 delegate: Emblem {
                                     required property string modelData
                                     kind: modelData
-                                    size: Math.round(root.tileSize * 0.24)
+                                    size: Math.round(grid.tile * 0.24)
                                 }
                             }
                         }
@@ -241,7 +257,7 @@ FocusScope {
                         anchors.top: preview.top
                         anchors.left: preview.left
                         anchors.margins: Tokens.spaceXs
-                        dot: Math.max(Math.round(Tokens.fontBody * 0.6), Math.round(root.tileSize * 0.09))
+                        dot: Math.max(Math.round(Tokens.fontBody * 0.6), Math.round(grid.tile * 0.09))
                         keys: tagKeys
                         z: 2
                     }
@@ -254,6 +270,8 @@ FocusScope {
                         anchors.right: parent.right
                         anchors.leftMargin: Tokens.spaceXs
                         anchors.rightMargin: Tokens.spaceXs
+                        id: fileName
+                        objectName: "fileName"
                         height: grid.labelHeight
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignTop
@@ -263,7 +281,8 @@ FocusScope {
                                         : (isDir ? Tokens.foregroundBright : Tokens.foreground)
                         font.family: Tokens.fontFamily
                         font.pixelSize: Tokens.fontSmall
-                        elide: Text.ElideMiddle
+                        // Qt supports multi-line elision only at the end.
+                        elide: Text.ElideRight
                         maximumLineCount: 2
                         wrapMode: Text.Wrap
                     }
@@ -364,20 +383,6 @@ FocusScope {
                 Accessible.name: name + (isDir ? ", folder" : ", file")
                 Accessible.selected: isSelected || cell.GridView.isCurrentItem
             }
-
-            Text {
-                textFormat: Text.PlainText
-                anchors.centerIn: parent
-                visible: grid.count === 0
-                // The query the rows on screen match, not one still being applied.
-                readonly property string shownQuery: (root.model && root.model.shown_filter) || ""
-                text: (root.model && root.model.empty_reason !== "") ? root.model.empty_reason
-                                  : shownQuery.length > 0 ? "No match for \"" + shownQuery + "\""
-                                                   : "This folder is empty"
-                color: Tokens.foregroundDim
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontBody
-            }
         }
 
         // Sibling of the GridView so it does not scroll with the content.
@@ -394,6 +399,14 @@ FocusScope {
             cellWidth: grid.cellWidth
             cellHeight: grid.cellHeight
             columns: root.columns()
+        }
+        EmptyState {
+            id: emptyState
+            anchors.fill: grid
+            z: 2
+            visible: grid.count === 0
+            model: root.model
+            onRequested: (action) => root.emptyAction(action)
         }
     }
 

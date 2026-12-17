@@ -23,6 +23,12 @@ SortFilterProxyModel {
     property bool filter_pending: false
     property bool selection_pending: false
     property string empty_reason: ""
+    property string empty_scope: ""
+    property bool settled: true
+    property bool finding: false
+    property bool find_pending: false
+    property string find_notice: ""
+    property string findNeedle: ""
     property string sort_field: "name"
     property bool sort_ascending: true
     property string columns_side: ""
@@ -143,6 +149,7 @@ SortFilterProxyModel {
     function preferences_refresh() { return "1" }
     function location_token() { note("location_token"); return fake.locationToken }
     function sel_contains(i) { note("sel_contains", [i]); return fake.selected.indexOf(i) >= 0 }
+    function refresh_templates() { note("refresh_templates") }
     function sel_count() { return fake.selected.length }
     function sel_only(i) {
         note("sel_only", [i])

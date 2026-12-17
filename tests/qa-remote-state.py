@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Native failed-location retry and deferred tag-dot regressions on private FUSE.
+"""Native remote listing, cancellation, retry and deferred tags on private FUSE.
 
-The fixture serves two synthetic text files, an injected listing failure and
-held tag metadata. It opens no network connection and drives only its own
+The fixture serves synthetic text files, an injected listing failure and
+held requests. It opens no network connection and drives only its own
 headless compositor. Screenshots and logs stay in a fresh external directory.
 """
 import argparse
@@ -44,23 +44,50 @@ static int state_is(const char *wanted) {
 }
 static int attrs(const char *path, struct stat *st, struct fuse_file_info *fi) {
     (void)fi;
+    unsigned report;
+    int end = 0;
     memset(st, 0, sizeof(*st));
     st->st_uid = getuid(); st->st_gid = getgid();
     st->st_mtime = st->st_ctime = 1700000000;
-    if (!strcmp(path, "/")) {
-        st->st_mode = S_IFDIR | 0700; st->st_nlink = 2; st->st_ino = 1;
+    if (!strcmp(path, "/") || !strcmp(path, "/Waiting")) {
+        st->st_mode = S_IFDIR | 0700; st->st_nlink = 2;
+        st->st_ino = !strcmp(path, "/") ? 1 : 9000;
     } else if (!strcmp(path, "/a-tagged.txt") || !strcmp(path, "/z-plain.txt")) {
         st->st_mode = S_IFREG | 0600; st->st_nlink = 1;
         st->st_ino = !strcmp(path, "/a-tagged.txt") ? 2 : 3;
         st->st_size = 8;
+    } else if (sscanf(path, "/Field report %5u.txt%n", &report, &end) == 1
+               && end && !path[end] && report < 8192) {
+        st->st_mode = S_IFREG | 0600; st->st_nlink = 1;
+        st->st_ino = 4 + report; st->st_size = 8;
     } else return -ENOENT;
     return 0;
 }
 static int listing(const char *path, void *buf, fuse_fill_dir_t fill, off_t off,
                    struct fuse_file_info *fi, enum fuse_readdir_flags flags) {
     (void)off; (void)fi; (void)flags;
+    if (!strcmp(path, "/Waiting") && state_is("hold-list")) {
+        FILE *f = fopen(control, "w");
+        if (!f) return -EIO;
+        fputs("blocked", f);
+        fclose(f);
+        while (state_is("blocked")) usleep(10000);
+        return 0;
+    }
     if (strcmp(path, "/")) return -ENOENT;
     if (state_is("fail")) return -EACCES;
+    if (state_is("many")) {
+        struct stat st;
+        (void)attrs("/", &st, NULL);
+        if (fill(buf, ".", &st, 0, 0) || fill(buf, "..", &st, 0, 0)) return 0;
+        for (int i = 0; i < 8192; i++) {
+            char name[64];
+            snprintf(name, sizeof(name), "/Field report %05d.txt", i);
+            (void)attrs(name, &st, NULL);
+            if (fill(buf, name + 1, &st, 0, 0)) break;
+        }
+        return 0;
+    }
     const char *names[] = {".", "..", "a-tagged.txt", "z-plain.txt"};
     for (int i = 0; i < 4; i++) {
         struct stat st;
@@ -225,6 +252,9 @@ def exercise(binary, out, flags):
         wait(lambda: state().get("model", {}).get("location") == str(mount) and state()["model"]["settled"], "failed remote request")
         failed = state()
         check(failed["model"]["count"] == 0 and bool(failed["emptyReason"]), "failed remote listing shows an error instead of empty-folder text")
+        check(failed["emptyReason"] == "You don't have permission to open this folder",
+              "permission failure has the same plain-language explanation as a local folder")
+        time.sleep(.25)
         run(["grim", str(out / "failed-location.png")])
         control.write_text("ok")
         navigate(mount)
@@ -268,6 +298,43 @@ def exercise(binary, out, flags):
         check(after["model"]["generation"] == before["model"]["generation"] and after["view"] == before["view"] == "grid"
               and after["listScroll"] == before["listScroll"] and after["rowPoints"] == before["rowPoints"],
               "tag update needs no navigation, scroll, sort or delegate repositioning")
+
+        navigate(home / "Documents")
+        wait(lambda: state().get("model", {}).get("location") == str(home / "Documents") and state()["model"]["settled"], "leave tagged folder")
+        control.write_text("many")
+        navigate(mount)
+        wait(lambda: state().get("model", {}).get("location") == str(mount) and state()["model"]["settled"], "large remote request")
+        large = state()
+        check(large["model"]["count"] == 8192 and large["model"]["cursor_name"] == "Field report 00000.txt" and not large["emptyReason"],
+              "a healthy remote folder with more than a pipe of names opens in full")
+        time.sleep(.4)
+        run(["grim", str(out / "large-remote.png")])
+
+        navigate(home / "Documents")
+        wait(lambda: state().get("model", {}).get("location") == str(home / "Documents") and state()["model"]["settled"], "leave large folder")
+        control.write_text("hold-list")
+        navigate(mount / "Waiting")
+        wait(lambda: control.read_text() == "blocked", "probe reached held directory")
+        navigate(home / "Documents")
+        wait(lambda: state().get("model", {}).get("location") == str(home / "Documents") and state()["model"]["settled"], "return to local folder")
+        until = time.monotonic() + 1.5
+        while state()["model"]["projection"]["slots"]["risky_running"] and time.monotonic() < until:
+            time.sleep(.025)
+        returned = state()
+        check(not returned["model"]["projection"]["slots"]["risky_running"] and control.read_text() == "blocked",
+              "leaving a held remote listing frees the remote worker before the deadline")
+        check(returned["model"]["count"] == 2 and not returned["emptyReason"] and not returned["notice"],
+              "the cancelled request leaves no error on the new folder")
+        # A different directory on the mount is still responsive. Linux
+        # may serialize two reads of the very same FUSE directory.
+        navigate(mount)
+        time.sleep(.8)
+        again = state()
+        check(again["model"]["location"] == str(mount) and again["model"]["settled"]
+              and again["model"]["count"] == 2 and not again["emptyReason"] and control.read_text() == "blocked",
+              "a fresh remote listing can settle while the previous read is held")
+        run(["grim", str(out / "remote-return.png")])
+        control.write_text("ok")
         errors = [line for line in (out / "gust.log").read_text().splitlines()
                   if re.search(r"ReferenceError|TypeError|Binding loop|Cannot assign|is not a function|QML creation FAILED", line)]
         (out / "qml-warnings.txt").write_text("\n".join(errors))

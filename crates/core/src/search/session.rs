@@ -1,5 +1,5 @@
 //! Resumable, bounded, worker-owned filename/tag retrieval.
-use super::{match_score, SearchHit, SearchScope};
+use super::{PreparedQuery, SearchHit, SearchScope};
 use crate::{
     entry::{EntryKind, Metadata},
     lister::CancelToken,
@@ -128,6 +128,8 @@ pub struct SearchIssue {
 #[derive(Debug, Clone, Default)]
 pub struct SearchStats {
     pub visited: usize,
+    /// Candidates admitted to the bounded cache, including those released
+    /// immediately during a final pass.
     pub cached: usize,
     pub path_bytes: usize,
     pub hidden: usize,
@@ -201,6 +203,7 @@ impl DirectoryId {
         })
     }
 }
+#[derive(Clone)]
 struct Candidate {
     path: PathBuf,
     depth: usize,
@@ -306,6 +309,7 @@ pub struct SearchSession {
     scope: SearchScope,
     options: SearchOptions,
     query: SearchQuery,
+    name_query: PreparedQuery,
     generation: u64,
     candidates: Vec<Candidate>,
     replay: usize,
@@ -327,6 +331,7 @@ impl SearchSession {
             scope,
             options,
             query: SearchQuery::default(),
+            name_query: PreparedQuery::new(""),
             generation: 0,
             candidates: Vec::new(),
             replay: 0,
@@ -344,6 +349,7 @@ impl SearchSession {
         }
     }
     pub fn set_query(&mut self, query: SearchQuery) {
+        self.name_query = PreparedQuery::new(&query.name);
         self.query = query;
         self.refresh();
     }
@@ -477,15 +483,12 @@ impl SearchSession {
             self.restrict_device(),
         )
     }
-    fn evaluate(&mut self, index: usize, on_hit: &mut impl FnMut(&SearchHit)) {
-        let c = &self.candidates[index];
-        let Some(score) = match_score(&self.query.name, c.path.file_name().unwrap_or_default())
-        else {
-            return;
-        };
-        let path = c.path.clone();
-        let depth = c.depth;
-        let parent_id = c.parent_id;
+    fn evaluate(&mut self, candidate: Candidate, score: u32, on_hit: &mut impl FnMut(&SearchHit)) {
+        let Candidate {
+            path,
+            depth,
+            parent_id,
+        } = candidate;
         let object = match self.resolve_candidate(&path, parent_id) {
             Ok(object) => object,
             Err(e) => {
@@ -644,14 +647,41 @@ impl SearchSession {
         &mut self,
         entry_budget: usize,
         cancel: &CancelToken,
-        mut on_hit: impl FnMut(&SearchHit),
+        on_hit: impl FnMut(&SearchHit),
     ) -> SearchReport {
+        self.scan(entry_budget, cancel, true, on_hit);
+        self.snapshot()
+    }
+
+    /// Complete a bounded walk for a consumer that only needs the final rows.
+    /// Cancellation is still checked for every entry, including cached paths.
+    pub fn finish(mut self, cancel: &CancelToken) -> SearchProjection {
+        self.scan(usize::MAX, cancel, false, |_| {});
+        self.project_hits(cancel)
+    }
+
+    pub(super) fn finish_report(
+        mut self,
+        cancel: &CancelToken,
+        on_hit: impl FnMut(&SearchHit),
+    ) -> SearchReport {
+        self.scan(usize::MAX, cancel, false, on_hit);
+        self.snapshot()
+    }
+
+    fn scan(
+        &mut self,
+        entry_budget: usize,
+        cancel: &CancelToken,
+        retain_candidates: bool,
+        mut on_hit: impl FnMut(&SearchHit),
+    ) {
         if cancel.is_cancelled() {
             self.cancelled = true;
-            return self.snapshot();
+            return;
         }
         if self.cancelled || self.result_limited {
-            return self.snapshot();
+            return;
         }
         if !self.started {
             self.start();
@@ -662,9 +692,12 @@ impl SearchSession {
                 break;
             }
             if self.replay < self.candidates.len() {
-                let i = self.replay;
+                let candidate = &self.candidates[self.replay];
                 self.replay += 1;
-                self.evaluate(i, &mut on_hit);
+                let name = candidate.path.file_name().unwrap_or_default();
+                if let Some(score) = self.name_query.match_score(name) {
+                    self.evaluate(candidate.clone(), score, &mut on_hit);
+                }
             } else {
                 if self.walk_state != SearchState::Running {
                     break;
@@ -675,7 +708,6 @@ impl SearchSession {
                 };
                 let depth = dir.depth;
                 let parent_id = dir.id;
-                let parent = dir.path.clone();
                 let next = dir.entries.next();
                 let Some(next) = next else {
                     self.stack.pop();
@@ -689,6 +721,7 @@ impl SearchSession {
                 let entry = match next {
                     Ok(entry) => entry,
                     Err(e) => {
+                        let parent = dir.path.clone();
                         self.issue(parent, "read_dir_entry", e);
                         continue;
                     }
@@ -698,9 +731,9 @@ impl SearchSession {
                     self.stats.hidden += 1;
                     continue;
                 }
-                let path = parent.join(&name);
+                let path = dir.path.join(&name);
                 let bytes = path.as_os_str().as_bytes().len();
-                let limit = if self.candidates.len() >= self.options.max_candidates {
+                let limit = if self.stats.cached >= self.options.max_candidates {
                     Some(SearchLimit::CachedCandidates)
                 } else if bytes
                     > self
@@ -717,14 +750,16 @@ impl SearchSession {
                     break;
                 }
                 self.stats.path_bytes += bytes;
-                self.candidates.push(Candidate {
-                    path: path.clone(),
+                self.stats.cached += 1;
+                let candidate = Candidate {
+                    path,
                     depth,
                     parent_id,
-                });
-                self.stats.cached = self.candidates.len();
-                self.replay += 1;
-                self.evaluate(self.candidates.len() - 1, &mut on_hit);
+                };
+                if let Some(score) = self.name_query.match_score(&name) {
+                    self.evaluate(candidate.clone(), score, &mut on_hit);
+                }
+                let path = &candidate.path;
                 match entry.file_type() {
                     Ok(ft) if ft.is_dir() && self.scope.recursive => {
                         if depth + 1 >= self.scope.max_depth {
@@ -737,10 +772,9 @@ impl SearchSession {
                             } else {
                                 None
                             };
-                            let child =
-                                self.validated_parent(&path, parent_id).and_then(|parent| {
-                                    Directory::open(path.clone(), depth + 1, Some(&parent), device)
-                                });
+                            let child = self.validated_parent(path, parent_id).and_then(|parent| {
+                                Directory::open(path.clone(), depth + 1, Some(&parent), device)
+                            });
                             match child {
                                 Ok(dir)
                                     if self.options.skip_generated
@@ -752,19 +786,22 @@ impl SearchSession {
                                 Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
                                     self.stats.device_pruned += 1
                                 }
-                                Err(e) => self.issue(path, "read_dir", e),
+                                Err(e) => self.issue(path.clone(), "read_dir", e),
                             }
                         }
                     }
                     Ok(_) => {}
-                    Err(e) => self.issue(path, "file_type", e),
+                    Err(e) => self.issue(path.clone(), "file_type", e),
+                }
+                if retain_candidates {
+                    self.candidates.push(candidate);
+                    self.replay += 1;
                 }
             }
             if self.result_limited {
                 break;
             }
         }
-        self.snapshot()
     }
     fn ranked_hits(&self) -> Vec<&(SearchHit, usize, SearchEntry)> {
         let mut hits: Vec<_> = self.hits.iter().collect();
@@ -779,7 +816,7 @@ impl SearchSession {
     /// Pure projection of data captured during safe evaluation: never reopens paths.
     /// Consumers build rows from relative_path/kind/metadata, without fill_metadata.
     pub fn project_hits(&self, cancel: &CancelToken) -> SearchProjection {
-        let mut report = self.snapshot();
+        let mut report = self.report();
         if cancel.is_cancelled() || self.cancelled {
             report.state = SearchState::Cancelled;
             report.hits.clear();
@@ -788,8 +825,8 @@ impl SearchSession {
                 entries: Vec::new(),
             };
         }
-        let mut entries = Vec::new();
-        for (_, _, entry) in self.ranked_hits() {
+        let mut entries = Vec::with_capacity(self.hits.len());
+        for (hit, _, entry) in self.ranked_hits() {
             if cancel.is_cancelled() {
                 report.state = SearchState::Cancelled;
                 report.hits.clear();
@@ -811,12 +848,19 @@ impl SearchSession {
                     report.state = SearchState::Partial;
                 }
             }
+            report.hits.push(hit.clone());
             entries.push(entry.clone());
         }
         SearchProjection { report, entries }
     }
     pub fn snapshot(&self) -> SearchReport {
-        let hits = self.ranked_hits();
+        let mut report = self.report();
+        report
+            .hits
+            .extend(self.ranked_hits().into_iter().map(|(h, _, _)| h.clone()));
+        report
+    }
+    fn report(&self) -> SearchReport {
         let state = if self.cancelled {
             SearchState::Cancelled
         } else if self.result_limited {
@@ -832,7 +876,7 @@ impl SearchSession {
         };
         SearchReport {
             generation: self.generation,
-            hits: hits.into_iter().map(|(h, _, _)| h.clone()).collect(),
+            hits: Vec::with_capacity(self.hits.len()),
             state,
             stats: self.stats.clone(),
             issues: self.issues.iter().map(|(issue, _)| issue.clone()).collect(),

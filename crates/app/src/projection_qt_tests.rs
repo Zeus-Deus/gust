@@ -314,6 +314,8 @@ fn actual_qt_navigation_layout_persistent_mapping_metadata_and_hold() {
     equal_viewport_filter_measures_new_folders(app, &mut model, &fixture);
     publication_attribution_reenters_qt(app, &fixture);
     marks_do_not_reset_or_layout(app, &mut model, &fixture);
+    search_rows_and_return_target_belong_to_their_query(app, &mut model, &fixture);
+    failed_search_releases_the_pane_without_exposing_old_rows(app, &mut model, &fixture);
     search_output_uses_latest_presentation_and_rejects_replacement(app, &mut model, &fixture);
     search_survives_automatic_origin_relist_and_job_completion(app, &mut model, &fixture);
     bounded_cache_renewal_and_cancelled_publications(app, &mut model, &fixture);
@@ -729,6 +731,170 @@ impl SearchGate {
         self.ready.notify_all();
     }
 }
+fn search_rows_and_return_target_belong_to_their_query(
+    app: &QCoreApplication,
+    model: &mut cxx::UniquePtr<qobject::DirModel>,
+    fixture: &Fixture,
+) {
+    let root = fixture.0.join("search-facts");
+    let raw = std::ffi::OsString::from_vec(b"match-\xff.txt".to_vec());
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::write(root.join("sub").join(&raw), b"inside").unwrap();
+    std::fs::write(root.join("return-here"), b"different").unwrap();
+    std::os::unix::fs::symlink(&root, root.join("match-link")).unwrap();
+    model.pin_mut().navigate_path(root.clone());
+    wait(app, model, |m| {
+        m.settled && m.key == LocationKey::local(&root)
+    });
+    let row = (0..model.count)
+        .find(|&r| model.entry_at(r).unwrap().name == "return-here")
+        .unwrap();
+    model.pin_mut().focus_row(row);
+    let gate = std::sync::Arc::new(SearchGate::default());
+    let blocked = gate.clone();
+    model
+        .runtime
+        .set_search_hook(Some(std::sync::Arc::new(move || blocked.block())));
+    model.pin_mut().find_start(QString::from("match"));
+    wait(app, model, |_| {
+        gate.entered.load(std::sync::atomic::Ordering::Acquire)
+    });
+    assert!(model.find_pending && !model.find_content);
+    // The walker is done. Publishing must not read the new object at this path.
+    std::fs::rename(root.join("sub"), root.join("saved")).unwrap();
+    std::fs::create_dir_all(root.join("sub").join(&raw)).unwrap();
+    gate.release();
+    model.runtime.set_search_hook(None);
+    wait(app, model, |m| m.frame.all.ranked && !m.find_pending);
+    assert_eq!(model.count, 2);
+    let link = model.entry_at(0).unwrap();
+    assert_eq!(link.kind, EntryKind::Symlink);
+    assert_eq!(link.meta.unwrap().link_ok, None);
+    let file = model.entry_at(1).unwrap();
+    assert_eq!(file.name, Path::new("sub").join(&raw).as_os_str());
+    assert_eq!(file.kind, EntryKind::File);
+    assert_eq!(file.meta.unwrap().size, 6);
+    model.pin_mut().find_clear();
+    wait(app, model, |m| m.settled && !m.frame.all.ranked);
+    assert_eq!(model.entry_at(model.cursor).unwrap().name, "return-here");
+    model.pin_mut().grep_start(QString::from("inside"));
+    wait(app, model, |m| m.finding && !m.find_pending);
+    assert!(model.find_content);
+    assert_eq!(model.count, 1);
+    model.pin_mut().find_clear();
+    wait(app, model, |m| m.settled && !m.frame.all.ranked);
+    assert_eq!(model.entry_at(model.cursor).unwrap().name, "return-here");
+
+    let nested = root.join("saved/.drafts");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(nested.join("private.txt"), b"winter").unwrap();
+    std::fs::write(root.join(".private.txt"), b"winter").unwrap();
+    if model.show_hidden {
+        model.pin_mut().toggle_hidden();
+    }
+    for content in [false, true] {
+        if content {
+            model.pin_mut().grep_start(QString::from("winter"));
+        } else {
+            model.pin_mut().find_start(QString::from("private"));
+        }
+        wait(app, model, |m| m.finding && !m.find_pending);
+        assert_eq!(model.count, 0);
+        model.pin_mut().toggle_hidden();
+        wait(app, model, |m| !m.find_pending && !m.filter_pending);
+        assert_eq!(model.count, 2);
+        assert_eq!(model.find_content, content);
+        model.pin_mut().set_filter_text(&QString::from("saved"));
+        wait(app, model, |m| !m.filter_pending);
+        assert_eq!(model.count, 1);
+        model.pin_mut().toggle_hidden();
+        wait(app, model, |m| !m.find_pending && !m.filter_pending);
+        assert_eq!(model.count, 0);
+        assert_eq!(model.filter.to_string(), "saved");
+        model.pin_mut().set_filter_text(&QString::default());
+        model.pin_mut().find_clear();
+        wait(app, model, |m| {
+            m.settled && !m.frame.all.ranked && !m.filter_pending
+        });
+        assert_eq!(model.entry_at(model.cursor).unwrap().name, "return-here");
+    }
+
+    std::fs::create_dir_all(root.join("a/b/c/d/e/f/g/h")).unwrap();
+    model.pin_mut().find_start(QString::from("return-here"));
+    wait(app, model, |m| m.finding && !m.find_pending);
+    assert_eq!(model.count, 1);
+    assert_eq!(model.find_notice.to_string(), "Deeper folders were skipped");
+    assert!(model
+        .status
+        .to_string()
+        .ends_with(" · Deeper folders were skipped"));
+    for (filter, count) in [("here", 1), ("absent", 0)] {
+        model.pin_mut().set_filter_text(&QString::from(filter));
+        wait(app, model, |m| !m.filter_pending);
+        assert_eq!(model.count, count);
+        assert_eq!(
+            model.status.to_string(),
+            format!("{count} of 1 · Deeper folders were skipped")
+        );
+    }
+    model.pin_mut().find_start(QString::from("missing"));
+    wait(app, model, |m| m.finding && !m.find_pending);
+    assert_eq!(model.count, 0);
+    assert!(model.find_notice.to_string().contains("Deeper"));
+    assert_eq!(model.status.to_string(), "Search incomplete");
+    model.pin_mut().reload_all();
+    wait(app, model, |m| m.settled && !m.frame.all.ranked);
+    assert!(!model.finding && !model.find_pending && model.find_notice.is_empty());
+    assert!(model.find_origin.is_none() && model.find_return.is_none());
+}
+
+fn failed_search_releases_the_pane_without_exposing_old_rows(
+    app: &QCoreApplication,
+    model: &mut cxx::UniquePtr<qobject::DirModel>,
+    fixture: &Fixture,
+) {
+    let root = fixture.0.join("b");
+    model.pin_mut().navigate_path(root.clone());
+    wait(app, model, |m| {
+        m.settled && m.key == LocationKey::local(&root)
+    });
+    model.pin_mut().find_start(QString::from("only"));
+    wait(app, model, |m| m.finding && !m.find_pending);
+    assert_eq!(model.count, 1);
+    model.runtime.set_search_hook(Some(std::sync::Arc::new(|| {
+        panic!("controlled search failure")
+    })));
+    model.pin_mut().grep_start(QString::from("b"));
+    assert!(model.find_pending && model.find_notice.is_empty());
+    wait(app, model, |m| !m.find_pending);
+    model.runtime.set_search_hook(None);
+    assert!(model.finding && model.find_content && model.frame.all.ranked);
+    assert_eq!(model.count, 0);
+    assert!(model.entry_at(0).is_none());
+    assert_eq!(model.find_notice.to_string(), "Search failed");
+    assert_eq!(model.empty_reason, model.find_notice);
+
+    model.pin_mut().set_filter_text(&QString::from("only"));
+    wait(app, model, |m| !m.filter_pending);
+    model.pin_mut().find_retry();
+    assert!(model.find_pending);
+    let revision = model.runtime.slots()["search_revision"].clone();
+    model.pin_mut().find_retry();
+    assert_eq!(model.runtime.slots()["search_revision"], revision);
+    wait(app, model, |m| !m.find_pending);
+    assert!(model.find_notice.is_empty() && model.empty_reason.is_empty());
+    assert!(model.find_content);
+    assert_eq!(model.find_needle.to_string(), "b");
+    assert_eq!(model.shown_filter.to_string(), "only");
+    assert_eq!(model.entry_at(0).unwrap().name, "only-b");
+    model.pin_mut().find_retry();
+    assert!(!model.find_pending);
+    model.pin_mut().set_filter_text(&QString::default());
+    model.pin_mut().find_clear();
+    wait(app, model, |m| m.settled && !m.frame.all.ranked);
+    assert_eq!(model.entry_at(model.cursor).unwrap().name, "only-b");
+}
+
 fn search_output_uses_latest_presentation_and_rejects_replacement(
     app: &QCoreApplication,
     model: &mut cxx::UniquePtr<qobject::DirModel>,
@@ -832,6 +998,8 @@ fn search_output_uses_latest_presentation_and_rejects_replacement(
             m.settled && m.key.as_path() == Some(fixture.0.join("b").as_path())
         });
         assert!(!model.frame.all.ranked);
+        assert!(!model.finding && !model.find_pending && model.find_needle.is_empty());
+        assert!(model.find_origin.is_none() && model.find_return.is_none());
         assert_eq!(model.count, 1);
     }
 }

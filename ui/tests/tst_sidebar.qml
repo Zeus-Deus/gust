@@ -37,7 +37,7 @@ TestCase {
         sidebar.bookmarks = [{label: "Documents", path: "/home/test/Documents", exists: true},
                              {label: "Projects", path: "/home/test/Projects", exists: true}]
         sidebar.devices = [{name: "USB", label: "USB", state: "mounted", path: "/dev/test-usb",
-                            mountPoint: "/media/usb", mounted: true}]
+                            mountPoint: "/media/usb", mounted: true, revision: 42}]
         sidebar.remotePlaces = [{name: "test-server", kind: "ssh", path: "/run/gust/test-server", lost: false},
                                 {name: "nested", kind: "ssh", path: "/run/gust/test-server/nested", lost: false}]
         // Let repeaters and the rail layout settle before using click coordinates.
@@ -49,6 +49,18 @@ TestCase {
     }
 
     function row(key) { return findChild(sidebar, "sidebar:" + key) }
+    function test_remote_action_wraps_without_covering_the_heading() {
+        const label = findChild(sidebar, "sidebarRemoteHeading")
+        const button = findChild(sidebar, "sidebarConnect")
+        const wide = test.width
+        try {
+            verify(label.x + label.width < button.x)
+            test.width = label.width + button.width
+            tryVerify(() => button.y >= label.height)
+            verify(button.x >= 0 && button.x + button.width <= test.width)
+        } finally { test.width = wide }
+    }
+
     function selected(key) {
         compare(sidebar.currentKey, key)
         const item = row(key)
@@ -100,7 +112,7 @@ TestCase {
         mouseClick(sidebar, point[0], point[1])
         compare(deviceSpy.count, 1)
         compare(deviceSpy.signalArguments[0][0], "/dev/test-usb")
-        compare(deviceSpy.signalArguments[0][1], true)
+        compare(deviceSpy.signalArguments[0][1], 42, "opening is bound to the displayed device revision")
         firstTab.location = "/media/usb"
         selected("device:0")
         firstTab.location = "/media/usb/photos"

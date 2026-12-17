@@ -36,9 +36,30 @@ TestCase {
 
     function init() {
         test.presses = 0
+        button.visible = true
+        button.showLabel = false
         button.available = true
         mouseMove(test, 10, 150)
         wait(20)
+    }
+
+    function test_hidden_actions_keep_their_measured_width() {
+        const iconOnly = button.width
+        button.showLabel = true
+        const labelled = button.width
+        verify(labelled > iconOnly)
+        button.visible = false
+        compare(button.width, labelled, "overflow layout must not depend on which controls are hidden")
+    }
+
+    function test_tip_text_only_exists_while_needed() {
+        verify(!findChild(tip(), "buttonTipText"))
+        mouseMove(button, button.width / 2, button.height / 2)
+        tryCompare(tip(), "visible", true, 2000)
+        compare(findChild(tip(), "buttonTipText").text, "Search  Ctrl+F")
+        button.visible = false
+        tryCompare(tip(), "visible", false)
+        tryVerify(() => !findChild(tip(), "buttonTipText"))
     }
 
     function test_a_click_acts_once() {

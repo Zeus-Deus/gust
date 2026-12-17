@@ -341,31 +341,164 @@ Item {
             compare(editor.selectionEnd, 3)
         }
 
-        // --- empty-list text follows the rows on screen ----------------------
-        function emptyText(item) {
-            const stack = [item]
-            while (stack.length) {
-                const it = stack.pop()
-                if (it.text !== undefined && typeof it.text === "string"
-                        && (it.text.indexOf("No match") === 0 || it.text === "This folder is empty")
-                        && it.visible)
-                    return it.text
-                for (const c of it.children) stack.push(c)
-                if (it.contentItem) for (const c of it.contentItem.children) stack.push(c)
+        function test_page_matches_viewport_data() { return views() }
+        function test_page_matches_viewport(data) {
+            const s = setup(data, 500, 0)
+            for (const height of [600, 240, 80]) {
+                s.view.height = height
+                settle(s.list)
+                const grid = data.tag === "grid"
+                const stride = grid ? Math.max(1, Math.floor(s.list.width / s.list.cellWidth)) : 1
+                const visible = Math.floor(s.list.height / (grid ? s.list.cellHeight : Tokens.rowHeight))
+                compare(s.view.pageDistance(), Math.max(1, visible - 1) * stride)
             }
-            return ""
         }
-        function test_empty_text_uses_shown_filter_data() {
-            return views().filter(v => v.tag !== "columns")
+
+        function test_truncated_filename_disclosure_data() { return views() }
+        function test_truncated_filename_disclosure(data) {
+            const s = setup(data, 100, 0)
+            const full = "<b>Report</b> " + "very long ".repeat(10) + ".txt"
+            s.fake.model.setProperty(0, "name", full)
+            const item = s.list.itemAtIndex(0)
+            const label = findChild(item, "fileName")
+            const tip = findChild(s.view, "fileNameTip")
+            tryVerify(() => label.truncated)
+            mouseMove(top, 800, 600)
+            mouseMove(label, label.width / 2, label.height / 2)
+            verify(!tip.visible, "moving across the list must not flash a tip")
+            tryCompare(tip, "visible", true, 1500)
+            compare(tip.children[0].textFormat, Text.PlainText)
+            compare(tip.children[0].text.replace(/\u200b/g, ""), full)
+            verify(tip.x >= 0 && tip.x + tip.width <= s.view.width + 1)
+            verify(tip.y >= 0 && tip.y + tip.height <= s.view.height + 1)
+            scrollTo(s.list, 80, 0)
+            verify(!tip.visible, "the old name cannot follow the reused delegate")
         }
+
+        function test_grid_uses_two_measured_lines() {
+            const s = setup(views()[1], 12, 0)
+            const label = findChild(s.list.itemAtIndex(0), "fileName")
+            try {
+                for (const zoom of [1, 1.5]) {
+                    Tokens.zoom = zoom
+                    s.fake.model.setProperty(0, "name", "Camera originals")
+                    tryCompare(label, "lineCount", 2)
+                    verify(!label.truncated)
+                    s.fake.model.setProperty(0, "name", "Long filename ".repeat(10))
+                    tryVerify(() => label.truncated)
+                    compare(label.lineCount, 2)
+                    compare(label.elide, Text.ElideRight)
+                    verify(label.contentHeight <= label.height)
+                }
+                s.view.tileSize = 240
+                s.view.width = 170
+                settle(s.list)
+                verify(s.list.cellWidth <= s.list.width)
+                compare(s.view.columns(), 1)
+            } finally { Tokens.zoom = 1 }
+        }
+
+        function test_rows_keep_long_names_and_badges_out_of_metadata() {
+            const s = setup(views()[0], 1, 0)
+            s.fake.model.set(0, { name: "Long name ".repeat(20) + ".pdf", tagKeys: "orange,blue",
+                                 emblems: "broken-link", isSymlink: true, linkOk: false, clipMark: "copy",
+                                 typeText: "document", sizeText: "999.9 MB", modifiedText: "30/12/2026" })
+            try {
+                for (const zoom of [1, 1.5]) {
+                    Tokens.zoom = zoom
+                    for (const width of [960, 460, 340, 170]) {
+                        s.view.width = width
+                        settle(s.list)
+                        const row = s.list.itemAtIndex(0)
+                        const cell = findChild(row, "nameCell")
+                        const name = findChild(row, "fileName")
+                        const badges = findChild(row, "nameBadges")
+                        tryVerify(() => name.truncated && name.width > 0 && name.width < cell.width)
+                        tryVerify(() => name.mapToItem(cell, name.width, 0).x <= cell.width)
+                        if (width === 960) verify(badges.visible)
+                        if (badges.visible)
+                            tryVerify(() => badges.mapToItem(cell, badges.width, 0).x <= cell.width)
+                        let edge = cell.x + cell.width
+                        for (const part of ["kindCell", "sizeCell", "modCell"]) {
+                            const label = findChild(row, part)
+                            if (width === 960) verify(label.visible, part)
+                            if (width === 170) verify(!label.visible, part)
+                            if (!label.visible) continue
+                            tryVerify(() => !label.truncated, 1000, part + " must track zoom")
+                            tryVerify(() => label.x >= edge)
+                            edge = label.x + label.width
+                        }
+                        fuzzyCompare(edge + Tokens.rowPaddingX * 2, row.width, 1)
+                    }
+                }
+            } finally { Tokens.zoom = 1 }
+        }
+
+        // --- empty-list text follows the rows on screen ----------------------
+        function test_empty_text_uses_shown_filter_data() { return views() }
         function test_empty_text_uses_shown_filter(data) {
             const s = setup(data, 0, 0)
+            const message = findChild(s.view, "emptyMessage")
+            const button = findChild(s.view, "emptyAction")
+            verify(message && message.visible)
+            compare(message.Accessible.role, Accessible.StaticText)
+            compare(message.Accessible.name, message.text)
+            verify(button && button.visible)
+            const actions = []
+            s.view.emptyAction.connect(a => actions.push(a))
+            function click(action) {
+                tryVerify(() => button.visible && button.width > 0)
+                waitForPolish(s.view)
+                mouseClick(button)
+                compare(actions.pop(), action)
+            }
+
             s.fake.filter = "newer"
             s.fake.shown_filter = "older"
-            compare(emptyText(s.view), "No match for \"older\"")
+            compare(message.text, 'No match for "older"')
+            click("clear-filter")
             s.fake.shown_filter = ""
-            compare(emptyText(s.view), "This folder is empty",
+            compare(message.text, "This folder is empty",
                     "a query still being applied is not what the rows match")
+            click("new-folder")
+
+            s.fake.settled = false
+            compare(message.text, "Loading…")
+            verify(!button.visible)
+            s.fake.settled = true
+            s.fake.empty_reason = "Permission denied"
+            compare(message.text, "Permission denied")
+            click("reload")
+            s.fake.empty_reason = ""
+            s.fake.empty_scope = "hidden"
+            compare(message.text, "This folder contains only hidden items")
+            click("toggle-hidden")
+            s.fake.empty_scope = "file-type"
+            compare(message.text, "No files match this file type")
+            verify(!button.visible)
+            s.fake.empty_scope = ""
+            s.fake.finding = true
+            s.fake.find_pending = true
+            compare(message.text, "Searching…")
+            verify(!button.visible)
+            s.fake.findNeedle = "<b>glacier</b>"
+            s.fake.find_pending = false
+            compare(message.text, 'No matches for "<b>glacier</b>"')
+            compare(message.Accessible.name, message.text)
+            compare(message.textFormat, Text.PlainText)
+            click("close-search")
+            s.fake.find_notice = "Deeper folders were skipped"
+            compare(message.text, s.fake.find_notice)
+            click("close-search")
+            s.fake.find_notice = "Search failed"
+            s.fake.empty_reason = s.fake.find_notice
+            compare(message.text, s.fake.find_notice)
+            compare(button.Accessible.name, "Try again")
+            click("retry-search")
+            s.fake.empty_reason = ""
+            s.fake.publish(makeRows(4, "a"), 0, 0, {})
+            settle(s.list)
+            compare(s.view.emptyActionPoint(), null)
         }
 
         // --- Columns: byte tokens and the response revision -----------------

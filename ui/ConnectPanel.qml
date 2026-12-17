@@ -572,7 +572,9 @@ Item {
             anchors.margins: Tokens.spaceSm
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            model: root.rows
+            // Discovery continues while closed. Only build the buttons
+            // and labels for a snapshot when someone can see them.
+            model: root.open ? root.rows : []
             currentIndex: root.current
             delegate: Rectangle {
                 id: row

@@ -1,6 +1,6 @@
 //! Every installed Omarchy theme, as Gust loads it, meets the contrast
-//! minimums: primary text >= 4.5:1 and secondary text >= 3:1 on the
-//! background. Also the fallback palette, which needs no Omarchy.
+//! minimums for normal-sized text on all four base surfaces.
+//! Also the fallback palette, which needs no Omarchy.
 
 use gust_core::theme::{
     contrast_ratio, installed_themes, load_from_theme_dir, Tokens, MIN_PRIMARY_CONTRAST,

@@ -76,6 +76,68 @@ fn wait_retired(runtime: &Runtime) {
 }
 
 #[test]
+fn shared_order_and_inverse_map_follow_raw_names_across_filters_and_relists() {
+    use std::os::unix::ffi::OsStringExt;
+    let names = [
+        "item10".into(),
+        "item2".into(),
+        ".hidden".into(),
+        OsString::from_vec(vec![0xff]),
+        OsString::from_vec(vec![0xfe]),
+    ];
+    let old = entries(&names, "/old", 1);
+    let mut previous = Frame::empty(LocationKey::local("/old"));
+    let mut fresh = names.to_vec();
+    fresh.remove(0);
+    fresh.reverse();
+    fresh.push("new".into());
+    let new = entries(&fresh, "/old", 2);
+    for (revision, backing, query, hidden, shared) in [
+        (1, &old, "", true, true),
+        (2, &old, "", false, false),
+        (3, &old, "item", false, false),
+        (4, &old, "", true, true),
+        (5, &new, "", false, false),
+        (6, &new, "", true, true),
+    ] {
+        let mut req = request(revision, query);
+        req.hidden = hidden;
+        let next = prepare(
+            &previous,
+            backing.clone(),
+            &req,
+            None,
+            None,
+            &mut Retirement::default(),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(Arc::ptr_eq(&next.order, &next.visible), shared);
+        let visible = projection::filter_indices(
+            backing,
+            &next.order,
+            &PreparedQuery::new(query),
+            hidden,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(*next.visible, visible);
+        let oracle = projection::map_visible_rows(
+            &previous.all,
+            &previous.visible,
+            backing,
+            &visible,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(next.mapping, oracle);
+        previous = Arc::new(next);
+    }
+    let no_hidden = frame(100);
+    assert!(Arc::ptr_eq(&no_hidden.order, &no_hidden.visible));
+}
+
+#[test]
 fn requested_navigation_never_changes_displayed_bytes_before_publication() {
     use std::os::unix::ffi::OsStringExt;
     let names = [
@@ -296,7 +358,10 @@ fn cancellable_selection_hands_partial_storage_to_retirement() {
     };
     selected.display_revision = 2;
     let checkpoints = AtomicUsize::new(0);
-    let cancelled = || checkpoints.fetch_add(1, Ordering::Relaxed) > 2200;
+    let cancelled = || {
+        JOB_PHASE.with(|current| current.get()) == "selection"
+            && checkpoints.fetch_add(1, Ordering::Relaxed) == 128
+    };
     let mut retirement = Retirement::default();
     let result = prepare(
         &selected,
@@ -405,8 +470,13 @@ fn million_name_cancellation_has_one_retirement_slot_and_measured_newest_start()
     let checkpoint = Arc::new(Gate::default());
     let cleanup = Arc::new(Gate::default());
     let gate = checkpoint.clone();
-    *runtime.pane.hooks.checkpoint.lock().unwrap() = Some(Arc::new(move |n| {
-        if n == 22500 {
+    // Target the in-progress selection copy independently of which earlier
+    // steps the immutable order and name index let this request skip.
+    let checkpoints = AtomicUsize::new(0);
+    *runtime.pane.hooks.checkpoint.lock().unwrap() = Some(Arc::new(move |_| {
+        if JOB_PHASE.with(|current| current.get()) == "selection"
+            && checkpoints.fetch_add(1, Ordering::Relaxed) == 2000
+        {
             gate.block()
         }
     }));
@@ -585,8 +655,9 @@ fn ranked_find_keeps_hit_order_and_clears_prior_directory_selection() {
     let cancel = CancelToken::new();
     let search = runtime.begin_search(1, cancel.clone());
     assert!(runtime.producer().find(
-        vec![z.clone(), a.clone()],
-        Some(root.clone()),
+        SearchRows::Content(vec![z.clone(), a.clone()]),
+        LocationKey::local(&root),
+        "",
         search,
         &cancel
     ));
@@ -602,6 +673,43 @@ fn ranked_find_keeps_hit_order_and_clears_prior_directory_selection() {
     assert!(next.selection.is_empty());
     runtime.installed(next, original);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn content_search_skips_out_of_scope_hits_and_keeps_the_rest() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("folder");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("inside"), b"data").unwrap();
+    std::fs::write(temp.path().join("outside"), b"data").unwrap();
+    let mut current = frame(2);
+    let runtime = Runtime::new(current.clone());
+    runtime.request(request(1, ""));
+    for (notice, expected) in [
+        ("", "Some results were skipped"),
+        ("Result limit reached", "Result limit reached"),
+    ] {
+        let cancel = CancelToken::new();
+        let ticket = runtime.begin_search(1, cancel.clone());
+        assert!(runtime.producer().find(
+            SearchRows::Content(vec![
+                temp.path().join("outside"),
+                root.join("inside"),
+                root.join("../outside"),
+                root.clone(),
+            ]),
+            LocationKey::local(&root),
+            notice,
+            ticket,
+            &cancel
+        ));
+        let next = receive(&runtime);
+        assert_eq!(next.all.search, Some(ticket));
+        assert_eq!(next.all.search_notice, expected);
+        assert_eq!(next.all.len(), 1);
+        assert_eq!(next.all[0].name, "inside");
+        install(&runtime, &mut current, next);
+    }
 }
 
 #[test]
@@ -774,8 +882,9 @@ fn search_ticket_survives_presentation_but_not_search_or_navigation_replacement(
         }
         runtime.request(latest);
         assert!(runtime.producer().find(
-            vec![root.join("z"), root.join("a"), root.join(".hidden")],
-            Some(root.clone()),
+            SearchRows::Content(vec![root.join("z"), root.join("a"), root.join(".hidden")]),
+            LocationKey::local(&root),
+            "",
             ticket,
             &cancel
         ));
@@ -806,18 +915,27 @@ fn search_ticket_survives_presentation_but_not_search_or_navigation_replacement(
         assert!(current.selection.is_empty());
         let replacement = runtime.begin_search(1, CancelToken::new());
         assert!(!runtime.producer().find(
-            vec![root.join("z")],
-            Some(root.clone()),
+            SearchRows::Content(vec![root.join("z")]),
+            LocationKey::local(&root),
+            "",
             ticket,
             &cancel
         ));
         assert_ne!(ticket, replacement);
+        // Even a late failure that missed cancellation must not clear the
+        // replacement query or publish an error over its results.
+        runtime
+            .producer()
+            .search_failed(LocationKey::local(&root), ticket, &CancelToken::new());
+        assert!(runtime.search_current(replacement));
+        assert!(runtime.pane.state.lock().unwrap().candidate.is_none());
         let mut nav = request(4, "");
         nav.generation = 2;
         runtime.request(nav);
         assert!(!runtime.producer().find(
-            vec![],
-            Some(root.clone()),
+            SearchRows::Content(vec![]),
+            LocationKey::local(&root),
+            "",
             replacement,
             &CancelToken::new()
         ));

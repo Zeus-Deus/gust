@@ -282,16 +282,13 @@ pub fn find_with_report(
     query: SearchQuery,
     options: SearchOptions,
     cancel: &CancelToken,
-    mut on_hit: impl FnMut(&SearchHit),
+    on_hit: impl FnMut(&SearchHit),
 ) -> SearchReport {
     let mut session = SearchSession::new(scope.clone(), options);
     session.set_query(query);
-    loop {
-        let report = session.advance(256, cancel, &mut on_hit);
-        if report.state != SearchState::Running {
-            return report;
-        }
-    }
+    // The scope and session limits bound the walk. There is no consumer for
+    // intermediate snapshots here, so only rank and copy hits at the end.
+    session.finish_report(cancel, on_hit)
 }
 
 #[cfg(test)]

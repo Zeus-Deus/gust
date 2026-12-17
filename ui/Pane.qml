@@ -22,6 +22,7 @@ Item {
     property bool dropAsMove: false
 
     signal activated(int row)
+    signal emptyAction(string action)
     signal selectionTouched()
     signal scrollObserved()
     signal dragBegan()
@@ -87,6 +88,7 @@ Item {
         visible: pane.viewMode === "rows"
         model: pane.model
         onActivated: (r) => pane.activated(r)
+        onEmptyAction: (action) => pane.emptyAction(action)
         onSelectionTouched: pane.selectionTouched()
         onScrollObserved: pane.scrollObserved()
         onDragStarted: (r) => pane.startDrag(rowsView, r)
@@ -113,6 +115,7 @@ Item {
         visible: pane.viewMode === "grid"
         model: pane.model
         onActivated: (r) => pane.activated(r)
+        onEmptyAction: (action) => pane.emptyAction(action)
         onSelectionTouched: pane.selectionTouched()
         onDragStarted: (r) => pane.startDrag(gridView, r)
         onDropMovedOver: (r) => {
@@ -136,6 +139,7 @@ Item {
         visible: pane.viewMode === "columns"
         model: pane.model
         onActivated: (r) => pane.activated(r)
+        onEmptyAction: (action) => pane.emptyAction(action)
         onSelectionTouched: pane.selectionTouched()
         onScrollObserved: pane.scrollObserved()
         onDragStarted: (r) => pane.startDrag(columnsView, r)
@@ -280,11 +284,17 @@ Item {
         color: Tokens.accent
     }
 
-    // An accepted sort, filter or selection change that is still being
-    // prepared (DESIGN §2.2.1). The header arrow and the filter field already
-    // show what was asked for; this says the rows have not caught up yet. It
-    // appears only once the wait outlasts a short motion beat, so a quick
-    // result never flickers it, and it never takes the mouse.
+    MouseArea {
+        // Keep the last frame in place during a search, but don't allow a
+        // mouse gesture to open, move or select a row from the old query.
+        anchors.fill: parent
+        visible: !!pane.model && !!pane.model.find_pending
+        acceptedButtons: Qt.AllButtons
+        cursorShape: Qt.BusyCursor
+    }
+
+    // The header and filter show the request before the rows catch up
+    // (DESIGN §2.2.1). Only show a progress label after a short delay.
     Rectangle {
         id: pendingMark
         objectName: "pendingMark"

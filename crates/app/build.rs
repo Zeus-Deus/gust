@@ -8,6 +8,8 @@ fn main() {
     let views = [
         "ui/Main.qml",
         "ui/Pane.qml",
+        "ui/EmptyState.qml",
+        "ui/FileNameTip.qml",
         "ui/QuickLook.qml",
         "ui/RowsView.qml",
         "ui/IconGridView.qml",

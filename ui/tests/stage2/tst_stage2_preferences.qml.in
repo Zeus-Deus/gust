@@ -187,36 +187,42 @@ Item {
             win.alertText = ""
             win.prefsPublished()
         }
+        function rowFor(key) {
+            const index = settingsPanel.rows.findIndex(row => row.key === key)
+            verify(index >= 0, "missing setting " + key)
+            return index
+        }
         function test_notification_does_not_release_an_unfinished_refresh_data() {
-            return [{tag:"default", row:6, key:"default"}, {tag:"dialogs", row:7, key:"file_dialogs"}, {tag:"keys", row:8, key:"omarchy_keys"}]
+            return ["default", "file_dialogs", "omarchy_keys"].map(key => ({ tag: key, key: key }))
         }
         function test_notification_does_not_release_an_unfinished_refresh(data) {
-            settingsPanel.choose(data.row, "true")
+            settingsPanel.choose(rowFor(data.key), "true")
             compare(dirModel.requests, 1)
             compare(settingsPanel.busyKey, data.key)
             compare(win.integrationRefreshTarget, dirModel.next)
             // Same handler as an ordinary preference admission or queued older notification.
             win.prefsPublished()
             compare(settingsPanel.busyKey, data.key)
-            settingsPanel.choose(data.row, "true")
-            settingsPanel.choose(6 + ((data.row - 5) % 3), "true")
+            settingsPanel.choose(rowFor(data.key), "true")
+            for (const other of ["default", "file_dialogs", "omarchy_keys"])
+                if (other !== data.key) settingsPanel.choose(rowFor(other), "true")
             compare(dirModel.requests, 1, "all integration actions wait for the answer")
             dirModel.ack = dirModel.next
             win.prefsPublished()
             compare(settingsPanel.busyKey, "")
             compare(win.integrationRefreshTarget, "")
-            settingsPanel.choose(data.row, "false")
+            settingsPanel.choose(rowFor(data.key), "false")
             compare(dirModel.requests, 2)
         }
         function test_coalesced_notification_reads_fresh_ack() {
-            settingsPanel.choose(6, "true")
+            settingsPanel.choose(rowFor("default"), "true")
             win.prefsNotified()
             dirModel.ack = dirModel.next
             tryCompare(settingsPanel, "busyKey", "")
         }
         function test_refresh_admission_failure_is_visible() {
             dirModel.next = ""
-            settingsPanel.choose(6, "true")
+            settingsPanel.choose(rowFor("default"), "true")
             compare(settingsPanel.busyKey, "")
             verify(win.alertText !== "")
         }

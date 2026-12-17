@@ -174,7 +174,7 @@ Every admitted load has its own supersession identity, including repeated loads
 of the same location generation. A candidate or completion from an earlier load
 must retire through the existing bounded envelope before replacement I/O can
 wait for its slot. Generation equality alone cannot keep that older load alive.
-Find/grep use a separate search identity: presentation-only sort/filter/hidden
+Find/grep use a separate search identity. Presentation-only sort, filter
 or clipboard-mark requests do not discard current search output. A still-current
 search result is projected with the latest presentation request; a replaced
 search or navigation rejects its output explicitly.
@@ -744,8 +744,9 @@ crawl (plan §2, §4).
   and below. Broadening to Home is a separate verb the user picks.
 - **Never crosses a device boundary**, so a search cannot wander into a
   network mount or another disk that was merely mounted underneath.
-- Runs on a worker with a cancel token; Escape cancels it. Results stream in
-  so the first hits appear immediately rather than after the whole walk.
+- Runs on a worker with a cancel token. Escape cancels it. Session callers
+  can stream provisional hits. The pane publishes the final ranked rows
+  together with their search status (§6.3.2).
 - Bounded by depth and result count: a search that would take forever
   instead stops and says it was truncated.
 - Remote locations are **opt-in per location** (§9): a search never crawls a
@@ -814,6 +815,51 @@ match ASCII case-insensitively; unknown word tags match exactly after trimming.
 `tags::read_raw` remains compatible; retrieval errors are retained in reports,
 not silently interpreted as untagged. Legacy `find_by_name` is a Vec-returning
 adapter; new bridge code must consume the explicit report/session API.
+
+### 6.3.2 Search in a pane
+
+The desktop requests a single ranked result set. A worker finishes a bounded
+filename session with `SearchSession::finish`, checking cancellation throughout
+the walk and ranking once. It uses the captured relative names, kinds, tags
+and metadata. The final pass applies the same candidate and path byte budgets
+and counts, releasing each new candidate after evaluation. Callers that need
+provisional hits and replay can still use `advance`.
+Content search uses its own detailed report and retains its separate limits.
+More → Search inside files opens the same editor in File contents mode.
+Typing a partial phrase does not start a content scan. The user submits the
+phrase with Search or Enter. The `:grep` command still works independently.
+
+`finding` covers both an outstanding query and its displayed results.
+`find_pending` lasts until publication of that search's rows. `find_content`
+distinguishes content from name searches and `find_notice` carries a scope
+limit, omission or failure with the matching rows. A failed worker publishes
+an empty result for its own query so a previous query's rows never become
+actionable under a new query. A superseded worker cannot publish a failure.
+Only a failed search offers Try again. `find_retry` repeats that query in
+the same mode, keeping any secondary filter and the original return cursor.
+Content hits outside the origin are omitted and the remaining results are
+marked incomplete. The status includes the reason for incomplete results
+even when the user narrows them with a filter or the query bar is short.
+The query stays visible when Enter moves focus to results. Clearing a search
+restores the origin cursor. An explicit navigation or reload supersedes the
+search, including its return target. A pending edit belongs to one tab and
+folder only.
+An empty result, a filtered list, an unreadable folder and a genuinely empty
+folder have distinct messages in all three views.
+For an otherwise unfiltered listing with no visible rows, `empty_scope`
+identifies rows excluded by hidden-file visibility (`hidden`) or a chooser
+file-type restriction (`file-type`). It is empty in other cases.
+Filter totals count the items available with the current hidden-file setting.
+A file-type chooser reports the matching count without a folder-wide total.
+Both recursive searches follow the pane's hidden-file setting. Changing it
+during search cancels and restarts the bounded walk with the same query,
+secondary filter and return cursor. This includes hidden ancestors at any depth.
+During a pending search the pane retains the previous layout for continuity.
+Activation and selection actions cannot target its previous rows. Escape and
+query editing remain available, and no action is replayed on the new results.
+The same keyboard guard applies after leaving the local filter editor until
+the requested text matches the displayed rows. Explicit pointer gestures on
+visible rows still use the displayed targets and the overlay hold in §2.2.1.
 
 ## 6.4 Remote places
 
@@ -1782,6 +1828,17 @@ sizes nobody chose while developing. The suite starts, lists and navigates at
 font 9, 12 and 18 with spacing 0.8, 1.0 and 1.3, and fails on any missing
 token.
 
+Rows reserves space for the icon, filename and its visible badges in each
+pane. The header and delegates use the same measured column widths. When
+space runs out, Kind, Modified and Size can collapse in that order. Sorting
+remains available from the toolbar or the folder menu.
+Grid reserves two measured lines for filenames. Long names in each view
+can be read in full by resting the pointer on them. A narrow Columns pane
+gives space to the current folder before the preview and parent.
+The path bar keeps the current folder and as many whole parent names as
+fit. An ellipsis replaces earlier folders. Omitted folders accept no clicks
+or drops. If needed, the current folder's own label elides in the middle.
+
 ### 6.11.1 An overlay that fades is still "visible"
 
 `visible: opacity > 0` with an animated opacity means a dialog stays visible
@@ -1811,13 +1868,14 @@ not the one waiting.
 
 ### Where the probe sits
 
-Three places touch a path before any worker does, and all three are bounded:
+The reachability check runs before startup resolution and on the listing
+worker for navigation. A typed destination never waits for a probe on the
+GUI thread.
 
 | Place | Why it must be bounded |
 |---|---|
 | `startup()` | Runs before the window exists. Unbounded, Gust never paints at all. |
-| `navigate()` | Runs on the UI thread. Unbounded, the whole window freezes. |
-| the listing worker | Unbounded, the folder never settles and the worker never returns. |
+| the listing worker | A hung share would block the next remote request in the same pane. |
 
 **Only paths that can actually stall are probed.** The filesystem type comes
 from `/proc/self/mountinfo`, which the kernel answers from its own tables and
@@ -1857,20 +1915,22 @@ admission policy remains with each caller; lookup does not probe a candidate.
 
 ### What the user sees
 
-The window stays on the folder it could reach. Moving somebody somewhere else
-because a remote hung would lose their place for them. The status says
-`Not responding`, and the notice says which place stopped answering, how long
-Gust waited, and that the rest of the application still works:
+For a typed path the window stays at the requested location with Back and
+Try again available. A missing folder and a permission refusal use the same
+messages as a local listing. A timeout names the place, says how long Gust
+waited and explains that the rest of the application still works.
 
 > `studio stopped responding after 4 seconds. Browsing is still available
 > everywhere else; reconnect to try again.`
 
 At startup the fallback is home rather than a window that never appears.
 
-The child is `ls -A --` with the path as a separate argument: no shell, so a
-directory named `; rm -rf ~` is a directory name and nothing else. A killed
-child is deliberately **not** reaped — waiting on it would block for exactly
-as long as the stall being escaped.
+The child runs `ls -AU --` with the path as a separate argument and no shell.
+Only the exit status and failure reason matter. Skip sorting and discard
+standard output so a large healthy directory cannot block on a full pipe.
+The listing worker passes its cancellation token to the probe. Superseding
+the request or reaching the deadline kills the helper and reaps it in the
+background. A cancelled request publishes no error and never starts a listing.
 
 ## 6.13 Devices: USB sticks, discs and phones
 
@@ -2840,6 +2900,9 @@ Quattro surfaces rather than like Nautilus.
 
 ## 6.22 Wheel and keyboard ownership
 
+- **Paging.** Page Up and Page Down use the active viewport's whole visible
+  rows, with one row of overlap where possible. Grid moves by whole lines of
+  tiles. Shift extends the selection using the same destination.
 - **Wheel.** Every scrolling list uses `WheelScroll`: three theme rows per
   notch, independent of viewport height, including fractional high-resolution
   wheel deltas. Angle-based movement accumulates into a short eased transition
@@ -3357,6 +3420,12 @@ Local name listings may reuse a process-local LRU on a worker after validating
 the directory's device/inode and nanosecond mtime/ctime before and after the
 lookup. It retains at most 16 locations and 8 MiB, including names and row
 storage. Only complete, stable listings enter it; metadata is never retained.
+Each location packs the original name bytes into one buffer with an end offset
+and kind per row. Packing and reconstruction are cancellable and run outside
+the shared cache lock. An unfiltered view may share its immutable sorted order
+when all rows are visible. A frame's existing reverse row table maps old rows
+directly on the same backing. Across listings the worker resolves each old
+name in the new exact-byte index first, without a second temporary hash table.
 Remote/FUSE paths bypass it. Explicit Refresh bypasses and replaces cached
 names. Cached rows are display data, never operation authority; visible metadata
 and thumbnail source versions are read afresh. No background process or persistent
@@ -3440,6 +3509,10 @@ through Gust's own adapter (no imports from Omarchy's private shell tree).
 Watch the *parent* of `current` so an atomic symlink replacement is observed.
 Missing/malformed tokens fall back cleanly to a built-in palette. No colour,
 font, radius or spacing literal in QML.
+
+Small text, including sizes, dates and hints, has the same 4.5:1 minimum
+contrast target as primary text on the list, sidebar, menu and bar surfaces.
+The adapter lifts dim ink only as far toward the theme foreground as needed.
 
 ## 11. Sandbox
 

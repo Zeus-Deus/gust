@@ -79,6 +79,7 @@ pub mod qobject {
         /// The views show it instead of "This folder is empty", which would
         /// be a lie about a folder Gust could not read.
         #[qproperty(QString, empty_reason)]
+        #[qproperty(QString, empty_scope)]
         /// Columns view side panes, as JSON: the parent folder's entries
         /// (current one marked) and a peek at the item under the cursor.
         /// Filled on a worker after request_columns().
@@ -92,6 +93,9 @@ pub mod qobject {
         /// True while a scoped find is running or its results are shown.
         #[qproperty(bool, finding)]
         #[qproperty(QString, find_needle, cxx_name = "findNeedle")]
+        #[qproperty(bool, find_pending)]
+        #[qproperty(bool, find_content)]
+        #[qproperty(QString, find_notice)]
         /// True while a mount, connect, eject or disconnect is running on a
         /// worker. The window stays responsive; this only drives a spinner.
         #[qproperty(bool, place_busy)]
@@ -600,14 +604,16 @@ pub mod qobject {
         /// The ONLY thing that may be shown as "uploaded".
         #[qinvokable]
         fn cloud_confirm_uploaded(self: &DirModel, name: QString) -> bool;
-        /// Start a scoped, cancellable find. Results stream in.
+        /// Start a scoped, cancellable filename search.
         #[qinvokable]
         fn find_start(self: Pin<&mut DirModel>, needle: QString);
+        /// Repeat the failed search without discarding its secondary filter.
+        #[qinvokable]
+        fn find_retry(self: Pin<&mut DirModel>);
         /// Leave the results and go back to the folder being browsed.
         #[qinvokable]
         fn find_clear(self: Pin<&mut DirModel>);
-        /// Start a scoped, cancellable CONTENT search. Results stream in as
-        /// entries, exactly as a name find does (DESIGN §6.10).
+        /// Start a scoped content search (DESIGN §6.10).
         #[qinvokable]
         fn grep_start(self: Pin<&mut DirModel>, needle: QString);
         /// The row's cached name and kind while Quick Look reads its facts.
@@ -1243,6 +1249,7 @@ struct HistoryVisit {
 
 pub struct DirModelRust {
     empty_reason: QString,
+    empty_scope: QString,
     columns_side: QString,
     columns_gen: u64,
     template_items: QString,
@@ -1410,6 +1417,9 @@ pub struct DirModelRust {
     /// True while a find is running or its results are shown.
     finding: bool,
     find_needle: QString,
+    find_notice: QString,
+    find_content: bool,
+    find_pending: bool,
     place_busy: bool,
     /// A mounted SMB folder awaiting consent in this tab.
     pending_share_open: Option<PathBuf>,
@@ -1737,6 +1747,7 @@ impl DirModelRust {
             selection_text: QString::from(""),
             notice: QString::from(""),
             empty_reason: QString::from(""),
+            empty_scope: QString::default(),
             columns_side: QString::from(""),
             columns_gen: 0,
             template_items: QString::from("[]"),
@@ -1850,6 +1861,9 @@ impl DirModelRust {
             drag_mounts: Vec::new(),
             finding: false,
             find_needle: QString::from(""),
+            find_notice: QString::default(),
+            find_content: false,
+            find_pending: false,
             place_busy: false,
             pending_share_open: None,
             peek_hash: QString::default(),
@@ -2365,6 +2379,11 @@ impl qobject::DirModel {
     }
 
     fn load_current_cached(mut self: Pin<&mut Self>, reuse: bool, keep: i32) {
+        // Automatic refreshes defer while search owns this folder. Explicit
+        // navigation and Refresh retire both its worker and its return target.
+        if self.as_ref().finding {
+            self.as_mut().stop_search();
+        }
         if self.as_ref().key != self.as_ref().requested_key {
             let work = self.as_mut().rust_mut().new_file_work.take();
             if let Some((ticket, cancel)) = work {
@@ -6350,148 +6369,96 @@ impl qobject::DirModel {
         QString::default()
     }
 
-    /// Start a scoped, cancellable find over the current folder and below.
-    ///
-    /// Results are a VIEW over the model, not a navigation: `find_clear`
-    /// returns to the folder the user was browsing. The walk never crosses a
-    /// device boundary and never touches a remote place implicitly
-    /// (docs/DESIGN.md §6.3).
-    fn find_start(mut self: Pin<&mut Self>, needle: QString) {
-        if self.as_ref().key != self.as_ref().requested_key || !self.as_ref().settled {
-            self.as_mut().set_status(QString::from(
-                "This folder is still loading; wait and search again.",
-            ));
-            return;
-        }
-
-        let needle = needle.to_string();
-        if needle.trim().is_empty() {
-            self.as_mut().find_clear();
-            return;
-        }
-
-        // A second find supersedes the first.
-        self.as_ref().find_cancel.cancel();
-        let cancel = CancelToken::new();
-        self.as_mut().rust_mut().find_cancel = cancel.clone();
-
-        let key = self.as_ref().key.clone();
-        // Remember where we came from, but only on the FIRST find: a find
-        // started from within results must still return to the real folder,
-        // and to the row the user was on.
-        if self.as_ref().find_origin.is_none() {
-            let here = {
-                let r = self.as_ref();
-                r.entry_at(r.cursor).map(|e| e.name.clone())
-            };
-            self.as_mut().rust_mut().find_origin = Some(key.clone());
-            self.as_mut().rust_mut().find_return = here;
-        }
-        let gen = self.as_ref().generation;
-
-        self.as_mut().set_finding(true);
-        self.as_mut()
-            .set_find_needle(QString::from(needle.as_str()));
-        self.as_mut().set_status(QString::from(format!(
-            "Searching for \"{needle}\"… Escape to stop"
-        )));
-
-        let Some(_thread) = self.as_ref().qt_thread_handle() else {
-            return;
-        };
-        self.as_mut().set_filter(QString::default());
-        self.as_mut().queue_projection(0);
-        let producer = self.as_ref().runtime.producer();
-        let search = self.as_ref().runtime.begin_search(gen, cancel.clone());
-        let root = key.as_path().map(Path::to_path_buf);
-        // 8 levels is deep enough for a project tree and shallow enough that
-        // a mistake cannot walk an entire disk.
-        let scope = gust_core::search::SearchScope::recursive(key, 8);
-
-        std::thread::Builder::new()
-            .name("gust-find".into())
-            .spawn(move || {
-                let hits = gust_core::search::find_by_name(&scope, &needle, &cancel, |_| {});
-                if cancel.is_cancelled() {
-                    return;
-                }
-                let paths: Vec<PathBuf> = hits.into_iter().map(|h| h.path).collect();
-                if !cancel.is_cancelled() {
-                    producer.find(paths, root, search, &cancel);
-                }
-            })
-            .ok();
+    fn find_start(self: Pin<&mut Self>, needle: QString) {
+        self.start_search(needle, false);
     }
 
-    /// Start a content search. Same scope, cancellation and streaming as a
-    /// name find; a different question asked of each file.
-    fn grep_start(mut self: Pin<&mut Self>, needle: QString) {
-        if self.as_ref().key != self.as_ref().requested_key || !self.as_ref().settled {
-            self.as_mut().set_status(QString::from(
-                "This folder is still loading; wait and search again.",
-            ));
-            return;
-        }
+    fn grep_start(self: Pin<&mut Self>, needle: QString) {
+        self.start_search(needle, true);
+    }
 
+    fn find_retry(self: Pin<&mut Self>) {
+        let model = self.as_ref();
+        if model.finding
+            && !model.find_pending
+            && !model.empty_reason.is_empty()
+            && model
+                .frame
+                .all
+                .search
+                .is_some_and(|id| model.runtime.search_current(id))
+        {
+            let needle = model.find_needle.to_string();
+            self.run_search(needle);
+        }
+    }
+
+    /// The two searches share an origin, a return cursor and a cancellation
+    /// boundary. Editing a query must never replace that cursor with a hit.
+    fn start_search(mut self: Pin<&mut Self>, needle: QString, content: bool) {
         let needle = needle.to_string();
         if needle.trim().is_empty() {
             self.as_mut().find_clear();
             return;
         }
+        if self.as_ref().key != self.as_ref().requested_key || !self.as_ref().settled {
+            self.as_mut().set_status(QString::from(
+                "This folder is still loading. Wait and search again.",
+            ));
+            return;
+        }
+        if self.as_ref().find_origin.is_none() {
+            let key = self.as_ref().key.clone();
+            let here = self
+                .as_ref()
+                .entry_at(self.as_ref().cursor)
+                .map(|e| e.name.clone());
+            self.as_mut().rust_mut().find_origin = Some(key);
+            self.as_mut().rust_mut().find_return = here;
+        }
+        self.as_mut().set_find_content(content);
+        self.as_mut().set_find_needle(QString::from(&needle));
+        self.as_mut().set_finding(true);
+        if !self.as_ref().filter.is_empty() {
+            self.as_mut().set_filter(QString::default());
+            self.as_mut().queue_projection(0);
+        }
+        self.run_search(needle);
+    }
 
-        self.as_ref().find_cancel.cancel();
+    fn run_search(mut self: Pin<&mut Self>, needle: String) {
+        let content = self.as_ref().find_content;
+        let mut scope = gust_core::search::SearchScope::recursive(self.as_ref().key.clone(), 8);
+        scope.include_hidden = self.as_ref().show_hidden;
+        self.as_mut().set_find_notice(QString::default());
+        self.as_mut().set_find_pending(true);
+        self.as_mut().set_status(QString::from("Searching…"));
+
         let cancel = CancelToken::new();
         self.as_mut().rust_mut().find_cancel = cancel.clone();
-
-        let key = self.as_ref().key.clone();
-        if self.as_ref().find_origin.is_none() {
-            self.as_mut().rust_mut().find_origin = Some(key.clone());
-        }
-        let gen = self.as_ref().generation;
-
-        self.as_mut().set_finding(true);
-        self.as_mut()
-            .set_find_needle(QString::from(needle.as_str()));
-        self.as_mut().set_status(QString::from(format!(
-            "Searching inside files for \"{needle}\"… Escape to stop"
-        )));
-
-        let Some(thread) = self.as_ref().qt_thread_handle() else {
-            return;
-        };
-        self.as_mut().set_filter(QString::default());
-        self.as_mut().queue_projection(0);
         let producer = self.as_ref().runtime.producer();
-        let search = self.as_ref().runtime.begin_search(gen, cancel.clone());
-        let root = key.as_path().map(Path::to_path_buf);
-        let scope = gust_core::search::SearchScope::recursive(key, 8);
-
-        std::thread::Builder::new()
-            .name("gust-grep".into())
+        let search = self
+            .as_ref()
+            .runtime
+            .begin_search(self.as_ref().generation, cancel.clone());
+        let worker = std::thread::Builder::new()
+            .name(if content { "gust-grep" } else { "gust-find" }.into())
             .spawn(move || {
-                let (hits, outcome) =
-                    gust_core::grep::grep_contents(&scope, &needle, &cancel, |_| {});
-                if cancel.is_cancelled() {
-                    return;
+                let key = scope.root.clone();
+                let published = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let (rows, notice) =
+                        crate::search_work::collect(scope, needle, content, &cancel);
+                    producer.find(rows, key.clone(), notice, search, &cancel)
+                }));
+                if !matches!(published, Ok(true)) && !cancel.is_cancelled() {
+                    producer.search_failed(key, search, &cancel);
                 }
-                let n = hits.len();
-                let paths: Vec<PathBuf> = hits.into_iter().map(|h| h.path).collect();
-                producer.find(paths, root, search, &cancel);
-                let _ = thread.queue(move |mut model| {
-                    if !model.as_ref().runtime.search_current(search) {
-                        return;
-                    }
-                    // Stopping early must be visible: a truncated result that
-                    // looks complete is how someone concludes a file is not
-                    // there when it is (DESIGN §6.10 rule 3).
-                    if outcome == gust_core::grep::GrepOutcome::HitLimit {
-                        model.as_mut().set_notice(QString::from(format!(
-                            "Stopped after {n} files — narrow the search to see the rest"
-                        )));
-                    }
-                });
-            })
-            .ok();
+            });
+        if worker.is_err() {
+            self.as_mut().find_clear();
+            self.as_mut()
+                .set_notice(QString::from("Could not start search. Try again."));
+        }
     }
 
     fn hash_cancel(mut self: Pin<&mut Self>) {
@@ -6713,33 +6680,29 @@ impl qobject::DirModel {
         )
     }
 
-    /// Leave the results and return to the folder being browsed.
+    fn stop_search(mut self: Pin<&mut Self>) {
+        self.as_ref().find_cancel.cancel();
+        self.as_mut().rust_mut().find_origin = None;
+        self.as_mut().rust_mut().find_return = None;
+        self.as_mut().set_finding(false);
+        self.as_mut().set_find_pending(false);
+        self.as_mut().set_find_needle(QString::default());
+        self.as_mut().set_find_content(false);
+        self.as_mut().set_find_notice(QString::default());
+    }
+
+    /// Results are a view over the origin. Reload it to include deferred
+    /// filesystem changes and restore the row that was current before Find.
     fn find_clear(mut self: Pin<&mut Self>) {
         if !self.as_ref().finding {
             return;
         }
-        self.as_ref().find_cancel.cancel();
-        self.as_mut().set_finding(false);
-        self.as_mut().set_find_needle(QString::from(""));
-        // The find never changed `key` — results are a VIEW over the model,
-        // not a navigation — so `navigate` to the same path is a no-op and
-        // the results would stay on screen. Re-list the current key instead.
-        let origin = self.as_mut().rust_mut().find_origin.take();
-        // Back on the row the user left, not the top of the folder.
         let focus = self.as_mut().rust_mut().find_return.take();
-        match origin.as_ref().and_then(|k| k.as_path()) {
-            // If a result was opened, the key DID move; go back deliberately.
-            Some(p) if Some(p) != self.as_ref().key.as_path() => {
-                self.as_mut().navigate_path_focusing(p.to_path_buf(), focus);
-            }
-            _ => {
-                if let Some(name) = focus {
-                    self.as_mut().focus_on_name(name);
-                }
-                self.as_mut().reload();
-            }
+        if let Some(name) = focus {
+            self.as_mut().focus_on_name(name);
         }
-        self.as_mut().set_status(QString::from("Search cleared"));
+        self.as_mut().stop_search();
+        self.as_mut().reload();
     }
 
     /// Record an explicit view choice and persist it.
@@ -6997,6 +6960,9 @@ impl qobject::DirModel {
 
     fn publish_empty_reason(mut self: Pin<&mut Self>, complete: &gust_core::entry::Completeness) {
         let reason = match complete {
+            gust_core::entry::Completeness::Failed { error } if self.as_ref().frame.all.ranked => {
+                error.clone()
+            }
             gust_core::entry::Completeness::Failed { error } => empty_reason_for(error),
             _ => String::new(),
         };
@@ -7512,7 +7478,13 @@ impl qobject::DirModel {
     fn toggle_hidden(mut self: Pin<&mut Self>) {
         let hidden = !self.as_ref().show_hidden;
         self.as_mut().set_show_hidden(hidden);
-        self.queue_projection(1);
+        self.as_mut().queue_projection(1);
+        // A projection alone cannot recover a pruned subtree or identify
+        // hidden ancestors in a relative name such as docs/.drafts/plan.
+        if self.as_ref().finding {
+            let needle = self.as_ref().find_needle.to_string();
+            self.run_search(needle);
+        }
     }
 
     fn set_sort(self: Pin<&mut Self>, field: &QString) {
@@ -7581,9 +7553,12 @@ impl qobject::DirModel {
     }
 
     fn set_filter_text(mut self: Pin<&mut Self>, text: &QString) {
+        if &self.as_ref().filter == text {
+            return;
+        }
         let metrics = self.as_ref().callbacks.clone();
         let _timer = metrics.filter.timer();
-        self.as_mut().set_filter(QString::from(&text.to_string()));
+        self.as_mut().set_filter(text.clone());
         self.queue_projection(0);
     }
 

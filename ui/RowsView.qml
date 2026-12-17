@@ -6,6 +6,8 @@ FocusScope {
     id: root
     required property var model
     signal activated(int row)
+    signal emptyAction(string action)
+    function emptyActionPoint() { return emptyState.actionPoint() }
     signal selectionTouched()
     signal scrollObserved()
     // Drag and drop. The view owns the gesture; Main.qml owns the policy.
@@ -46,6 +48,22 @@ FocusScope {
     readonly property int iconSize: Math.round(Tokens.rowHeight * 0.7)
     readonly property int emblemSize: Math.round(Tokens.rowHeight * 0.6)
 
+    // Reserve room for a useful filename first. Each header and all its
+    // cells share a single measurement, including in a split or zoomed pane.
+    // TextMetrics emits advanceWidthChanged when the user changes zoom.
+    TextMetrics { id: sizeSample; font: nameHeaderText.font; text: "≥ 999.9 MB" }
+    TextMetrics { id: dateSample; font: nameHeaderText.font; text: "30/12/2026" }
+    TextMetrics { id: kindSample; font: nameHeaderText.font; text: "document" }
+    readonly property int sizeWidth: Math.ceil(sizeSample.advanceWidth) + Tokens.spaceLg * 2
+    readonly property int dateWidth: Math.ceil(dateSample.advanceWidth) + Tokens.spaceXl * 2
+    readonly property int kindWidth: Math.max(Math.ceil(kindSample.advanceWidth) + Tokens.spaceXl,
+                                               Math.round(list.width * 0.12))
+    readonly property real available: list.width - Tokens.rowPaddingX * 2
+                                      - root.iconSize - Tokens.spaceLg * 2 - Tokens.fontBody * 15
+    readonly property int nameWidth: Math.max(0, list.width - Tokens.rowPaddingX * 2
+                                                 - kindCol.width - sizeCol.width - modCol.width)
+
+    function pageDistance() { return Math.max(1, Math.floor(list.height / Tokens.rowHeight) - 1) }
 
     /// How far the list is scrolled, in pixels (qa).
     function scrollTop() { return Math.round(list.contentY - list.originY) }
@@ -88,12 +106,11 @@ FocusScope {
     Timer { id: rowsReport; interval: 40; onTriggered: root.reportRows() }
     onVisibleChanged: if (visible) rowsReport.restart()
 
-    // Where the user was looking survives a re-sort, re-filter or live
-    // change that replaces the rows (DESIGN §2.2.1).
+    FileNameTip { id: nameTip }
+    onDragActiveChanged: if (dragActive) nameTip.dismiss()
+    // Keep the viewport on the same files after a sort, filter or live update.
     ViewportAnchor { view: list }
 
-    /// Where a keyboard-opened menu should appear: under the cursor row,
-    /// in window coordinates.
     /// Centre of the Name column header in window coordinates (qa clicks it).
     function nameHeaderPoint() {
         return header.mapToItem(null, Tokens.rowPaddingX * 3, header.height / 2)
@@ -116,6 +133,7 @@ FocusScope {
         return out
     }
 
+    /// Where a keyboard-opened menu should appear, in window coordinates.
     function cursorAnchor() {
         const it = list.itemAtIndex(root.model ? root.model.cursor : -1)
         if (it) return it.mapToItem(null, Tokens.rowPaddingX * 3, it.height)
@@ -160,12 +178,14 @@ FocusScope {
                     anchors.rightMargin: Tokens.rowPaddingX
 
                     Item {
-                        width: parent.width - kindCol.width - sizeCol.width - modCol.width
+                        width: root.nameWidth
                         height: parent.height
                         Text {
                             textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
                             id: nameHeaderText
+                            width: parent.width
+                            elide: Text.ElideRight
                             text: "Name" + ((root.model ? root.model.sort_field : "") === "name"
                                             ? ((root.model ? root.model.sort_ascending : true) ? " ▲" : " ▼") : "")
                             color: (root.model ? root.model.sort_field : "") === "name" ? Tokens.foregroundBright : Tokens.foregroundDim
@@ -179,10 +199,12 @@ FocusScope {
                         }
                         Accessible.role: Accessible.Button
                         Accessible.name: "Sort by name"
+                        Accessible.onPressAction: root.model.set_sort("name")
                     }
                     Item {
                         id: kindCol
-                        width: Math.round(list.width * 0.10)
+                        width: root.available >= root.sizeWidth + root.dateWidth + root.kindWidth ? root.kindWidth : 0
+                        visible: width > 0
                         height: parent.height
                         Text {
                             textFormat: Text.PlainText
@@ -202,15 +224,17 @@ FocusScope {
                         }
                         Accessible.role: Accessible.Button
                         Accessible.name: "Sort by kind"
+                        Accessible.onPressAction: root.model.set_sort("kind")
                     }
                     Item {
                         id: sizeCol
-                        width: Math.round(list.width * 0.16)
+                        width: root.available >= root.sizeWidth ? root.sizeWidth : 0
+                        visible: width > 0
                         height: parent.height
                         Text {
                             textFormat: Text.PlainText
                             anchors.right: parent.right
-                            anchors.rightMargin: Tokens.spaceLg
+                            anchors.rightMargin: modCol.visible ? Tokens.spaceLg : 0
                             anchors.verticalCenter: parent.verticalCenter
                             id: sizeHeaderText
                             text: "Size" + ((root.model ? root.model.sort_field : "") === "size"
@@ -226,10 +250,12 @@ FocusScope {
                         }
                         Accessible.role: Accessible.Button
                         Accessible.name: "Sort by size"
+                        Accessible.onPressAction: root.model.set_sort("size")
                     }
                     Item {
                         id: modCol
-                        width: Math.round(list.width * 0.22)
+                        width: root.available >= root.sizeWidth + root.dateWidth ? root.dateWidth : 0
+                        visible: width > 0
                         height: parent.height
                         Text {
                             textFormat: Text.PlainText
@@ -249,6 +275,7 @@ FocusScope {
                         }
                         Accessible.role: Accessible.Button
                         Accessible.name: "Sort by modified date"
+                        Accessible.onPressAction: root.model.set_sort("modified")
                     }
                 }
             }
@@ -277,7 +304,7 @@ FocusScope {
                 keyNavigationEnabled: false
                 objectName: "rowsList"
                 WheelScroll { view: list }
-                onContentYChanged: rowsReport.restart()
+                onContentYChanged: { nameTip.dismiss(); rowsReport.restart() }
                 onHeightChanged: rowsReport.restart()
                 onCountChanged: rowsReport.restart()
                 onCurrentIndexChanged: rowsReport.restart()
@@ -288,6 +315,8 @@ FocusScope {
                     property alias modifiedLabel: modText.text
                     width: list.width
                     height: Tokens.rowHeight
+                    readonly property color secondary: isSelected || rowItem.ListView.isCurrentItem
+                                                       ? Tokens.foreground : Tokens.foregroundDim
                     // Three distinct states: selected (band), cursor (bar),
                     // hover. Selection and cursor are different things and
                     // must be separately visible.
@@ -306,7 +335,10 @@ FocusScope {
                         color: Tokens.accent
                     }
 
-                    HoverHandler { id: hover }
+                    HoverHandler {
+                        id: hover
+                        onHoveredChanged: nameTip.hover(fileName, hovered && !root.dragActive)
+                    }
 
                     Row {
                         anchors.fill: parent
@@ -315,8 +347,12 @@ FocusScope {
                         spacing: 0
 
                         Item {
-                            width: parent.width - kindText.width - sizeText.width - modText.width
+                            id: nameCell
+                            objectName: "nameCell"
+                            width: root.nameWidth
                             height: parent.height
+                            readonly property real textSpace: Math.max(0, width - root.iconSize - Tokens.spaceLg * 2)
+                            clip: width < root.iconSize
                             Row {
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: Tokens.spaceLg
@@ -330,6 +366,9 @@ FocusScope {
                                 }
                                 Text {
                                     textFormat: Text.PlainText
+                                    id: fileName
+                                    objectName: "fileName"
+                                    anchors.verticalCenter: parent.verticalCenter
                                     text: name
                                     // A cut row is dimmed: it is about to leave.
                                     color: clipMark === "cut" || isHidden ? Tokens.foregroundDim
@@ -337,55 +376,69 @@ FocusScope {
                                     font.family: Tokens.fontFamily
                                     font.pixelSize: Tokens.fontBody
                                     elide: Text.ElideMiddle
-                                    width: Math.min(implicitWidth, rowItem.width * 0.55)
+                                    maximumLineCount: 1
+                                    width: Math.max(0, Math.min(implicitWidth, nameCell.textSpace
+                                        - (badges.visible ? badges.width + Tokens.spaceLg : 0)))
                                 }
-                                // Colour tags (DESIGN §6.25).
-                                TagDots {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    keys: tagKeys
-                                }
-                                // Read-only, no access, mount point, link.
                                 Row {
+                                    id: badges
+                                    objectName: "nameBadges"
                                     anchors.verticalCenter: parent.verticalCenter
-                                    spacing: Tokens.spaceXs
-                                    visible: emblems !== ""
-                                    Repeater {
-                                        model: emblems === "" ? [] : emblems.split(",")
-                                        delegate: Emblem {
-                                            required property string modelData
-                                            kind: modelData
-                                            size: root.emblemSize
-                                            framed: false
+                                    spacing: Tokens.spaceMd
+                                    // Even a heavily tagged link leaves a readable name.
+                                    visible: width > 0 && width + Tokens.fontBody * 5 <= nameCell.textSpace
+                                    // Colour tags (DESIGN §6.25).
+                                    TagDots {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        keys: tagKeys
+                                    }
+                                    // Read-only, no access, mount point, link.
+                                    Row {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: Tokens.spaceXs
+                                        visible: emblems !== ""
+                                        Repeater {
+                                            model: emblems === "" ? [] : emblems.split(",")
+                                            delegate: Emblem {
+                                                required property string modelData
+                                                kind: modelData
+                                                size: root.emblemSize
+                                                framed: false
+                                            }
                                         }
                                     }
-                                }
-                                // Copied / cut, after the name (Flea #169).
-                                Text {
-                                    textFormat: Text.PlainText
-                                    visible: clipMark !== ""
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: clipMark === "cut" ? qsTr("cut") : qsTr("copied")
-                                    color: clipMark === "cut" ? Tokens.warn : Tokens.accent
-                                    font.family: Tokens.fontFamily
-                                    font.pixelSize: Tokens.fontCaption
-                                }
-                                Text {
-                                    textFormat: Text.PlainText
-                                    visible: isSymlink && !linkOk
-                                    text: "(broken link)"
-                                    color: Tokens.danger
-                                    font.family: Tokens.fontFamily
-                                    font.pixelSize: Tokens.fontCaption
+                                    // Copied / cut, after the name (Flea #169).
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        visible: clipMark !== ""
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: clipMark === "cut" ? qsTr("cut") : qsTr("copied")
+                                        color: clipMark === "cut" ? Tokens.warn : Tokens.accent
+                                        font.family: Tokens.fontFamily
+                                        font.pixelSize: Tokens.fontCaption
+                                    }
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: isSymlink && !linkOk && nameCell.textSpace >= Tokens.fontBody * 18
+                                        text: qsTr("(broken link)")
+                                        color: Tokens.danger
+                                        font.family: Tokens.fontFamily
+                                        font.pixelSize: Tokens.fontCaption
+                                    }
                                 }
                             }
                         }
                         Text {
                             textFormat: Text.PlainText
                             id: kindText
-                            width: Math.round(list.width * 0.10)
+                            objectName: "kindCell"
+                            width: kindCol.width
+                            visible: width > 0
                             anchors.verticalCenter: parent.verticalCenter
+                            rightPadding: Tokens.spaceLg
                             text: typeText
-                            color: Tokens.foregroundDim
+                            color: rowItem.secondary
                             font.family: Tokens.fontFamily
                             font.pixelSize: Tokens.fontSmall
                             elide: Text.ElideRight
@@ -393,24 +446,31 @@ FocusScope {
                         Text {
                             textFormat: Text.PlainText
                             id: sizeText
-                            width: Math.round(list.width * 0.16)
+                            objectName: "sizeCell"
+                            width: sizeCol.width
+                            visible: width > 0
                             horizontalAlignment: Text.AlignRight
-                            rightPadding: Tokens.spaceLg
+                            rightPadding: modCol.visible ? Tokens.spaceLg : 0
                             anchors.verticalCenter: parent.verticalCenter
+                            elide: Text.ElideRight
                             text: sizeText_
                             property string sizeText_: model.sizeText
-                            color: Tokens.foregroundDim
+                            color: rowItem.secondary
                             font.family: Tokens.fontFamily
                             font.pixelSize: Tokens.fontSmall
                         }
                         Text {
                             textFormat: Text.PlainText
                             id: modText
-                            width: Math.round(list.width * 0.22)
+                            objectName: "modCell"
+                            width: modCol.width
+                            visible: width > 0
                             horizontalAlignment: Text.AlignRight
                             anchors.verticalCenter: parent.verticalCenter
+                            elide: Text.ElideRight
+                            leftPadding: Tokens.spaceLg
                             text: modifiedText
-                            color: Tokens.foregroundDim
+                            color: rowItem.secondary
                             font.family: Tokens.fontFamily
                             font.pixelSize: Tokens.fontSmall
                         }
@@ -519,21 +579,6 @@ FocusScope {
                     Accessible.selectable: true
                     Accessible.selected: isSelected || rowItem.ListView.isCurrentItem
                 }
-
-                // Empty state — never a blank void.
-                Text {
-                    textFormat: Text.PlainText
-                    anchors.centerIn: parent
-                    visible: list.count === 0
-                    // The query the rows on screen match, not one still being applied.
-                    readonly property string shownQuery: (root.model && root.model.shown_filter) || ""
-                    text: (root.model && root.model.empty_reason !== "") ? root.model.empty_reason
-                                  : shownQuery.length > 0 ? "No match for \"" + shownQuery + "\""
-                                                       : "This folder is empty"
-                    color: Tokens.foregroundDim
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontBody
-                }
             }
         }
 
@@ -556,6 +601,14 @@ FocusScope {
             cellHeight: Tokens.rowHeight
             columns: 1
             onBandChanged: root.selectionTouched()
+        }
+        EmptyState {
+            id: emptyState
+            anchors.fill: rowsBand
+            z: 2
+            visible: list.count === 0
+            model: root.model
+            onRequested: (action) => root.emptyAction(action)
         }
     }
 

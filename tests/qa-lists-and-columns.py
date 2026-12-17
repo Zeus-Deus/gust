@@ -634,10 +634,290 @@ def transfer_conflict_display(lab):
     assert all(p.read_bytes() == b"old" for p in dest.iterdir()), "no writes before all answers"
 
 
+def search_and_empty_actions(lab):
+    folder = lab.fixture / "query"
+    folder.mkdir()
+    files(folder, 3)
+    (folder / ".draft").touch()
+    nested = folder / "reports"
+    nested.mkdir()
+    (nested / "field.txt").write_text("snowmelt\n")
+    (nested / "notes.txt").write_text("glacier\n")
+    lab.launch(folder)
+    lab.key("End")
+    wait(lambda: lab.model().get("cursor_name") == "file-002.txt", "departure cursor")
+
+    def click_control(key):
+        # The first model notification can precede Qt Quick's layout pass.
+        point = wait(lambda: lab.state().get("tag") == "settle" and lab.state().get(key), key)
+        lab.click(point)
+
+    def kept(text, count):
+        wait(lambda: lab.state().get("queryEditPoint") and lab.state().get("findNeedle") == text
+             and not lab.state().get("findPending") and lab.model().get("count") == count,
+             "query stays visible over the finished search")
+        assert lab.state()["focusOwner"] == "listFocus" and not lab.state()["searchBarActive"]
+
+    def restored():
+        lab.ready(folder, 4)
+        wait(lambda: lab.model().get("cursor_name") == "file-002.txt" and not lab.state().get("queryVisible"),
+             "leaving search restores the origin row and clears the query")
+
+    def filter_total(total):
+        lab.key("slash")
+        lab.run("wtype", "-s", "55", "file", "-k", "Return")
+        wait(lambda: lab.state().get("hintStatus") == f'3 of {total} match "file"'
+             and lab.state().get("focusOwner") == "listFocus", "filter counts available items")
+        lab.key("a", "ctrl")
+        wait(lambda: lab.state().get("selCount") == 3, "all matching files selected")
+        lab.key("Escape")
+        wait(lambda: lab.state().get("selCount") == 0 and lab.model().get("count") == 3,
+             "Escape clears the selection before changing the filtered list")
+        lab.key("Escape")
+        lab.ready(folder, total)
+
+    filter_total(4)
+    lab.key("h", "ctrl")
+    lab.ready(folder, 5)
+    filter_total(5)
+    lab.key("h", "ctrl")
+    lab.ready(folder, 4)
+    lab.key("End")
+    wait(lambda: lab.model().get("cursor_name") == "file-002.txt", "departure cursor after filtering")
+
+    lab.key("f", "ctrl")
+    lab.run("wtype", "-s", "55", "field", "-k", "Return")
+    kept("field", 1)
+    assert lab.state()["hintStatus"] == '1 result for "field"'
+    assert lab.model()["cursor_name"] == "reports/field.txt"
+    lab.key("slash")
+    lab.type("absent")
+    wait(lambda: lab.model().get("count") == 0 and lab.state().get("emptyActionPoint"),
+         "ordinary filter narrows the search")
+    wait(lambda: lab.state().get("hintStatus") == '0 of 1 match "absent"', "filtered search count")
+    click_control("emptyActionPoint")
+    kept("field", 1)
+    click_control("queryEditPoint")
+    wait(lambda: lab.state().get("focusOwner") == "searchInput", "clicking the query edits it")
+    lab.run("wtype", "-s", "55", "missing", "-k", "Return")
+    kept("missing", 0)
+    assert lab.state()["emptyActionPoint"]
+    lab.shot("missing-search")
+    click_control("emptyActionPoint")
+    restored()
+
+    lab.click(lab.state()["toolbarPoints"]["more"])
+    lab.pick("Search inside files…")
+    wait(lambda: lab.state().get("focusOwner") == "searchInput" and lab.state().get("contentSubmitPoint"),
+         "the menu opens a content field with a search button")
+    assert not lab.state()["paletteOpen"] and lab.state()["searchText"] == ""
+    lab.type("snowmelt")
+    lab.shot("content-editor")
+    assert not lab.state()["finding"], "a partial phrase does not start scanning files"
+    click_control("contentSubmitPoint")
+    kept("snowmelt", 1)
+    assert lab.state()["findContent"] and lab.model()["cursor_name"] == "reports/field.txt"
+    click_control("queryEditPoint")
+    lab.run("wtype", "-s", "55", "glacier", "-k", "Return")
+    kept("glacier", 1)
+    assert lab.state()["findContent"] and lab.model()["cursor_name"] == "reports/notes.txt"
+    click_control("queryClearPoint")
+    restored()
+
+    lab.palette("grep snowmelt", 'Search inside files for "snowmelt" in this folder and below')
+    kept("snowmelt", 1)
+    assert lab.state()["findContent"] and lab.model()["cursor_name"] == "reports/field.txt"
+    lab.key("Escape")
+    restored()
+
+    lab.key("f", "ctrl")
+    lab.type("reports")
+    wait(lambda: lab.model().get("count") == 1 and lab.state().get("finding"), "directory result")
+    lab.key("a", "ctrl")
+    lab.run("wtype", "-s", "55", "-k", "BackSpace", "-k", "Return")
+    restored()
+    lab.key("f", "ctrl")
+    lab.run("wtype", "-s", "55", "reports", "-k", "Return")
+    kept("reports", 1)
+    lab.key("Return")
+    lab.ready(nested, 2)
+    assert not lab.state()["finding"] and not lab.state()["queryVisible"]
+    lab.key("Escape")
+    assert lab.model()["location"] == str(nested)
+
+    empty = folder / "empty"
+    empty.mkdir()
+    lab.jump(empty)
+    wait(lambda: lab.state().get("emptyActionPoint"), "empty folder action")
+    click_control("emptyActionPoint")
+    wait(lambda: lab.state().get("promptOpen") and lab.state().get("promptMode") == "newfolder",
+         "empty folder offers the standard New folder prompt")
+    lab.key("Escape")
+    wait(lambda: not lab.state().get("promptOpen") and lab.state().get("focusOwner") == "listFocus",
+         "folder has focus after the prompt closes")
+    assert not list(empty.iterdir()), "cancelling the prompt leaves the folder alone"
+    hidden = folder / "hidden"
+    hidden.mkdir()
+    (hidden / ".private").touch()
+    lab.jump(hidden)
+    wait(lambda: lab.state().get("emptyScope") == "hidden" and lab.state().get("emptyActionPoint"),
+         "hidden-only folder offers Show hidden files")
+    click_control("emptyActionPoint")
+    lab.ready(hidden, 1)
+    assert lab.model()["cursor_name"] == ".private"
+    lab.key("f", "ctrl")
+    lab.run("wtype", "-s", "55", "private", "-k", "Return")
+    kept("private", 1)
+    assert lab.model()["cursor_name"] == ".private"
+    lab.key("h", "ctrl")
+    kept("private", 0)
+    lab.key("Escape")
+    lab.ready(hidden, 0)
+
+    missing = folder / "unavailable"
+    lab.jump(missing)
+    wait(lambda: lab.state().get("hintStatus") == "This folder no longer exists"
+         and lab.state().get("emptyActionPoint"), "missing folder offers Try again")
+    missing.mkdir()
+    (missing / "returned.txt").touch()
+    click_control("emptyActionPoint")
+    lab.ready(missing, 1)
+    assert lab.model()["cursor_name"] == "returned.txt"
+
+
+def partial_search_status(lab):
+    folder = lab.fixture / "surveys"
+    deep = folder / "archive/a/b/c/d/e/f/g/h"
+    deep.mkdir(parents=True)
+    for path in (folder / "field notes.txt", folder / "field budget.csv", deep / "field log.txt"):
+        path.write_text("survey")
+    lab.launch(folder)
+    lab.key("f", "ctrl")
+    lab.run("wtype", "-s", "55", "field", "-k", "Return")
+
+    def check(count, prefix):
+        def shown():
+            state = lab.state()
+            return (state.get("model", {}).get("count") == count and not state.get("findPending")
+                    and state.get("hintShown") == f"{prefix} · Deeper folders were skipped")
+        wait(shown, f"the displayed status explains the incomplete search with {count} visible hits")
+
+    check(2, "2 results")
+    lab.key("slash")
+    lab.type("budget")
+    check(1, "1 of 2")
+    lab.shot("partial-search-filter")
+    lab.key("a", "ctrl")
+    lab.type("absent")
+    check(0, "0 of 2")
+    lab.key("Escape")
+    check(2, "2 results")
+    lab.key("Escape")
+    lab.ready(folder, 3)
+    assert not lab.state()["findNotice"] and "skipped" not in lab.state()["hintShown"]
+    # A previous action's message must yield to a command-palette search too.
+    lab.key("equal", "ctrl")
+    wait(lambda: lab.state().get("hintShown", "").startswith("Zoom "), "zoom message")
+    lab.palette("grep survey", 'Search inside files for "survey" in this folder and below')
+    check(2, "2 results")
+    assert lab.state()["findContent"]
+
+
+def fast_enter(lab, *, local_filter):
+    folder = lab.fixture / ("fast-filter" if local_filter else "fast-search")
+    wrong = folder / "Aardvark"
+    target = folder / "Zebra"
+    wrong.mkdir(parents=True)
+    target.mkdir()
+    # Give the second Return a chance to arrive before the first result.
+    total = 200000 if local_filter else 40000
+    for i in range(total):
+        (folder / f"sample-{i:05}.txt").touch()
+    lab.launch(folder)
+    lab.ready(folder, total + 2)
+    assert lab.model()["cursor_name"] == wrong.name
+    if local_filter:
+        # A longer query can already have matching rows from its first letter.
+        lab.key("slash")
+        field, query = "filterInput", "z"
+    else:
+        lab.key("f", "ctrl")
+        field, query = "searchInput", "zebra"
+    wait(lambda: lab.state().get("focusOwner") == field, f"{field} has focus")
+    lab.run("wtype", "-s", "55", query, "-k", "Return", "-k", "Return")
+
+    def landed():
+        state = lab.state()
+        model = state.get("model", {})
+        assert model.get("location") != str(wrong), f"Return opened a stale row after {field}"
+        # A sufficiently quick query can finish between the two keystrokes.
+        if model.get("location") == str(target):
+            return True
+        if model.get("count") != 1 or model.get("cursor_name") != target.name:
+            return False
+        if local_filter:
+            return state.get("shownFilter") == query and not state.get("filterPending")
+        return state.get("finding") and not state.get("findPending")
+
+    wait(landed, "only the requested folder may be opened")
+    if lab.model().get("location") != str(target):
+        lab.key("Return")
+    lab.ready(target, 0)
+    assert not lab.state()["finding"] and not lab.state()["filterBarActive"]
+
+
+def search_fast_enter(lab):
+    fast_enter(lab, local_filter=False)
+
+
+def filter_fast_enter(lab):
+    fast_enter(lab, local_filter=True)
+
+
+def keyboard_pages(lab):
+    folder = lab.fixture / "paging"
+    files(folder, 400)
+    lab.launch(folder)
+    for view in ("Rows", "Grid", "Columns"):
+        if view != "Rows":
+            lab.view(view)
+        lab.key("Home")
+        wait(lambda: lab.model().get("cursor") == 0 and lab.state().get("tag") == "settle", "at the top")
+        distance = lab.state()["pageDistance"]
+        assert distance > 1
+        lab.key("Page_Down")
+        wait(lambda: lab.model().get("cursor") == distance, f"{view} moves one visible page")
+        lab.key("Page_Up", "shift")
+        wait(lambda: lab.model().get("cursor") == 0 and lab.state().get("selCount") == distance + 1,
+             f"{view} Shift+Page Up includes both endpoints")
+        lab.key("Escape")
+        wait(lambda: lab.state().get("selCount") == 0, "selection clears")
+        if view == "Grid":
+            lab.key("Right", "shift")
+            wait(lambda: lab.model().get("cursor") == 1 and lab.state().get("selCount") == 2,
+                 "Shift+Right extends the selection to the next tile")
+            lab.key("Escape")
+            lab.key("Home")
+        lab.resize(500)
+        lab.key("Right" if view == "Grid" else "Down")
+        wait(lambda: lab.state().get("windowHeight") == 500 and lab.model().get("cursor") == 1,
+             "smaller viewport is active")
+        shorter = lab.state()["pageDistance"]
+        assert 0 < shorter < distance
+        lab.key("Page_Down", "shift")
+        wait(lambda: lab.model().get("cursor") == 1 + shorter and lab.state().get("selCount") == shorter + 1,
+             f"{view} Shift+Page Down adapts to a smaller window")
+        lab.key("Escape")
+        lab.resize(HEIGHT)
+        lab.key("Home")
+        lab.ready(folder, 400)
+
+
 CASES = {case.__name__: case for case in (
     up_history, background_sort, locale_dates, folders_first, scroll_track,
     modal_wheel, columns_selection, columns_arrows, new_template,
-    empty_file_creation, transfer_conflict_display,
+    empty_file_creation, transfer_conflict_display, search_and_empty_actions, partial_search_status,
+    search_fast_enter, filter_fast_enter, keyboard_pages,
 )}
 
 
