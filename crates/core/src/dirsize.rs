@@ -3,13 +3,14 @@
 //! A folder's size is the apparent size of every regular file under it —
 //! what copying it would move — with each hard-linked file counted once.
 //! The walk is the kind that must never surprise:
-//! - symlinks are never followed (a link to `/` or to a parent);
+//! - the containing folder may be an alias, but the row and its contents
+//!   never follow symlinks (a link to `/` or to a parent);
 //! - it never enters a mount, even if the row itself is the mount point;
 //! - it is bounded, cancellable, and reports when it could not see
 //!   everything, so a partial number is never shown as exact.
 
 use crate::lister::CancelToken;
-use rustix::fd::{AsFd, BorrowedFd};
+use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
 use rustix::fs::{
     fstat, makedev, openat2, statx, AtFlags, FileType, Mode, OFlags, RawDir, ResolveFlags, Statx,
     StatxAttributes, StatxFlags, CWD,
@@ -18,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SizeLimits {
@@ -85,6 +86,80 @@ fn boundary(stat: &Statx) -> bool {
         .intersects(StatxAttributes::AUTOMOUNT | StatxAttributes::MOUNT_ROOT)
 }
 
+fn local_row(root: &Path, mounts: &crate::mount_table::MountInfo) -> bool {
+    mounts.resolve(root).is_ok_and(|owner| {
+        !crate::stall::can_stall(&owner.fs_type)
+            && (root == Path::new("/") || owner.mount_point != root)
+    })
+}
+
+/// Slow path only for an already browsed parent containing a symlink.
+/// Resolve one link at a time so an alias cannot take the next lookup
+/// onto a known remote mount. Keep the final directory descriptor for
+/// the row lookup, and the resolved path for the mount boundary index.
+fn alias_parent(
+    parent: &Path,
+    mounts: &crate::mount_table::MountInfo,
+    cancel: &CancelToken,
+) -> Option<(OwnedFd, PathBuf)> {
+    let flags = OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let mut path = parent.to_owned();
+    // Linux permits up to 40 symbolic links in a pathname.
+    'resolve: for _ in 0..=40 {
+        let mut dir = rustix::fs::open("/", flags, Mode::empty()).ok()?;
+        let mut resolved = PathBuf::from("/");
+        let mut parts = path.components();
+        while let Some(part) = parts.next() {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            let name = match part {
+                Component::RootDir | Component::CurDir => continue,
+                Component::Normal(name) => {
+                    resolved.push(name);
+                    name
+                }
+                Component::ParentDir => {
+                    resolved.pop();
+                    OsStr::new("..")
+                }
+                Component::Prefix(_) => return None,
+            };
+            let owner = mounts.resolve(&resolved).ok()?;
+            if crate::stall::can_stall(&owner.fs_type) || owner.fs_type.starts_with("fuse.") {
+                return None;
+            }
+            // O_PATH without O_DIRECTORY can pin an idle automount without
+            // triggering it. Never take the next step from such a descriptor.
+            let child = rustix::fs::openat(&dir, name, flags, Mode::empty()).ok()?;
+            let md = statx(
+                &child,
+                "",
+                AtFlags::EMPTY_PATH | AtFlags::NO_AUTOMOUNT | AtFlags::STATX_DONT_SYNC,
+                StatxFlags::TYPE,
+            )
+            .ok()?;
+            if md.stx_attributes.contains(StatxAttributes::AUTOMOUNT) {
+                return None;
+            }
+            match FileType::from_raw_mode(md.stx_mode.into()) {
+                FileType::Directory => dir = child,
+                FileType::Symlink if owner.fs_type != "proc" => {
+                    let target = rustix::fs::readlinkat(&child, "", Vec::new()).ok()?;
+                    resolved.pop();
+                    resolved.push(OsStr::from_bytes(target.to_bytes()));
+                    resolved.push(parts.as_path());
+                    path = resolved;
+                    continue 'resolve;
+                }
+                _ => return None,
+            }
+        }
+        return Some((dir, resolved));
+    }
+    None
+}
+
 fn measure(
     root: &Path,
     cancel: &CancelToken,
@@ -93,23 +168,9 @@ fn measure(
     inspect: impl Fn(BorrowedFd<'_>, &OsStr) -> rustix::io::Result<Statx>,
 ) -> Sized {
     // Even statx(DONT_SYNC) can require path revalidation on a mounted
-    // server. Reject known boundaries before lookup. Index by parent so
-    // ordinary files need neither an allocated path nor a mount-table scan.
-    let Ok(owner) = mounts.resolve(root) else {
+    // server. Reject known boundaries before lookup.
+    if !local_row(root, mounts) {
         return Sized::default();
-    };
-    if crate::stall::can_stall(&owner.fs_type)
-        || (root != Path::new("/") && owner.mount_point == root)
-    {
-        return Sized::default();
-    }
-    let mut mounted: HashMap<&Path, HashSet<&OsStr>> = HashMap::new();
-    for boundary in mounts.walk_boundaries() {
-        if let Ok(rel) = boundary.strip_prefix(root) {
-            if let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) {
-                mounted.entry(parent).or_default().insert(name);
-            }
-        }
     }
     // The device of a mounted row already belongs to the share. Anchor at
     // its parent so NO_XDEV refuses the very first crossing, including bind
@@ -121,17 +182,37 @@ fn measure(
     };
     let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS;
-    // The mount index uses lexical paths. Following a link to a different
-    // parent would invalidate both the owner and the child boundaries.
-    let Ok(parent) = openat2(
+    let resolved;
+    let (parent, root) = match openat2(
         CWD,
         parent,
         OFlags::PATH | OFlags::CLOEXEC,
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS,
-    ) else {
-        return Sized::default();
+    ) {
+        Ok(fd) => (fd, root),
+        Err(rustix::io::Errno::LOOP) => {
+            let Some((fd, path)) = alias_parent(parent, mounts, cancel) else {
+                return Sized::default();
+            };
+            resolved = path.join(name);
+            if !local_row(&resolved, mounts) {
+                return Sized::default();
+            }
+            (fd, resolved.as_path())
+        }
+        Err(_) => return Sized::default(),
     };
+    // Index by physical parent so ordinary files need neither an allocated
+    // path nor a mount-table scan.
+    let mut mounted: HashMap<&Path, HashSet<&OsStr>> = HashMap::new();
+    for boundary in mounts.walk_boundaries() {
+        if let Ok(rel) = boundary.strip_prefix(root) {
+            if let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) {
+                mounted.entry(parent).or_default().insert(name);
+            }
+        }
+    }
     // NO_XDEV can reject a crossing after lookup has already requested an
     // automount. Check the final component before asking for a directory.
     if name != "." && !matches!(inspect(parent.as_fd(), name), Ok(md) if !boundary(&md)) {
@@ -237,6 +318,19 @@ fn measure(
 mod view_tests {
     use super::*;
 
+    // Synthetic mountinfo names the physical paths the kernel would show,
+    // even if the temporary directory itself sits under an alias.
+    fn mount_name(path: &Path) -> String {
+        path.canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replace('\\', "\\134")
+            .replace(' ', "\\040")
+            .replace('\t', "\\011")
+            .replace('\n', "\\012")
+    }
+
     #[test]
     fn ambiguous_mounts_only_limit_the_affected_subtree() {
         let home = tempfile::tempdir().unwrap();
@@ -250,7 +344,7 @@ mod view_tests {
             "1 0 0:1 / / rw - ext4 /dev/root rw\n\
              2 1 0:2 / {0} rw - tmpfs tmpfs rw\n\
              3 1 0:3 / {0} rw - nfs server:/offline rw\n",
-            stacked.display()
+            mount_name(&stacked)
         );
         let mounts = crate::mount_table::MountInfo::parse(table.as_bytes()).unwrap();
         assert!(mounts.visible_mounts().is_err());
@@ -283,20 +377,76 @@ mod view_tests {
     }
 
     #[test]
-    fn a_symlinked_ancestor_cannot_redirect_a_size_walk() {
+    fn local_alias_uses_the_resolved_mount_boundaries() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
-        std::fs::create_dir_all(root.join("other/row")).unwrap();
-        std::fs::write(root.join("other/row/file"), b"remote").unwrap();
-        std::os::unix::fs::symlink("other", root.join("alias")).unwrap();
+        let parent = root.join("local data");
+        let row = parent.join("row");
+        std::fs::create_dir_all(row.join("share")).unwrap();
+        std::fs::write(row.join("file"), b"local").unwrap();
+        std::fs::write(row.join("share/other"), b"more").unwrap();
+        std::fs::create_dir(root.join("links")).unwrap();
+        std::os::unix::fs::symlink("../local data", root.join("links/data")).unwrap();
+        std::os::unix::fs::symlink(root.join("links/data"), root.join("alias")).unwrap();
+        let alias = root.join("alias/row");
         assert_eq!(
-            dir_size(
-                &root.join("alias/row"),
-                &CancelToken::new(),
-                SizeLimits::default()
-            ),
-            Sized::default()
+            dir_size(&alias, &CancelToken::new(), SizeLimits::default()),
+            Sized {
+                files: 2,
+                bytes: 9,
+                complete: true
+            }
         );
+
+        for mount in [&parent, &row, &row.join("share")] {
+            let table = format!(
+                "1 0 0:1 / / rw - ext4 /dev/root rw\n\
+                 2 1 0:2 / {} rw - nfs server:/share rw\n",
+                mount_name(mount)
+            );
+            let mounts = crate::mount_table::MountInfo::parse(table.as_bytes()).unwrap();
+            let nested = mount.ends_with("share");
+            let size = measure(
+                &alias,
+                &CancelToken::new(),
+                SizeLimits::default(),
+                &mounts,
+                |dir, name| {
+                    assert!(
+                        nested && name != "share",
+                        "probed a remote path via an alias"
+                    );
+                    probe(dir, name)
+                },
+            );
+            if nested {
+                assert_eq!(
+                    size,
+                    Sized {
+                        files: 1,
+                        bytes: 5,
+                        complete: false
+                    }
+                );
+            } else {
+                assert_eq!(size, Sized::default());
+            }
+        }
+    }
+
+    #[test]
+    fn only_ancestors_may_be_aliases_and_cycles_stop() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        std::os::unix::fs::symlink("folder", root.join("alias")).unwrap();
+        std::os::unix::fs::symlink("cycle", root.join("cycle")).unwrap();
+        for path in ["alias", "cycle/row"] {
+            assert_eq!(
+                dir_size(&root.join(path), &CancelToken::new(), SizeLimits::default()),
+                Sized::default()
+            );
+        }
     }
 
     #[test]
@@ -310,7 +460,7 @@ mod view_tests {
             "1 0 0:1 / / rw - ext4 /dev/root rw\n\
              2 1 0:2 / {0}/share rw - nfs server:/share rw\n\
              3 1 0:3 / {0}/sub/offline rw - nfs4 server:/offline rw\n",
-            root.display()
+            mount_name(root)
         );
         let mounts = crate::mount_table::MountInfo::parse(table.as_bytes()).unwrap();
         let size = |path: &Path| {
