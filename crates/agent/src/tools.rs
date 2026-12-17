@@ -513,15 +513,13 @@ fn copy(
     let root = endpoint.open(wait, call.cancel, &mut |words| {
         call.report.progress(0.0, None, &words)
     })?;
-    let dest = admit::device_folder(&root, folder.unwrap_or(""))
-        .map_err(|m| {
-            Failure::new(
-                "folder_not_found",
-                m,
-                "Call list_device_folders and pick one of its folders.",
-            )
-        })?
-        .path;
+    let dest = admit::device_folder(&root, folder.unwrap_or("")).map_err(|m| {
+        Failure::new(
+            "folder_not_found",
+            m,
+            "Call list_device_folders and pick one of its folders.",
+        )
+    })?;
     let copied = copy_files(&dest, sources, roots, skip, call, &mut |_, _| {});
     let next = match endpoint {
         Endpoint::Phone { phone, .. } if phone.kind == gust_remote::phones::PhoneKind::Apple => {
@@ -544,7 +542,7 @@ fn copy(
         skipped: copied.skipped,
         failed: copied.failed,
         next_step: next,
-        uncertain: false,
+        uncertain: copied.uncertain,
     }
     .finish()
 }
@@ -554,6 +552,7 @@ struct Copied {
     skipped: Vec<String>,
     failed: Vec<Value>,
     cancelled: bool,
+    uncertain: bool,
 }
 
 /// A moment in one file's copy, for tests to act at.
@@ -568,7 +567,8 @@ enum Moment {
 
 /// What became of one file.
 enum One {
-    Sent(String),
+    Sent(String, u64),
+    Uncertain,
     Skipped,
     Failed(String),
     Cancelled,
@@ -583,7 +583,7 @@ enum One {
 /// what it saw. So no wait on the device, however long, leaves room for a
 /// file to become a folder or another file.
 fn copy_files(
-    dest: &std::path::Path,
+    dest: &admit::DeviceFolder,
     sources: &[admit::Admitted],
     roots: &[PathBuf],
     skip: bool,
@@ -591,13 +591,14 @@ fn copy_files(
     at: &mut dyn FnMut(Moment, usize),
 ) -> Copied {
     let total: u64 = sources.iter().map(|s| s.bytes).sum();
-    let fstype = gust_core::stall::fstype_for(dest).unwrap_or_default();
+    let fstype = gust_core::stall::fstype_for(&dest.path).unwrap_or_default();
     let mut base = 0u64;
     let mut out = Copied {
         sent: Vec::new(),
         skipped: Vec::new(),
         failed: Vec::new(),
         cancelled: false,
+        uncertain: false,
     };
     for (i, s) in sources.iter().enumerate() {
         at(Moment::BeforeFile, i);
@@ -621,9 +622,17 @@ fn copy_files(
         );
         base += s.bytes;
         match one {
-            One::Sent(name) => out
+            One::Sent(name, bytes) => out
                 .sent
-                .push(json!({"source": path, "name": name, "bytes": s.bytes})),
+                .push(json!({"source": path, "name": name, "bytes": bytes})),
+            One::Uncertain => {
+                out.uncertain = true;
+                out.failed.push(json!({"source": path, "reason": "Could not verify the file on the device. Check it before retrying."}));
+                for remaining in &sources[i + 1..] {
+                    out.failed.push(json!({"source": display(&remaining.path), "reason": "Not sent because the previous transfer was not confirmed."}));
+                }
+                break;
+            }
             One::Skipped => out.skipped.push(path),
             One::Failed(reason) => out.failed.push(json!({"source": path, "reason": reason})),
             One::Cancelled => {
@@ -638,7 +647,7 @@ fn copy_files(
 #[allow(clippy::too_many_arguments)]
 fn copy_one(
     s: &admit::Admitted,
-    dest: &std::path::Path,
+    dest: &admit::DeviceFolder,
     fstype: &str,
     roots: &[PathBuf],
     skip: bool,
@@ -667,9 +676,10 @@ fn copy_one(
     }
     // The device first: the folder, anchored without following links, and
     // the name clash.
-    let dst_dir = match gust_ops::anchor::resolve_parent(&dest.join(&dst_name)) {
-        Ok((dir, _)) => dir,
-        Err(_) => return One::Failed("The folder on the device could not be opened.".into()),
+    let Some(dst_dir) = dest.checked_parent(&dst_name) else {
+        return One::Failed(
+            "The device folder changed or became unavailable. Reopen the device.".into(),
+        );
     };
     if dst_dir.stat_child(&dst_name).is_ok() {
         if skip {
@@ -681,7 +691,7 @@ fn copy_one(
         }
     }
     // Then the file, as the last step before the engine.
-    if admit::source(&display(&s.path), roots).map(|a| a.identity) != Ok(s.identity) {
+    if admit::source(&display(&s.path), roots).as_ref() != Ok(s) {
         return One::Failed("It changed after it was admitted, so it was not sent.".into());
     }
     let (src_dir, src_name) = match gust_ops::anchor::resolve_parent(&s.path) {
@@ -695,12 +705,16 @@ fn copy_one(
     match gust_ops::engine::copy_admitted_file(
         &src_dir, &src_name, s.identity, &dst_dir, &dst_name, cancel, on_bytes,
     ) {
-        Ok(_) => One::Sent(dst_name.to_string_lossy().into_owned()),
+        Ok(bytes) if dest.checked_parent(&dst_name).is_some() => {
+            One::Sent(dst_name.to_string_lossy().into_owned(), bytes)
+        }
+        Ok(_) => One::Uncertain,
+        Err(ref e) if gust_ops::engine::delivery_uncertain(e) => One::Uncertain,
         Err(OpError::Cancelled) => One::Cancelled,
         Err(OpError::Conflict(_)) => One::Failed(
             "A file with that name appeared on the device meanwhile; it was left alone.".into(),
         ),
-        Err(OpError::Io(e)) => One::Failed(gust_ops::engine::plain_io_message_at(&e, dest)),
+        Err(OpError::Io(e)) => One::Failed(gust_ops::engine::plain_io_message_at(&e, &dest.path)),
         Err(OpError::Refused(why)) if why.contains("no longer the file") => {
             One::Failed("It changed after it was admitted, so it was not sent.".into())
         }
@@ -762,11 +776,18 @@ mod tests {
             cancel: &cancel,
             report: &Quiet,
         };
-        copy_files(&c.dest, &c.sources, &c.roots, false, &call, &mut |m, i| {
-            if m == at && i == 1 {
-                swap(&c.home);
-            }
-        })
+        copy_files(
+            &admit::device_folder(&c.dest, "").unwrap(),
+            &c.sources,
+            &c.roots,
+            false,
+            &call,
+            &mut |m, i| {
+                if m == at && i == 1 {
+                    swap(&c.home);
+                }
+            },
+        )
     }
 
     fn only_first_arrived(c: &Case, copied: &Copied) {
@@ -813,19 +834,80 @@ mod tests {
             cancel: &cancel,
             report: &Quiet,
         };
-        let copied = copy_files(&c.dest, &c.sources, &c.roots, false, &call, &mut |m, i| {
-            if m == Moment::Admitted && i == 1 {
-                let photo = c.home.join("photo.jpg");
-                std::fs::rename(&photo, c.home.join("aside.jpg")).unwrap();
-                std::fs::write(&photo, b"someone else's").unwrap();
-            }
-        });
+        let copied = copy_files(
+            &admit::device_folder(&c.dest, "").unwrap(),
+            &c.sources,
+            &c.roots,
+            false,
+            &call,
+            &mut |m, i| {
+                if m == Moment::Admitted && i == 1 {
+                    let photo = c.home.join("photo.jpg");
+                    std::fs::rename(&photo, c.home.join("aside.jpg")).unwrap();
+                    std::fs::write(&photo, b"someone else's").unwrap();
+                }
+            },
+        );
         only_first_arrived(&c, &copied);
         assert!(copied.failed[0]["reason"]
             .as_str()
             .unwrap()
             .contains("changed after it was admitted"));
         let _ = std::fs::remove_dir_all(&c.root);
+    }
+
+    #[test]
+    fn a_reconnected_device_does_not_inherit_the_rest_of_a_send() {
+        let c = case("reconnected");
+        let original = c.root.join("original");
+        let cancel = CancelToken::new();
+        let call = Call {
+            cancel: &cancel,
+            report: &Quiet,
+        };
+        let copied = copy_files(
+            &admit::device_folder(&c.dest, "").unwrap(),
+            &c.sources,
+            &c.roots,
+            false,
+            &call,
+            &mut |m, i| {
+                if m == Moment::BeforeFile && i == 1 {
+                    std::fs::rename(&c.dest, &original).unwrap();
+                    std::fs::create_dir(&c.dest).unwrap();
+                }
+            },
+        );
+        assert_eq!(std::fs::read(original.join("first.bin")).unwrap(), b"first");
+        assert_eq!(std::fs::read_dir(&c.dest).unwrap().count(), 0);
+        assert_eq!(copied.sent.len(), 1);
+        assert_eq!(copied.failed.len(), 1);
+        std::fs::remove_dir_all(&c.root).unwrap();
+    }
+
+    #[test]
+    fn losing_the_folder_during_publication_requires_a_device_check() {
+        let c = case("disconnected");
+        let original = c.root.join("original");
+        let cancel = CancelToken::new();
+        let call = Call {
+            cancel: &cancel,
+            report: &Quiet,
+        };
+        let dest = admit::device_folder(&c.dest, "").unwrap();
+        let copied = copy_files(&dest, &c.sources, &c.roots, false, &call, &mut |m, i| {
+            if m == Moment::Admitted && i == 0 {
+                std::fs::rename(&c.dest, &original).unwrap();
+                std::fs::create_dir(&c.dest).unwrap();
+            }
+        });
+        assert!(copied.uncertain);
+        assert!(copied.sent.is_empty());
+        assert_eq!(copied.failed.len(), 2);
+        assert_eq!(std::fs::read_dir(&c.dest).unwrap().count(), 0);
+        assert_eq!(std::fs::read(original.join("first.bin")).unwrap(), b"first");
+        assert_eq!(std::fs::read(c.home.join("first.bin")).unwrap(), b"first");
+        std::fs::remove_dir_all(&c.root).unwrap();
     }
 
     #[test]
@@ -838,7 +920,7 @@ mod tests {
             report: &Quiet,
         };
         let copied = copy_files(
-            &c.dest,
+            &admit::device_folder(&c.dest, "").unwrap(),
             &c.sources[1..],
             &c.roots,
             false,

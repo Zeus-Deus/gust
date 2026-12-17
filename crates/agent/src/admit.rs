@@ -124,6 +124,18 @@ pub struct DeviceFolder {
     pub dir: OwnedFd,
 }
 
+impl DeviceFolder {
+    /// A disconnected device can leave an ordinary directory at the same
+    /// path, or another device can appear there between files. Compare the
+    /// held descriptors before using the engine's no-follow destination.
+    pub fn checked_parent(&self, name: &OsStr) -> Option<gust_ops::anchor::DirHandle> {
+        let (dir, _) = gust_ops::anchor::resolve_parent(&self.path.join(name)).ok()?;
+        let expected = rustix::fs::fstat(&self.dir).ok()?;
+        let current = dir.stat_self().ok()?;
+        (expected.st_dev == current.st_dev && expected.st_ino == current.st_ino).then_some(dir)
+    }
+}
+
 pub fn device_folder(root: &Path, raw: &str) -> Result<DeviceFolder, &'static str> {
     let relative = Path::new(raw.trim_matches('/'));
     if raw.contains('\0') || raw.len() > 4096 {

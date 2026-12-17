@@ -146,6 +146,26 @@ impl From<rustix::io::Errno> for OpError {
 
 pub type OpResult<T> = Result<T, OpError>;
 
+#[derive(Debug)]
+struct DeliveryUncertain;
+
+impl std::fmt::Display for DeliveryUncertain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The copy was not confirmed. The file may already be there. The original was kept. Check the destination before trying again.")
+    }
+}
+
+impl std::error::Error for DeliveryUncertain {}
+
+fn uncertain() -> OpError {
+    OpError::Io(io::Error::other(DeliveryUncertain))
+}
+
+/// Publication may have reached the device. Never retry this delivery blindly.
+pub fn delivery_uncertain(error: &OpError) -> bool {
+    matches!(error, OpError::Io(e) if e.get_ref().is_some_and(|inner| inner.is::<DeliveryUncertain>()))
+}
+
 /// Publication never authorizes replacement. Replace callers must preserve
 /// their approved existing object before reaching this boundary; a later
 /// occupant is another conflict, for every policy (including Skip).
@@ -269,7 +289,7 @@ pub(crate) struct Staged {
     claim: Option<PathBuf>,
     publication: RegularPublication,
     cancel: CancelToken,
-    identity: FileIdentity,
+    pub(crate) identity: FileIdentity,
     pub(crate) written: u64,
 }
 
@@ -349,7 +369,7 @@ impl Staged {
     /// Give the staged file its real name. The caller has made its bytes
     /// durable first (per file, or for a whole batch with one `syncfs`).
     pub(crate) fn commit(self, dst_dir: &DirHandle, dst_name: &OsStr) -> OpResult<u64> {
-        self.commit_with_receipts(dst_dir, dst_name, None)
+        self.commit_with_receipts(dst_dir, dst_name, None, false)
     }
 
     fn commit_with_receipts(
@@ -357,6 +377,7 @@ impl Staged {
         dst_dir: &DirHandle,
         dst_name: &OsStr,
         receipts: Option<&mut Vec<Staged>>,
+        device_send: bool,
     ) -> OpResult<u64> {
         #[cfg(test)]
         publication_tests::before_publication();
@@ -368,6 +389,14 @@ impl Staged {
             // remains as evidence, never authority over this replacement.
             return Err(OpError::Refused(
                 "staged file changed before publication; source and recovery claim kept".into(),
+            ));
+        }
+        // Bytes accepted by write(2) are not a receipt for the resulting
+        // object length on a device-backed filesystem.
+        if self.identity.size != self.written {
+            self.discard(dst_dir);
+            return Err(OpError::Refused(
+                "The destination did not retain the complete file. The original was kept.".into(),
             ));
         }
         if self.cancel.checkpoint() {
@@ -385,8 +414,7 @@ impl Staged {
                 return Err(if e.kind() == io::ErrorKind::AlreadyExists {
                     OpError::Conflict(PathBuf::from(dst_name))
                 } else {
-                    OpError::Io(io::Error::other(
-                        "The copy was not confirmed. A complete file may already be there. The original and recovery record were kept. Check the destination before trying again."))
+                    uncertain()
                 });
             }
             #[cfg(test)]
@@ -401,6 +429,11 @@ impl Staged {
             // Even the final rename can fail (a full directory, a vanished
             // parent). The staging file is ours; do not abandon it.
             self.discard(dst_dir);
+            if device_send
+                && matches!(&e, OpError::Io(error) if error.kind() != io::ErrorKind::Unsupported)
+            {
+                return Err(uncertain());
+            }
             return Err(e);
         }
         let written = self.written;
@@ -461,7 +494,7 @@ pub(crate) fn stage_regular_file(
         src_name,
         dst_dir,
         dst_name,
-        policy,
+        &Transfer::Copy(policy),
         cancel,
         on_bytes,
         durable,
@@ -492,7 +525,7 @@ pub fn copy_admitted_file(
         src_name,
         dst_dir,
         dst_name,
-        ConflictPolicy::Ask,
+        &Transfer::Copy(ConflictPolicy::Ask),
         cancel,
         on_bytes,
         true,
@@ -500,8 +533,18 @@ pub fn copy_admitted_file(
         Some(admitted),
         &mut |_| {},
     )? {
-        None => Ok(0),
-        Some(staged) => staged.commit(dst_dir, dst_name),
+        None => Err(OpError::Conflict(dst_name.into())),
+        Some(staged) => {
+            let expected = staged.identity;
+            let written = staged.commit_with_receipts(dst_dir, dst_name, None, true)?;
+            let final_stat = dst_dir.stat_child(dst_name).map_err(|_| uncertain())?;
+            if classify(&final_stat) != FileClass::Regular
+                || !expected.matches(&FileIdentity::from_stat(&final_stat))
+            {
+                return Err(uncertain());
+            }
+            Ok(written)
+        }
     }
 }
 
@@ -511,7 +554,7 @@ pub(crate) fn stage_regular_file_cached(
     src_name: &OsStr,
     dst_dir: &DirHandle,
     dst_name: &OsStr,
-    policy: ConflictPolicy,
+    transfer: &Transfer,
     cancel: &CancelToken,
     on_bytes: &mut dyn FnMut(u64),
     durable: bool,
@@ -519,12 +562,64 @@ pub(crate) fn stage_regular_file_cached(
     on_flush: &mut dyn FnMut(bool),
 ) -> OpResult<Option<Staged>> {
     stage_regular_file_checked(
-        src_dir, src_name, dst_dir, dst_name, policy, cancel, on_bytes, durable, sources, None,
+        src_dir, src_name, dst_dir, dst_name, transfer, cancel, on_bytes, durable, sources, None,
         on_flush,
     )
 }
 
+/// Keep the identities of the destination objects we actually created,
+/// before a later lookup could pick up a replacement under the same name.
+pub(crate) enum Transfer {
+    Copy(ConflictPolicy),
+    Move(
+        ConflictPolicy,
+        std::collections::BTreeMap<PathBuf, FileIdentity>,
+    ),
+}
+
+impl Transfer {
+    pub(crate) fn policy(&self) -> ConflictPolicy {
+        match self {
+            Self::Copy(policy) | Self::Move(policy, _) => *policy,
+        }
+    }
+
+    pub(crate) fn moving(&self) -> bool {
+        matches!(self, Self::Move(..))
+    }
+
+    pub(crate) fn remember(&mut self, parent: &DirHandle, name: &OsStr, id: FileIdentity) {
+        if let Self::Move(_, receipts) = self {
+            receipts.insert(parent.path().join(name), id);
+        }
+    }
+}
+
+pub(crate) fn modified_time(seconds: i64, nanos: i64) -> rustix::fs::Timestamps {
+    use rustix::fs::{Timespec, Timestamps, UTIME_OMIT};
+    Timestamps {
+        last_access: Timespec {
+            tv_sec: 0,
+            tv_nsec: UTIME_OMIT,
+        },
+        last_modification: Timespec {
+            tv_sec: seconds,
+            tv_nsec: nanos,
+        },
+    }
+}
+
+// Some mounts cannot represent timestamps. Other failures (including I/O
+// errors) must stop the move before the original is removed.
+pub(crate) fn set_move_time(result: rustix::io::Result<()>) -> OpResult<()> {
+    match result {
+        Ok(()) | Err(rustix::io::Errno::NOTSUP | rustix::io::Errno::NOSYS) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub(crate) struct RegularSource {
+    preserve_mtime: bool,
     fd: rustix::fd::OwnedFd,
     stat: rustix::fs::Stat,
     identity: FileIdentity,
@@ -545,7 +640,7 @@ pub(crate) fn open_regular_source(
     src_name: &OsStr,
     dst_dir: &DirHandle,
     dst_name: &OsStr,
-    policy: ConflictPolicy,
+    transfer: &Transfer,
     admitted: Option<(u64, u64)>,
 ) -> OpResult<Option<RegularSource>> {
     let st = src_dir.stat_child(src_name)?;
@@ -570,7 +665,7 @@ pub(crate) fn open_regular_source(
 
     // Conflict check before doing any work.
     if dst_dir.stat_child(dst_name).is_ok() {
-        match policy {
+        match transfer.policy() {
             ConflictPolicy::Skip => return Ok(None),
             // KeepBoth is resolved by the caller choosing a free name; if a
             // name is taken here anyway, it was taken by someone else in the
@@ -600,6 +695,7 @@ pub(crate) fn open_regular_source(
     u64::try_from(st.st_size)
         .map_err(|_| OpError::Refused("source reported an invalid file size".into()))?;
     Ok(Some(RegularSource {
+        preserve_mtime: transfer.moving(),
         fd: src,
         stat: st,
         identity: source_identity,
@@ -621,7 +717,7 @@ fn stage_regular_file_checked(
     src_name: &OsStr,
     dst_dir: &DirHandle,
     dst_name: &OsStr,
-    policy: ConflictPolicy,
+    transfer: &Transfer,
     cancel: &CancelToken,
     on_bytes: &mut dyn FnMut(u64),
     durable: bool,
@@ -632,7 +728,8 @@ fn stage_regular_file_checked(
     if cancel.checkpoint() {
         return Err(OpError::Cancelled);
     }
-    let Some(source) = open_regular_source(src_dir, src_name, dst_dir, dst_name, policy, admitted)?
+    let Some(source) =
+        open_regular_source(src_dir, src_name, dst_dir, dst_name, transfer, admitted)?
     else {
         return Ok(None);
     };
@@ -748,6 +845,7 @@ fn write_stage(
 ) -> OpResult<()> {
     let expected_len = source.len();
     let RegularSource {
+        preserve_mtime,
         fd: src,
         stat: st,
         identity: source_identity,
@@ -828,6 +926,10 @@ fn write_stage(
         return Err(OpError::Cancelled);
     }
     crate::tags::carry(&src, dst);
+    if preserve_mtime {
+        let times = modified_time(source_identity.mtime, source_identity.mtime_nsec);
+        set_move_time(rustix::fs::futimens(dst, &times))?;
+    }
     // Durability before the destination name exists. fsync can itself
     // fail on a full filesystem, which is exactly when the staging file
     // must not be left behind. A batch defers this to one syncfs.
@@ -995,11 +1097,17 @@ impl BatchCopy {
         result.map(|()| stage.written)
     }
 
+    pub(crate) fn remember(&self, transfer: &mut Transfer) {
+        transfer.remember(&self.dir, &self.name, self.stage.as_ref().unwrap().identity);
+    }
+
     pub(crate) fn publish(&mut self, receipts: &mut Vec<Staged>) -> OpResult<()> {
-        self.stage
-            .take()
-            .unwrap()
-            .commit_with_receipts(&self.dir, &self.name, Some(receipts))?;
+        self.stage.take().unwrap().commit_with_receipts(
+            &self.dir,
+            &self.name,
+            Some(receipts),
+            false,
+        )?;
         Ok(())
     }
 }
@@ -1033,7 +1141,13 @@ pub fn copy_symlink(
     dst_dir: &DirHandle,
     dst_name: &OsStr,
 ) -> OpResult<()> {
-    copy_symlink_with_policy(src_dir, src_name, dst_dir, dst_name, ConflictPolicy::Ask)
+    copy_symlink_with_policy(
+        src_dir,
+        src_name,
+        dst_dir,
+        dst_name,
+        &mut Transfer::Copy(ConflictPolicy::Ask),
+    )
 }
 
 pub(crate) fn copy_symlink_with_policy(
@@ -1041,7 +1155,7 @@ pub(crate) fn copy_symlink_with_policy(
     src_name: &OsStr,
     dst_dir: &DirHandle,
     dst_name: &OsStr,
-    policy: ConflictPolicy,
+    transfer: &mut Transfer,
 ) -> OpResult<()> {
     // Copying a link onto itself would replace the original with a copy of
     // itself and hand undo a step that removes the user's only link. The
@@ -1058,11 +1172,16 @@ pub(crate) fn copy_symlink_with_policy(
         }
     }
     if dst_dir.stat_child(dst_name).is_ok() {
-        return match policy {
+        return match transfer.policy() {
             ConflictPolicy::Skip => Ok(()),
             _ => Err(OpError::Conflict(PathBuf::from(dst_name))),
         };
     }
+    let source = if transfer.moving() {
+        Some(FileIdentity::from_stat(&src_dir.stat_child(src_name)?))
+    } else {
+        None
+    };
     let target = rustix::fs::readlinkat(src_dir.as_fd(), src_name, Vec::new())?;
     let stage = staging_name(dst_name);
     let staged_abs = dst_dir.path().join(&stage);
@@ -1078,6 +1197,20 @@ pub(crate) fn copy_symlink_with_policy(
             discard_staged(dst_dir, &stage, &claim, 0);
             return Err(OpError::Recovery(e));
         }
+    }
+    if let Some(source) = source {
+        let times = modified_time(source.mtime, source.mtime_nsec);
+        if let Err(e) = set_move_time(rustix::fs::utimensat(
+            dst_dir.as_fd(),
+            &stage,
+            &times,
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )) {
+            discard_staged(dst_dir, &stage, &claim, 0);
+            return Err(e);
+        }
+        let id = FileIdentity::from_stat(&dst_dir.stat_child(&stage)?);
+        transfer.remember(dst_dir, dst_name, id);
     }
     #[cfg(test)]
     publication_tests::before_publication();
@@ -1117,20 +1250,23 @@ pub fn move_cross_fs(
 ) -> OpResult<()> {
     require_move_durability(dst_dir)?;
     let before = FileIdentity::from_stat(&src_dir.stat_child(src_name)?);
-    let Some(staged) = stage_regular_file(
+    let Some(staged) = stage_regular_file_cached(
         src_dir,
         src_name,
         dst_dir,
         dst_name,
-        policy,
+        &Transfer::Move(policy, Default::default()),
         cancel,
         &mut |_| {},
         true,
+        &mut crate::source_read::LocalMounts::default(),
+        &mut |_| {},
     )?
     else {
         // Skip has no publication receipt, including for an empty source.
         return Ok(());
     };
+    let published = staged.identity;
     staged.commit(dst_dir, dst_name)?;
 
     // Re-verify the source is byte-identical to what we copied.
@@ -1149,6 +1285,13 @@ pub fn move_cross_fs(
     }
     // Durability of the destination directory entry before unlinking.
     rustix::fs::fsync(dst_dir.as_fd())?;
+    if !published.matches(&FileIdentity::from_stat(&dst_dir.stat_child(dst_name)?))
+        || !before.matches(&FileIdentity::from_stat(&src_dir.stat_child(src_name)?))
+    {
+        return Err(OpError::Refused(
+            "file changed while finishing the move; source kept".into(),
+        ));
+    }
     if cancel.checkpoint() {
         return Err(cancelled_after_copy());
     }
@@ -1206,9 +1349,13 @@ pub fn run_copy_job(job: &mut Job, cancel: &CancelToken) -> OpResult<()> {
                 FileClass::Regular => {
                     copy_regular_file(&sd, &sn, &dd, &dn, job.conflict_policy, cancel)?;
                 }
-                FileClass::Symlink => {
-                    copy_symlink_with_policy(&sd, &sn, &dd, &dn, job.conflict_policy)?
-                }
+                FileClass::Symlink => copy_symlink_with_policy(
+                    &sd,
+                    &sn,
+                    &dd,
+                    &dn,
+                    &mut Transfer::Copy(job.conflict_policy),
+                )?,
                 FileClass::Directory => {
                     return Err(OpError::Refused(
                         "recursive directory copy not in this path".into(),
@@ -1239,6 +1386,18 @@ pub(crate) mod publication_tests;
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn move_tolerates_unsupported_timestamps_but_propagates_write_failures() {
+        use rustix::io::Errno;
+        for unsupported in [Errno::NOTSUP, Errno::NOSYS] {
+            set_move_time(Err(unsupported)).unwrap();
+        }
+        for failure in [Errno::IO, Errno::PERM, Errno::NOSPC] {
+            assert!(matches!(set_move_time(Err(failure)), Err(OpError::Io(e))
+                if e.raw_os_error() == Some(failure.raw_os_error())));
+        }
+    }
 
     thread_local! {
         pub(super) static EARLY_EOF_AFTER: std::cell::Cell<Option<u64>> = const {

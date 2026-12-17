@@ -970,3 +970,163 @@ fn a_copy_keeps_its_colour_tags_here_and_across_disks() {
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn cross_device_move_preserves_modified_times_without_following_links() {
+    use rustix::fs::{utimensat, AtFlags, Timespec, Timestamps};
+    let src = fixture("xdev-times");
+    let Some(dst) = other_fs_fixture("xdev-times") else {
+        gust_testkit::skip!("SHM", "/dev/shm unavailable");
+    };
+    assert_ne!(dev_of(&src), dev_of(&dst));
+    fs::create_dir_all(src.join("tree/dir")).unwrap();
+    fs::write(src.join("tree/dir/file"), b"nested").unwrap();
+    fs::write(src.join("single"), b"single").unwrap();
+    let target = src.join("untouched");
+    fs::write(&target, b"target").unwrap();
+    let original = fs::metadata(&target).unwrap().modified().unwrap();
+    std::os::unix::fs::symlink(&target, src.join("tree/link")).unwrap();
+    std::os::unix::fs::symlink("missing", src.join("dangling")).unwrap();
+    let paths = [
+        "single",
+        "tree/dir/file",
+        "tree/link",
+        "tree/dir",
+        "tree",
+        "dangling",
+    ];
+    let mut times = Vec::new();
+    for (i, path) in paths.iter().enumerate() {
+        let stamp = Timespec {
+            tv_sec: 1_700_000_123 + i as i64,
+            tv_nsec: 123_456_789,
+        };
+        let (dir, name) = gust_ops::resolve_parent(&src.join(path)).unwrap();
+        utimensat(
+            dir.as_fd(),
+            name,
+            &Timestamps {
+                last_access: stamp,
+                last_modification: stamp,
+            },
+            AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .unwrap();
+        times.push(
+            fs::symlink_metadata(src.join(path))
+                .unwrap()
+                .modified()
+                .unwrap(),
+        );
+    }
+    let cancel = CancelToken::new();
+    recursive::copy_tree(
+        &src.join("single"),
+        &dst.join("copy"),
+        ConflictPolicy::Ask,
+        &cancel,
+        &mut |_, _, _, _| {},
+    )
+    .unwrap();
+    assert_ne!(
+        fs::metadata(dst.join("copy")).unwrap().modified().unwrap(),
+        times[0]
+    );
+    for path in ["single", "tree", "dangling"] {
+        recursive::move_tree(
+            &src.join(path),
+            &dst.join(path),
+            ConflictPolicy::Ask,
+            &cancel,
+            &mut |_, _, _, _| {},
+        )
+        .unwrap();
+        assert!(src.join(path).symlink_metadata().is_err());
+    }
+    for (path, expected) in paths.iter().zip(times) {
+        assert_eq!(
+            fs::symlink_metadata(dst.join(path))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            expected,
+            "{path}"
+        );
+    }
+    assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), original);
+    fs::remove_dir_all(src).unwrap();
+    fs::remove_dir_all(dst).unwrap();
+}
+
+#[test]
+fn cross_device_move_cannot_delete_a_source_after_a_late_skip() {
+    let src = fixture("late-skip");
+    let Some(dst) = other_fs_fixture("late-skip") else {
+        gust_testkit::skip!("SHM", "/dev/shm unavailable");
+    };
+    assert_ne!(dev_of(&src), dev_of(&dst));
+    fs::write(src.join("file"), b"original").unwrap();
+    let result = recursive::move_tree(
+        &src.join("file"),
+        &dst.join("file"),
+        ConflictPolicy::Skip,
+        &CancelToken::new(),
+        &mut |done, _, _, _| {
+            if done == 0 {
+                fs::write(dst.join("file"), b"new arrival").unwrap();
+            }
+        },
+    );
+    assert_eq!(fs::read(dst.join("file")).unwrap(), b"new arrival");
+    assert_eq!(fs::read(src.join("file")).unwrap(), b"original");
+    assert!(matches!(result, Err(gust_ops::OpError::Conflict(_))));
+    fs::remove_dir_all(src).unwrap();
+    fs::remove_dir_all(dst).unwrap();
+}
+
+#[test]
+fn transfer_cross_device_move_keeps_original_after_destination_replacement() {
+    let src = fixture("destination-replaced");
+    let Some(dst) = other_fs_fixture("destination-replaced") else {
+        gust_testkit::skip!("SHM", "/dev/shm unavailable");
+    };
+    assert_ne!(dev_of(&src), dev_of(&dst));
+    for name in ["file", "link", "tree"] {
+        let source = src.join(name);
+        let dest = dst.join(name);
+        let victim = if name == "tree" {
+            fs::create_dir(&source).unwrap();
+            fs::write(source.join("child"), b"original").unwrap();
+            // The final link callback occurs after the regular batch was published.
+            std::os::unix::fs::symlink("child", source.join("link")).unwrap();
+            dest.join("child")
+        } else {
+            if name == "link" {
+                std::os::unix::fs::symlink("original", &source).unwrap();
+            } else {
+                fs::write(&source, b"original").unwrap();
+            }
+            dest.clone()
+        };
+        let mut replaced = false;
+        let result = recursive::move_tree(
+            &source,
+            &dest,
+            ConflictPolicy::Ask,
+            &CancelToken::new(),
+            &mut |done, total, _, _| {
+                if done == total {
+                    fs::rename(&victim, dst.join(format!("old-{name}"))).unwrap();
+                    fs::write(&victim, b"replaced").unwrap();
+                    replaced = true;
+                }
+            },
+        );
+        assert!(replaced);
+        assert!(result.is_err(), "{name}: {result:?}");
+        assert!(source.symlink_metadata().is_ok());
+        assert_eq!(fs::read(victim).unwrap(), b"replaced");
+    }
+    fs::remove_dir_all(src).unwrap();
+    fs::remove_dir_all(dst).unwrap();
+}

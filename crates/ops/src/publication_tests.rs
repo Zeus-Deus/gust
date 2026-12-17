@@ -774,9 +774,16 @@ fn failed_batch_stage_stat_cleans_up_or_retains_the_claim() {
             crate::anchor::mount_id(dd.as_fd()).unwrap(),
         )
         .unwrap();
-        let source = open_regular_source(&sd, &sn, &dd, &dn, ConflictPolicy::Ask, None)
-            .unwrap()
-            .unwrap();
+        let source = open_regular_source(
+            &sd,
+            &sn,
+            &dd,
+            &dn,
+            &Transfer::Copy(ConflictPolicy::Ask),
+            None,
+        )
+        .unwrap()
+        .unwrap();
         let mut copy = BatchCopy::new(source, Rc::new(dd), dn, |_| false);
         let claims = crate::staging::ClaimBatch::open().unwrap();
         copy.reserve(&claims).unwrap();
@@ -1007,4 +1014,86 @@ fn publication_cancellation_between_short_writes_stops_remaining_bytes() {
     assert!(!has_stage(&f.0));
     assert!(!f.0.join("destination").exists());
     assert_eq!(fs::read(f.0.join("source")).unwrap(), b"SOURCE");
+}
+
+#[test]
+fn transfer_admitted_does_not_confirm_a_short_stage_or_lost_destination() {
+    for problem in ["short-stage", "lost", "short", "replaced", "lost-reply"] {
+        let f = Fixture::new(&format!("admitted-{problem}"));
+        let _link = LinkPublication::new(&f.0);
+        let (sd, sn, dd, dn) = f.handles();
+        let root = f.0.clone();
+        let identity = FileIdentity::of_path(&root.join("source")).unwrap();
+        if problem == "short-stage" {
+            AFTER_WRITE.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move || {
+                    OpenOptions::new()
+                        .write(true)
+                        .open(stage_path(&root))
+                        .unwrap()
+                        .set_len(1)
+                        .unwrap();
+                }))
+            });
+        } else if problem == "lost-reply" {
+            at_publication(|| {
+                crate::anchor::LINK_REPLY_ERROR.with(|v| v.set(Some(rustix::io::Errno::IO)))
+            });
+        } else {
+            AFTER_LINK.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move || {
+                    let target = root.join("destination");
+                    match problem {
+                        "lost" => fs::remove_file(target).unwrap(),
+                        "short" => fs::write(target, b"x").unwrap(),
+                        "replaced" => {
+                            fs::remove_file(&target).unwrap();
+                            fs::write(target, b"CHANGE").unwrap();
+                        }
+                        _ => unreachable!(),
+                    }
+                }))
+            });
+        }
+        let result = copy_admitted_file(
+            &sd,
+            &sn,
+            (identity.dev, identity.ino),
+            &dd,
+            &dn,
+            &CancelToken::new(),
+            &mut |_| {},
+        );
+        let error = result.unwrap_err();
+        assert_eq!(
+            delivery_uncertain(&error),
+            problem != "short-stage",
+            "{problem}: {error:?}"
+        );
+        assert_eq!(fs::read(f.0.join("source")).unwrap(), b"SOURCE");
+        if problem == "short-stage" {
+            assert!(!f.0.join("destination").exists());
+        }
+        if problem == "replaced" {
+            assert_eq!(fs::read(f.0.join("destination")).unwrap(), b"CHANGE");
+        }
+    }
+}
+
+#[test]
+fn transfer_cancelled_before_rename_never_moves_the_original() {
+    let f = Fixture::new("rename-cancel");
+    let cancel = CancelToken::new();
+    let at_boundary = cancel.clone();
+    at_publication(move || at_boundary.cancel());
+    let result = crate::move_tree(
+        &f.0.join("source"),
+        &f.0.join("destination"),
+        ConflictPolicy::Ask,
+        &cancel,
+        &mut |_, _, _, _| {},
+    );
+    assert!(matches!(result, Err(OpError::Cancelled)));
+    assert_eq!(fs::read(f.0.join("source")).unwrap(), b"SOURCE");
+    assert!(!f.0.join("destination").exists());
 }
