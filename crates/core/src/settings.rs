@@ -37,7 +37,7 @@ impl Density {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RendererChoice {
-    /// Raster renderer when there is no GPU, the GPU otherwise.
+    /// Choose the renderer for the display backend and detected GPUs.
     Auto,
     Software,
     Gpu,

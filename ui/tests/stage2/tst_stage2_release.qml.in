@@ -25,9 +25,15 @@ Item {
     QtObject { id: connectionRecovery; property bool visible: false }
     QtObject { id: settingsPanel; property bool open: false }
     QtObject { id: trashPanel; property bool open: false }
-    QtObject { id: recentPanel; property bool open: false }
     QtObject { id: connectPanel; property bool open: false }
-    QtObject { id: deviceSharing; property bool open: false }
+    QtObject {
+        id: sharingModel
+        property bool sharing_busy: false
+        property bool sharing_checking: false
+        property string sharing_json: "{}"
+        signal sharing_done(string action, bool success, string message, string path)
+        function request_sharing() {}
+    }
     QtObject { id: conflictDialog; property bool visible: false }
     QtObject { id: quickLook; property bool open: false; function hide() { open = false } }
     // The pattern prompt fades out: visible until its opacity reaches 0.
@@ -59,7 +65,7 @@ Item {
         property string pendingRunToken: ""
         function qaDump(tag) { dumps = dumps.concat([tag]) }
         function focusPane(p) {}
-        function focusList() {}
+        function focusList() { win.forceActiveFocus() }
         function transferStarted(m, err, tag) { transfers = transfers.concat([[tag, err]]) }
         function chooserMenu(items) { return items }
         function contextItems(row) {
@@ -96,11 +102,49 @@ Item {
 
 @CONTEXT_MENU@
 
-@RENAME_CARD@
+@LAZY_PANELS@
 
     TestCase {
         name: "Stage2Release"
         when: windowShown
+
+        function initTestCase() {
+            for (const sheet of [renameCard, permissionsDialog, deviceSharing, recentPanel, keyMapPanel]) {
+                verify(!sheet.open)
+                compare(sheet.item, null, "reading closed state must not instantiate a panel")
+            }
+        }
+
+        function test_lazy_dialogs_keep_focus_and_background_ownership() {
+            permissionsDialog.openFor(null)
+            verify(permissionsDialog.open)
+            verify(permissionsDialog.activeFocus)
+            keyClick(Qt.Key_Escape)
+            verify(!permissionsDialog.open)
+            verify(win.activeFocus)
+            keyMapPanel.show("[]", "standard")
+            tryCompare(keyMapPanel, "activeFocus", true)
+            keyClick(Qt.Key_Escape)
+            verify(!keyMapPanel.open)
+            recentPanel.show("[]")
+            tryCompare(recentPanel, "activeFocus", true)
+            verify(win.liveHold)
+            keyClick(Qt.Key_Escape)
+            verify(!recentPanel.open && !win.liveHold)
+            deviceSharing.show(sharingModel, "", "", "", "")
+            tryCompare(deviceSharing, "activeFocus", true)
+            verify(win.liveHold)
+            const sheet = deviceSharing.item
+            sharingModel.sharing_busy = true
+            sheet.hide()
+            verify(!deviceSharing.open && !win.liveHold)
+            sharingModel.sharing_busy = false
+            sharingModel.sharing_done("send", true, "", "")
+            compare(sheet.lastAction, "send", "dismissed panel still receives background completion")
+            deviceSharing.show(sharingModel, "", "", "", "")
+            compare(deviceSharing.item, sheet)
+            sheet.hide()
+        }
 
         function prepare(fake, n) {
             const rows = Qt.createQmlObject("import QtQuick; ListModel {}", top)
@@ -119,7 +163,7 @@ Item {
         }
         function init() {
             contextMenu.close()
-            if (renameCard.open) renameCard.close()
+            if (renameCard.open) renameCard.item.close()
             quickLook.open = false
             confirm.visible = false
             prompt.visible = false
@@ -308,11 +352,12 @@ Item {
             const a = fakeA.names[0], b = fakeA.names[1]
             renameCard.openWith(fakeA, 0, a + "\n" + b)
             verify(win.liveHold)
+            verify(findChild(renameCard, "renameEditor").activeFocus)
             // A descending sort finished meanwhile: it would put B above A.
             fakeA.queuedRelease = () => fakeA.publishSort(true)
             fakeA.clearCalls()
             findChild(renameCard, "renameEditor").text = "first\nsecond"
-            renameCard.confirm()
+            renameCard.item.confirm()
             verify(!renameCard.open)
             const applied = calls(fakeA, "bulk_apply_names")
             compare(applied.length, 1)

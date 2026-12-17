@@ -416,10 +416,11 @@ pub fn enumerate(
 /// A name in `dir` that is not taken: `photos.tar.zst`, then
 /// `photos-2.tar.zst`, and so on.
 ///
-/// Compressing twice must not silently replace the first archive.
+/// Compressing twice must not silently replace the first archive. Links
+/// occupy their names even when they loop or have no target.
 pub fn unique_name(dir: &Path, wanted: &str) -> PathBuf {
     let candidate = dir.join(wanted);
-    if !candidate.exists() {
+    if candidate.symlink_metadata().is_err() {
         return candidate;
     }
     // Split on the FULL compound extension, so "a.tar.zst" becomes
@@ -438,7 +439,7 @@ pub fn unique_name(dir: &Path, wanted: &str) -> PathBuf {
     };
     for n in 2..10_000 {
         let candidate = dir.join(format!("{stem}-{n}{dot}{ext}"));
-        if !candidate.exists() {
+        if candidate.symlink_metadata().is_err() {
             return candidate;
         }
     }
@@ -1675,6 +1676,9 @@ mod tests {
             unique_name(&d, "photos.tar.zst"),
             d.join("photos-3.tar.zst")
         );
+        std::os::unix::fs::symlink("missing", d.join("notes.zip")).unwrap();
+        std::os::unix::fs::symlink("notes-2.zip", d.join("notes-2.zip")).unwrap();
+        assert_eq!(unique_name(&d, "notes.zip"), d.join("notes-3.zip"));
         std::fs::remove_dir_all(&d).ok();
     }
 

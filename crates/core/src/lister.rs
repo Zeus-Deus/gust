@@ -5,12 +5,14 @@
 
 use crate::entry::{Completeness, DirectorySnapshot, Entry, EntryKind, Metadata};
 use crate::location::LocationKey;
-use rustix::fs::{open, statat, AtFlags, FileType, Mode, OFlags, RawDir};
+use rustix::fs::{
+    makedev, open, statat, statx, AtFlags, FileType, Mode, OFlags, RawDir, StatxAttributes,
+    StatxFlags, CWD,
+};
 use rustix::io::Errno;
 use std::ffi::{OsStr, OsString};
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -201,7 +203,7 @@ fn list_names_inner(
         if file_type == FileType::Unknown {
             // Some filesystems omit d_type. Match DirEntry::file_type's
             // fallback without following symlinks or reopening the path.
-            if let Ok(stat) = statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+            if let Ok(stat) = statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT) {
                 file_type = FileType::from_raw_mode(stat.st_mode);
             }
         }
@@ -240,30 +242,49 @@ fn list_names_inner(
 /// separately probed for whether their target exists.
 pub fn stat_entry(dir: &Path, name: &OsStr, kind: EntryKind) -> Option<Metadata> {
     let p = dir.join(name);
-    let md = std::fs::symlink_metadata(&p).ok()?;
+    // The *first* metadata request must opt out of automounting, including
+    // when the row itself is an idle systemd automount. Reuse this stat for
+    // the mount flag instead of probing each directory a second time.
+    let md = statx(
+        CWD,
+        &p,
+        AtFlags::NO_AUTOMOUNT | AtFlags::SYMLINK_NOFOLLOW,
+        StatxFlags::BASIC_STATS,
+    )
+    .ok()?;
     let (link_ok, link_dir) = if kind == EntryKind::Symlink {
-        match std::fs::metadata(&p) {
-            Ok(t) => (Some(true), t.is_dir()),
+        match statx(CWD, &p, AtFlags::NO_AUTOMOUNT, StatxFlags::TYPE) {
+            Ok(t) => (
+                Some(true),
+                FileType::from_raw_mode(t.stx_mode.into()) == FileType::Directory,
+            ),
             Err(_) => (Some(false), false),
         }
     } else {
         (None, false)
     };
-    let mount_root = kind == EntryKind::Dir && is_mount_root(&p);
-    // One lgetxattr, not following a link; a filesystem without user
-    // attributes simply has no tags.
-    let tags = crate::tags::mask_for(&p);
+    // lgetxattr has no AT_NO_AUTOMOUNT flag. Never request a mount's tags
+    // just because its parent was listed.
+    let boundary = md
+        .stx_attributes
+        .intersects(StatxAttributes::AUTOMOUNT | StatxAttributes::MOUNT_ROOT);
+    let tags = if boundary {
+        0
+    } else {
+        crate::tags::mask_for(&p)
+    };
     Some(Metadata {
-        size: md.size(),
-        mtime: md.mtime(),
-        mode: md.mode(),
-        uid: md.uid(),
-        gid: md.gid(),
-        dev: md.dev(),
-        ino: md.ino(),
+        size: md.stx_size,
+        mtime: md.stx_mtime.tv_sec,
+        mode: md.stx_mode.into(),
+        uid: md.stx_uid,
+        gid: md.stx_gid,
+        dev: makedev(md.stx_dev_major, md.stx_dev_minor),
+        ino: md.stx_ino,
         link_ok,
         link_dir,
-        mount_root,
+        mount_root: kind == EntryKind::Dir
+            && md.stx_attributes.contains(StatxAttributes::MOUNT_ROOT),
         tags,
     })
 }
@@ -273,7 +294,6 @@ pub fn stat_entry(dir: &Path, name: &OsStr, kind: EntryKind) -> Option<Metadata>
 /// keeps an autofs point from being mounted just because it was listed.
 /// Unknown (an old kernel) counts as no.
 pub fn is_mount_root(path: &Path) -> bool {
-    use rustix::fs::{statx, AtFlags, StatxAttributes, StatxFlags, CWD};
     match statx(
         CWD,
         path,
@@ -388,12 +408,37 @@ mod tests {
     fn mount_roots_are_recognised() {
         // `/proc` is a mount on every Linux system; a plain folder is not.
         assert!(is_mount_root(Path::new("/proc")));
+        assert!(
+            stat_entry(Path::new("/"), OsStr::new("proc"), EntryKind::Dir)
+                .unwrap()
+                .mount_root
+        );
         let d = tmpdir("mount");
         fs::create_dir(d.join("plain")).unwrap();
         assert!(!is_mount_root(&d.join("plain")));
         let meta = stat_entry(&d, OsStr::new("plain"), EntryKind::Dir).unwrap();
         assert!(!meta.mount_root);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn row_stat_preserves_the_link_and_file_identity() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("file"), b"three").unwrap();
+        std::os::unix::fs::symlink("file", d.path().join("link")).unwrap();
+        for (name, kind) in [("file", EntryKind::File), ("link", EntryKind::Symlink)] {
+            let row = stat_entry(d.path(), OsStr::new(name), kind).unwrap();
+            let md = fs::symlink_metadata(d.path().join(name)).unwrap();
+            assert_eq!(
+                (row.dev, row.ino, row.mode),
+                (md.dev(), md.ino(), md.mode())
+            );
+            assert_eq!(
+                (row.uid, row.gid, row.size, row.mtime),
+                (md.uid(), md.gid(), md.size(), md.mtime())
+            );
+        }
     }
 
     #[test]

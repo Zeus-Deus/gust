@@ -20,11 +20,10 @@ pub enum Category {
 }
 
 pub fn category_for_name(name: &OsStr) -> Category {
-    let b = name.as_bytes();
-    let ext = match b.iter().rposition(|c| *c == b'.') {
-        Some(p) if p > 0 => String::from_utf8_lossy(&b[p + 1..]).to_ascii_lowercase(),
-        _ => String::new(),
+    let Some(ext) = Path::new(name).extension() else {
+        return Category::Other;
     };
+    let ext = ext.to_string_lossy().to_ascii_lowercase();
     match ext.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "avif" | "heic" | "tiff"
         | "heif" | "tif" | "ico" => Category::Image,
@@ -98,6 +97,10 @@ mod tests {
     #[test]
     fn dotfiles_are_not_extensions() {
         assert_eq!(category_for_name(OsStr::new(".bashrc")), Category::Other);
+        let nested = OsStr::new("src/.jpg");
+        assert_eq!(category_for_name(nested), Category::Other);
+        assert_eq!(thumbnail_mime(nested), None);
+        assert!(needs_trusted_launch(nested, Some(0o755)));
     }
 
     #[test]
@@ -198,11 +201,10 @@ mod tests {
 /// than an honest family. SVG is excluded from `image/` on purpose — it is a
 /// scripting-capable format and is not sent to an image helper.
 pub fn thumbnail_mime(name: &OsStr) -> Option<&'static str> {
-    let b = name.as_bytes();
-    let ext = match b.iter().rposition(|c| *c == b'.') {
-        Some(p) if p > 0 => String::from_utf8_lossy(&b[p + 1..]).to_ascii_lowercase(),
-        _ => return None,
-    };
+    let ext = Path::new(name)
+        .extension()?
+        .to_string_lossy()
+        .to_ascii_lowercase();
     match ext.as_str() {
         "png" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),

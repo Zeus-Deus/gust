@@ -85,12 +85,17 @@ pub fn can_stall(fstype: &str) -> bool {
 /// Reading /proc is a local operation and cannot itself stall on a hung
 /// remote: the kernel answers from its own tables.
 pub fn fstype_for(path: &Path) -> Option<String> {
+    let mounts = current_mounts()?;
+    Some(mounts.resolve(path).ok()?.fs_type.clone())
+}
+
+pub(crate) fn current_mounts() -> Option<crate::mount_table::MountInfo> {
     let file = std::fs::File::open("/proc/self/mountinfo").ok()?;
     let mut bytes = Vec::new();
     file.take(crate::mount_table::MAX_MOUNTINFO_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    fstype_from_mountinfo(path, &bytes)
+    crate::mount_table::MountInfo::parse(&bytes).ok()
 }
 
 /// Pure visible-mount lookup; never opens, stats or canonicalizes `path`.

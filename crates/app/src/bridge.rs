@@ -1607,6 +1607,13 @@ fn typed_navigation_path(typed: &str) -> PathBuf {
     path.components().collect()
 }
 
+/// Resolve the command line before Qt starts. Creating another tab must not
+/// probe the launch directory again (it may now be a disconnected share).
+pub(crate) fn startup() -> &'static crate::cli::Startup {
+    static START: std::sync::OnceLock<crate::cli::Startup> = std::sync::OnceLock::new();
+    START.get_or_init(resolve_launch)
+}
+
 /// Where Gust should open, decided once at startup.
 ///
 /// A file manager must honour `gust /some/path` — that is how a desktop
@@ -1614,7 +1621,7 @@ fn typed_navigation_path(typed: &str) -> PathBuf {
 /// is how a launcher hands it a file: the folder opens with the cursor on
 /// that file. An argument that cannot be honoured opens the nearest folder
 /// that exists (or `$HOME`) with one line saying so, rather than nothing.
-pub(crate) fn startup() -> crate::cli::Startup {
+fn resolve_launch() -> crate::cli::Startup {
     use crate::cli::Startup;
     let home = || {
         std::env::var_os("HOME")
@@ -1652,12 +1659,15 @@ pub(crate) fn startup() -> crate::cli::Startup {
     // (plan §3 rule 3, DESIGN §6.12).
     {
         use gust_core::stall::{probe_if_risky, Reachability, DEFAULT_PROBE_MS};
-        if let Reachability::Stalled { .. } =
+        if let stalled @ Reachability::Stalled { .. } =
             probe_if_risky(&abs, std::time::Duration::from_millis(DEFAULT_PROBE_MS))
         {
             // Start at home rather than not starting. The place is reported
             // once there is a window to report it in.
-            return Startup::folder(home());
+            return Startup {
+                notice: Some(stalled.message(&gust_core::stall::place_name_for(&abs))),
+                ..Startup::folder(home())
+            };
         }
     }
 
@@ -1681,9 +1691,18 @@ impl DirModelRust {
     }
 }
 
+// A caller can explicitly request either state. Keep this local to its
+// dialog, including when saved preferences arrive after the initial listing.
+fn chooser_show_hidden() -> Option<bool> {
+    std::env::var("GUST_CHOOSER")
+        .ok()
+        .filter(|s| !s.is_empty())?;
+    std::env::var("GUST_CHOOSER_SHOW_HIDDEN").ok()?.parse().ok()
+}
+
 impl Default for DirModelRust {
     fn default() -> Self {
-        let start = startup();
+        let start = startup().clone();
         let home = start.folder;
         let mut model = Self::fresh(home.clone());
         // `gust /some/file`: the cursor goes on that file. A "Show in
@@ -1742,7 +1761,7 @@ impl DirModelRust {
             home_path: QString::from(&std::env::var("HOME").unwrap_or_default()),
             count: 0,
             settled: false,
-            show_hidden: false,
+            show_hidden: chooser_show_hidden().unwrap_or(false),
             status: QString::from("starting"),
             selection_text: QString::from(""),
             notice: QString::from(""),
@@ -2142,6 +2161,43 @@ fn human_size(bytes: u64) -> String {
         format!("{v:.0} {}", UNITS[u])
     } else {
         format!("{v:.1} {}", UNITS[u])
+    }
+}
+
+// A refused or unreadable walk is cached to avoid repeated probes. Keep
+// it distinct from a measured empty folder and a useful partial count.
+fn has_folder_total(size: &gust_core::dirsize::Sized) -> bool {
+    size.complete || size.files != 0 || size.bytes != 0
+}
+
+fn folder_size_text(size: Option<gust_core::dirsize::Sized>) -> String {
+    match size.filter(has_folder_total) {
+        Some(d) if d.complete => human_size(d.bytes),
+        Some(d) => format!("≥ {}", human_size(d.bytes)),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod folder_size_tests {
+    use super::folder_size_text;
+    use gust_core::dirsize::Sized;
+
+    #[test]
+    fn unknown_empty_and_partial_totals_are_distinct() {
+        let empty = Sized {
+            complete: true,
+            ..Sized::default()
+        };
+        let partial = Sized {
+            files: 1,
+            bytes: 4096,
+            complete: false,
+        };
+        assert_eq!(folder_size_text(None), "");
+        assert_eq!(folder_size_text(Some(Sized::default())), "");
+        assert_eq!(folder_size_text(Some(empty)), "0 B");
+        assert_eq!(folder_size_text(Some(partial)), "≥ 4.0 KB");
     }
 }
 
@@ -3563,7 +3619,8 @@ impl qobject::DirModel {
             "gpu"
         };
         QString::from(&serde_json::json!({
-            "key_preset": st.key_preset_name(), "show_hidden": st.show_hidden,
+            "key_preset": st.key_preset_name(),
+            "show_hidden": chooser_show_hidden().unwrap_or(st.show_hidden),
             "folders_first": st.folders_first,
             "sidebar": st.sidebar, "density": st.density_name(),
             "renderer": st.renderer_name(), "restore_tabs": st.restore_tabs,
@@ -6538,6 +6595,9 @@ impl qobject::DirModel {
             serde_json::json!({
                 "ok": true,
                 "loading": true,
+                // QML evaluates bindings even on invisible preview controls.
+                "facts": [],
+                "noPreview": "",
                 "name": gust_core::location::escape_for_display(&entry.name),
                 "kind": kind,
                 "visualExpected": Self::expects_visual(&entry.name),
@@ -6642,7 +6702,7 @@ impl qobject::DirModel {
             .map(|f| format!("[{},{}]", Self::json_str(f.label), Self::json_str(&f.value)))
             .collect();
         // A folder's size is its contents', once measured in the background.
-        if let Some(d) = contents {
+        if let Some(d) = contents.filter(has_folder_total) {
             let n = if d.files == 1 {
                 "1 file".to_string()
             } else {
@@ -11220,11 +11280,7 @@ impl qobject::DirModel {
                     Some(m) if e.kind != EntryKind::Dir => human_size(m.size),
                     // A folder shows its contents' total once measured; "≥"
                     // when something inside could not be read or counted.
-                    Some(_) => match self.dir_sizes.get(&e.name) {
-                        Some(d) if d.complete => human_size(d.bytes),
-                        Some(d) => format!("≥ {}", human_size(d.bytes)),
-                        None => String::new(),
-                    },
+                    Some(_) => folder_size_text(self.dir_sizes.get(&e.name)),
                     None => "…".into(),
                 };
                 QVariant::from(&QString::from(&s))

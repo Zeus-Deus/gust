@@ -774,9 +774,16 @@ fn failed_batch_stage_stat_cleans_up_or_retains_the_claim() {
             crate::anchor::mount_id(dd.as_fd()).unwrap(),
         )
         .unwrap();
-        let source = open_regular_source(&sd, &sn, &dd, &dn, ConflictPolicy::Ask, None)
-            .unwrap()
-            .unwrap();
+        let source = open_regular_source(
+            &sd,
+            &sn,
+            &dd,
+            &dn,
+            &Transfer::Copy(ConflictPolicy::Ask),
+            None,
+        )
+        .unwrap()
+        .unwrap();
         let mut copy = BatchCopy::new(source, Rc::new(dd), dn, |_| false);
         let claims = crate::staging::ClaimBatch::open().unwrap();
         copy.reserve(&claims).unwrap();
@@ -1007,4 +1014,178 @@ fn publication_cancellation_between_short_writes_stops_remaining_bytes() {
     assert!(!has_stage(&f.0));
     assert!(!f.0.join("destination").exists());
     assert_eq!(fs::read(f.0.join("source")).unwrap(), b"SOURCE");
+}
+
+#[test]
+fn transfer_admitted_does_not_confirm_a_short_stage_or_lost_destination() {
+    for problem in ["short-stage", "lost", "short", "replaced", "lost-reply"] {
+        let f = Fixture::new(&format!("admitted-{problem}"));
+        let _link = LinkPublication::new(&f.0);
+        let (sd, sn, dd, dn) = f.handles();
+        let root = f.0.clone();
+        let identity = FileIdentity::of_path(&root.join("source")).unwrap();
+        if problem == "short-stage" {
+            AFTER_WRITE.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move || {
+                    OpenOptions::new()
+                        .write(true)
+                        .open(stage_path(&root))
+                        .unwrap()
+                        .set_len(1)
+                        .unwrap();
+                }))
+            });
+        } else if problem == "lost-reply" {
+            at_publication(|| {
+                crate::anchor::LINK_REPLY_ERROR.with(|v| v.set(Some(rustix::io::Errno::IO)))
+            });
+        } else {
+            AFTER_LINK.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move || {
+                    let target = root.join("destination");
+                    match problem {
+                        "lost" => fs::remove_file(target).unwrap(),
+                        "short" => fs::write(target, b"x").unwrap(),
+                        "replaced" => {
+                            fs::remove_file(&target).unwrap();
+                            fs::write(target, b"CHANGE").unwrap();
+                        }
+                        _ => unreachable!(),
+                    }
+                }))
+            });
+        }
+        let result = copy_admitted_file(
+            &sd,
+            &sn,
+            (identity.dev, identity.ino),
+            &dd,
+            &dn,
+            &CancelToken::new(),
+            &mut |_| {},
+        );
+        let error = result.unwrap_err();
+        assert_eq!(
+            delivery_uncertain(&error),
+            problem != "short-stage",
+            "{problem}: {error:?}"
+        );
+        assert_eq!(fs::read(f.0.join("source")).unwrap(), b"SOURCE");
+        if problem == "short-stage" {
+            assert!(!f.0.join("destination").exists());
+        }
+        if problem == "replaced" {
+            assert_eq!(fs::read(f.0.join("destination")).unwrap(), b"CHANGE");
+        }
+    }
+}
+
+#[test]
+fn gvfs_send_checks_the_copied_bytes_when_device_identity_changes() {
+    for case in ["recreated", "changed", "cancelled", "late-size", "short"] {
+        let f = Fixture::new(&format!("gvfs-{case}"));
+        let _link = LinkPublication::new(&f.0);
+        let (sd, sn, dd, dn) = f.handles();
+        let source = sd.stat_child(&sn).unwrap();
+        let cancel = CancelToken::new();
+        let mut digest = Sha256::new();
+        let mut staged = stage_regular_file_checked(
+            &sd,
+            &sn,
+            &dd,
+            &dn,
+            &Transfer::Copy(ConflictPolicy::Ask),
+            &cancel,
+            &mut |_| {},
+            true,
+            &mut Default::default(),
+            Some((source.st_dev, source.st_ino)),
+            Some(&mut digest),
+            &mut |_| {},
+        )
+        .unwrap()
+        .unwrap();
+        if case == "late-size" {
+            // Simulate the open stream reporting zero until it closes.
+            staged.identity.size = 0;
+        } else {
+            let target = f.0.join("destination");
+            let stop = cancel.clone();
+            AFTER_LINK.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move || {
+                    // The stage still owns the old inode. A fresh object
+                    // models the copy+delete used by some phone backends.
+                    fs::remove_file(&target).unwrap();
+                    let bytes: &[u8] = match case {
+                        "changed" => b"CHANGE",
+                        "short" => b"S",
+                        _ => b"SOURCE",
+                    };
+                    fs::write(target, bytes).unwrap();
+                    if case == "cancelled" {
+                        stop.cancel();
+                    }
+                }));
+            });
+        }
+        let mut events = Vec::new();
+        let result = publish_device_send(staged, &dd, &dn, Some(digest), &cancel, &mut |event| {
+            events.push(event)
+        });
+        if matches!(case, "recreated" | "late-size") {
+            assert_eq!(events, [DeviceProgress::Verifying(0)]);
+            assert_eq!(result.unwrap(), 6);
+            assert_eq!(fs::read(f.0.join("destination")).unwrap(), b"SOURCE");
+        } else {
+            assert!(delivery_uncertain(&result.unwrap_err()), "{case}");
+        }
+        assert_eq!(fs::read(f.0.join("source")).unwrap(), b"SOURCE");
+    }
+}
+
+#[test]
+fn readback_reports_progress_before_reading_and_during_large_files() {
+    let f = Fixture::new("device-readback");
+    let (_, _, dd, dn) = f.handles();
+    let bytes = vec![42; 2 * REPORT_EVERY as usize + 1];
+    fs::write(f.0.join("destination"), &bytes).unwrap();
+    let mut hash = Sha256::new();
+    hash.update(&bytes);
+    let published = FileIdentity::from_stat(&dd.stat_child(&dn).unwrap());
+    let mut events = Vec::new();
+    verify_device_content(
+        &dd,
+        &dn,
+        &published,
+        hash.finish(),
+        &CancelToken::new(),
+        &mut |event| events.push(event),
+    )
+    .unwrap();
+    assert_eq!(
+        events,
+        [
+            DeviceProgress::Verifying(0),
+            DeviceProgress::Verifying(REPORT_EVERY),
+            DeviceProgress::Verifying(2 * REPORT_EVERY),
+        ]
+    );
+}
+
+#[test]
+fn transfer_cancelled_before_rename_never_moves_the_original() {
+    let f = Fixture::new("rename-cancel");
+    let cancel = CancelToken::new();
+    let at_boundary = cancel.clone();
+    at_publication(move || at_boundary.cancel());
+    let result = crate::move_tree(
+        &f.0.join("source"),
+        &f.0.join("destination"),
+        ConflictPolicy::Ask,
+        &cancel,
+        &mut |_, _, _, _| {},
+    );
+    assert!(matches!(result, Err(OpError::Cancelled)));
+    assert_eq!(fs::read(f.0.join("source")).unwrap(), b"SOURCE");
+    assert!(!f.0.join("destination").exists());
 }

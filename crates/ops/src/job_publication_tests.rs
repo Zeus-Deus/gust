@@ -393,3 +393,45 @@ fn publication_known_local_move_still_uses_its_real_durability_path() {
     assert!(!f.source.exists());
     assert_eq!(fs::read(&f.destination).unwrap(), b"SOURCE");
 }
+
+thread_local! {
+    static BEFORE_TRANSFER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn before_transfer() {
+    if let Some(hook) = BEFORE_TRANSFER.with(|h| h.borrow_mut().take()) {
+        hook();
+    }
+}
+
+#[test]
+fn transfer_late_skip_never_adopts_another_writers_file_for_undo() {
+    for kind in [JobKind::Copy, JobKind::Move] {
+        for class in [FileClass::Regular, FileClass::Symlink, FileClass::Directory] {
+            let f = Fixture::new(&format!("skip-after-check-{kind:?}-{class:?}"), class);
+            let dst = f.destination.clone();
+            BEFORE_TRANSFER.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    if class == FileClass::Directory {
+                        fs::create_dir(&dst).unwrap();
+                        fs::write(dst.join("child"), b"BYSTANDER").unwrap();
+                    } else {
+                        fs::write(&dst, b"BYSTANDER").unwrap();
+                    }
+                }));
+            });
+            let (progress, record) = f.run(kind, ConflictPolicy::Skip);
+            assert_eq!(progress.state, JobState::Conflict, "{kind:?}/{class:?}");
+            assert_eq!(record.state, JobState::Conflict);
+            assert!(!record.offers_undo());
+            assert!(record.subtree_identities.is_empty());
+            assert!(f.source.symlink_metadata().is_ok());
+            let other = if class == FileClass::Directory {
+                f.destination.join("child")
+            } else {
+                f.destination.clone()
+            };
+            assert_eq!(fs::read(other).unwrap(), b"BYSTANDER");
+        }
+    }
+}

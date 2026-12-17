@@ -259,6 +259,16 @@ impl MountInfo {
             .ok_or(MountTableError::NoMount)
     }
 
+    /// Paths a same-mount walk must skip. Even when the owner of a stacked
+    /// mount is unknown, its boundary is known. This conveys no authority
+    /// to use either of the mounts at that path.
+    pub(crate) fn walk_boundaries(&self) -> impl Iterator<Item = &Path> {
+        self.visible
+            .iter()
+            .map(|&i| self.records[i].mount_point.as_path())
+            .chain(self.ambiguous.iter().map(PathBuf::as_path))
+    }
+
     /// An ambiguous region makes the whole inventory explicitly unavailable.
     pub fn visible_mounts(&self) -> Result<Vec<&MountRecord>, MountTableError> {
         if !self.ambiguous.is_empty() {

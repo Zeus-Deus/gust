@@ -1,5 +1,12 @@
 # Bench results
 
+See the [17 December 2026 desktop comparison](field/2026-12-17.md) for
+Gust, Flea 0.5.1 and Folio 0.8.7 on Omarchy 4.6. It measures warm launches
+and visible filenames. The older cold-cache results below use a different
+method and machine.
+
+## Historical field benchmark
+
 These are historical results, most recently against Flea 0.3.7 on 3 October
 2026. They do not rank current Gust against Flea's later GPUI frontend.
 The manifests do not record a Gust binary hash; the Gust revision is identified

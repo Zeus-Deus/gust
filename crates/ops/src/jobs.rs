@@ -940,11 +940,21 @@ fn run(
             }
         }
 
+        // The worker has already applied Skip to any occupied destination.
+        // A later arrival must cause a conflict rather than become a
+        // successful entry whose identity would be adopted by Undo.
+        let policy = if !occupied {
+            ConflictPolicy::KeepBoth
+        } else {
+            policy
+        };
+        #[cfg(test)]
+        publication_tests::before_transfer();
         let outcome = match req {
             Request::Copy { .. } | Request::CopyAs { .. } => recursive::copy_tree_with_sources(
                 &src,
                 &dst,
-                policy,
+                &mut crate::engine::Transfer::Copy(policy),
                 &cancel,
                 &mut on_progress,
                 fat_names,

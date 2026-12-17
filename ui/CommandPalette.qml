@@ -407,6 +407,13 @@ Rectangle {
                         root.rebuildAndAnnounce(text)
                     }
                     Keys.onEscapePressed: root.close()
+                    Keys.onPressed: (event) => {
+                        if (root.jumpFirst && event.key === Qt.Key_L
+                                && event.modifiers === Qt.ControlModifier && !input.inputMethodComposing) {
+                            input.selectAll()
+                            event.accepted = true
+                        }
+                    }
                     // Tab: complete a typed path like a shell; on a folder
                     // row, put its path in the box to keep going deeper.
                     Keys.onTabPressed: (event) => {

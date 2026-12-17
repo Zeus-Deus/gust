@@ -67,6 +67,7 @@ fn bounded(text: &str, chars: usize) -> String {
 struct Options {
     directory: bool,
     multiple: bool,
+    show_hidden: Option<bool>,
     current_folder: Option<Vec<u8>>,
     current_name: Option<String>,
     current_file: Option<Vec<u8>>,
@@ -87,6 +88,7 @@ fn read_options(it: &mut dbus::arg::Iter) -> Option<Options> {
                 match key.as_str() {
                     "directory" => o.directory = var.read::<bool>().unwrap_or(false),
                     "multiple" => o.multiple = var.read::<bool>().unwrap_or(false),
+                    "show_hidden" => o.show_hidden = var.read::<bool>().ok(),
                     "current_folder" => o.current_folder = var.read::<Vec<u8>>().ok(),
                     "current_name" => o.current_name = var.read::<String>().ok(),
                     "current_file" => o.current_file = var.read::<Vec<u8>>().ok(),
@@ -197,6 +199,10 @@ fn prepare(kind: &str, options: Options, title: &str, root: &Path) -> std::io::R
     match &req.name {
         Some(n) => cmd.env("GUST_CHOOSER_NAME", n),
         None => cmd.env_remove("GUST_CHOOSER_NAME"),
+    };
+    match options.show_hidden {
+        Some(show) => cmd.env("GUST_CHOOSER_SHOW_HIDDEN", show.to_string()),
+        None => cmd.env_remove("GUST_CHOOSER_SHOW_HIDDEN"),
     };
     match &req.accept {
         Some(label) => cmd.env("GUST_CHOOSER_ACCEPT", bounded(label, MAX_LABEL)),
@@ -689,6 +695,29 @@ mod tests {
             || (!proc.exists()).then_some(()),
             "chooser child was not reaped",
         );
+    }
+
+    #[test]
+    fn hidden_file_override_is_scoped_to_one_chooser_request() {
+        let root = tempfile::tempdir().unwrap();
+        for requested in [Some(true), Some(false), None] {
+            let mut options = PropMap::new();
+            if let Some(value) = requested {
+                options.insert("show_hidden".into(), Variant(Box::new(value)));
+            }
+            let msg = Message::new_signal(PATH, IFACE, "Fixture")
+                .unwrap()
+                .append1(options);
+            let options = read_options(&mut msg.iter_init()).unwrap();
+            let prepared = prepare("open", options, "", root.path()).unwrap();
+            let env: HashMap<_, _> = prepared.command.get_envs().collect();
+            let value = env.get(std::ffi::OsStr::new("GUST_CHOOSER_SHOW_HIDDEN"));
+            assert_eq!(
+                value.copied().flatten().and_then(|v| v.to_str()),
+                requested.map(|v| if v { "true" } else { "false" })
+            );
+            assert!(value.is_some(), "remove an inherited override when absent");
+        }
     }
 
     #[test]

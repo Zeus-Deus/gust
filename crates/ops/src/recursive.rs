@@ -7,12 +7,12 @@
 use crate::anchor::{mount_id, resolve_parent, CopyMount, DirHandle, FileIdentity};
 use crate::engine::{
     classify, copy_symlink_with_policy, during_flush, flush, open_regular_source, stage_open_file,
-    stage_regular_file_cached, BatchCopy, FileClass, OpError, OpResult, Staged,
+    stage_regular_file_cached, BatchCopy, FileClass, OpError, OpResult, Staged, Transfer,
 };
 use crate::journal::ConflictPolicy;
 use gust_core::lister::CancelToken;
 use rustix::fs::Mode;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -170,7 +170,7 @@ pub fn copy_tree_opts(
     copy_tree_with_sources(
         src_root,
         dst_root,
-        policy,
+        &mut Transfer::Copy(policy),
         cancel,
         progress,
         fat_names,
@@ -183,7 +183,7 @@ pub fn copy_tree_opts(
 pub(crate) fn copy_tree_with_sources(
     src_root: &Path,
     dst_root: &Path,
-    policy: ConflictPolicy,
+    transfer: &mut Transfer,
     cancel: &CancelToken,
     progress: ProgressFn<'_>,
     fat_names: bool,
@@ -206,7 +206,7 @@ pub(crate) fn copy_tree_with_sources(
 
     // KeepBoth means "never onto an existing name". The job picks a free
     // name before calling; an occupied root here is somebody else's.
-    if policy == ConflictPolicy::KeepBoth {
+    if transfer.policy() == ConflictPolicy::KeepBoth {
         let (p, n) = resolve_parent(dst_root)?;
         if p.stat_child(&n).is_ok() {
             return Err(OpError::Conflict(dst_root.to_path_buf()));
@@ -220,16 +220,17 @@ pub(crate) fn copy_tree_with_sources(
 
     if src_is_dir {
         // Create the destination root itself, then mirror the tree.
-        create_dir_anchored(dst_root)?;
+        create_dir_anchored(dst_root, transfer)?;
         for rel in &plan.dirs {
             if cancel.checkpoint() {
                 return Err(OpError::Cancelled);
             }
-            create_dir_anchored(&out(rel))?;
+            create_dir_anchored(&out(rel), transfer)?;
             done += 1;
             progress(done, total, bytes_done, plan.total_bytes);
         }
-        let mut transfer = TreeTransfer {
+        let mut counters = TreeTransfer {
+            transfer,
             done,
             bytes_done,
             total,
@@ -260,21 +261,20 @@ pub(crate) fn copy_tree_with_sources(
             src_root,
             &out,
             &plan.files,
-            policy,
             cancel,
             sources,
-            &mut transfer,
+            &mut counters,
             &reserved,
         )?;
-        done = transfer.done;
-        bytes_done = transfer.bytes_done;
+        done = counters.done;
+        bytes_done = counters.bytes_done;
         for rel in &plan.symlinks {
             if cancel.checkpoint() {
                 return Err(OpError::Cancelled);
             }
             let (sd, sn) = resolve_parent(&src_root.join(rel))?;
             let (dd, dn) = resolve_parent(&out(rel))?;
-            copy_symlink_with_policy(&sd, &sn, &dd, &dn, policy)?;
+            copy_symlink_with_policy(&sd, &sn, &dd, &dn, transfer)?;
             done += 1;
             progress(done, total, bytes_done, plan.total_bytes);
         }
@@ -284,20 +284,21 @@ pub(crate) fn copy_tree_with_sources(
         let (dd, dn) = resolve_parent(dst_root)?;
         let st = sd.stat_child(&sn)?;
         match classify(&st) {
-            FileClass::Symlink => copy_symlink_with_policy(&sd, &sn, &dd, &dn, policy)?,
+            FileClass::Symlink => copy_symlink_with_policy(&sd, &sn, &dd, &dn, transfer)?,
             _ => {
                 if let Some(staged) = stage_regular_file_cached(
                     &sd,
                     &sn,
                     &dd,
                     &dn,
-                    policy,
+                    transfer,
                     cancel,
                     &mut |w| progress(0, total.max(1), w, plan.total_bytes),
                     true,
                     sources,
                     on_flush,
                 )? {
+                    transfer.remember(&dd, &dn, staged.identity);
                     staged.commit(&dd, &dn)?;
                 }
                 bytes_done = st.st_size as u64;
@@ -337,6 +338,7 @@ fn batch_durability() -> bool {
 }
 
 struct TreeTransfer<'a> {
+    transfer: &'a mut Transfer,
     done: usize,
     bytes_done: u64,
     total: usize,
@@ -459,6 +461,7 @@ impl CopyBatch {
                     return Err(error);
                 }
             }
+            copy.remember(progress.transfer);
             progress.transferred(planned_size);
             if bytes >= BATCH_BYTES || since.elapsed() >= BATCH_TIME || next + 1 == files.len() {
                 self.publish(&mut files[first..=next], progress.on_flush)?;
@@ -501,7 +504,6 @@ fn copy_tree_files(
     src_root: &Path,
     out: &impl Fn(&Path) -> PathBuf,
     files: &[(PathBuf, u64)],
-    policy: ConflictPolicy,
     cancel: &CancelToken,
     sources: &mut crate::source_read::LocalMounts,
     progress: &mut TreeTransfer<'_>,
@@ -519,7 +521,8 @@ fn copy_tree_files(
             }
             let (sd, sn) = file_parent(&src_root.join(rel), &source_parent)?;
             let (dd, dn) = file_parent(&out(rel), &dest_parent)?;
-            let Some(source) = open_regular_source(&sd, &sn, &dd, &dn, policy, None)? else {
+            let Some(source) = open_regular_source(&sd, &sn, &dd, &dn, progress.transfer, None)?
+            else {
                 batch.copy(claims.as_ref(), cancel, progress)?;
                 progress.transferred(*size);
                 continue;
@@ -574,7 +577,7 @@ fn copy_tree_files(
                     progress.total_bytes,
                 )
             };
-            stage_open_file(
+            let staged = stage_open_file(
                 source,
                 &dd,
                 &dn,
@@ -582,9 +585,11 @@ fn copy_tree_files(
                 &mut on_bytes,
                 true,
                 sources,
+                None,
                 progress.on_flush,
-            )?
-            .commit(&dd, &dn)?;
+            )?;
+            progress.transfer.remember(&dd, &dn, staged.identity);
+            staged.commit(&dd, &dn)?;
             progress.transferred(*size);
         }
         batch.copy(claims.as_ref(), cancel, progress)
@@ -611,11 +616,23 @@ fn file_parent(path: &Path, cached: &Option<Rc<DirHandle>>) -> OpResult<(Rc<DirH
     Ok((Rc::new(dir), name))
 }
 
-/// Create one directory through its parent's descriptor. Existing is fine.
-fn create_dir_anchored(path: &Path) -> OpResult<()> {
+/// A copy can merge. A move requires fresh destination directories before
+/// applying source timestamps and removing the original.
+fn create_dir_anchored(path: &Path, transfer: &mut Transfer) -> OpResult<()> {
     let (parent, name) = resolve_parent(path)?;
     match rustix::fs::mkdirat(parent.as_fd(), &name, Mode::from_bits_truncate(0o700)) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            if transfer.moving() {
+                let id = FileIdentity::from_stat(&parent.stat_child(&name)?);
+                transfer.remember(&parent, &name, id);
+            }
+            Ok(())
+        }
+        Err(rustix::io::Errno::EXIST)
+            if transfer.moving() || transfer.policy() == ConflictPolicy::KeepBoth =>
+        {
+            Err(OpError::Conflict(path.to_owned()))
+        }
         Err(rustix::io::Errno::EXIST) => {
             // Must be a real directory, not a symlink someone swapped in.
             let st = parent.stat_child(&name)?;
@@ -699,6 +716,9 @@ pub(crate) fn move_tree_with_sources(
 
     #[cfg(test)]
     crate::engine::publication_tests::before_publication();
+    if cancel.checkpoint() {
+        return Err(OpError::Cancelled);
+    }
     match crate::engine::publish_noreplace(&sd, &sn, &dd, &dn) {
         Ok(()) => {
             progress(1, 1, 0, 0);
@@ -719,9 +739,22 @@ pub(crate) fn move_tree_with_sources(
     // child was copied. Every descendant must be proven unchanged.
     let source_stat = sd.stat_child(&sn)?;
     let before = FileIdentity::from_stat(&source_stat);
-    let before_tree = crate::undo::snapshot_subtree(src_root);
+    let before_tree = match crate::history_tree::snapshot(src_root, cancel) {
+        Err(_) if cancel.is_cancelled() => return Err(OpError::Cancelled),
+        result => result?,
+    };
+    // Skip was handled before the rename. A later collision cannot count as
+    // a completed copy: the source would be removed without being published.
+    let mut transfer = Transfer::Move(ConflictPolicy::Ask, Default::default());
     let plan = copy_tree_with_sources(
-        src_root, dst_root, policy, cancel, progress, fat_names, sources, on_flush,
+        src_root,
+        dst_root,
+        &mut transfer,
+        cancel,
+        progress,
+        fat_names,
+        sources,
+        on_flush,
     )?;
 
     if !plan.refused.is_empty() {
@@ -730,12 +763,36 @@ pub(crate) fn move_tree_with_sources(
             plan.refused.len()
         )));
     }
+    let Transfer::Move(_, receipts) = transfer else {
+        unreachable!()
+    };
+    let destination_changed = || {
+        OpError::Refused("The destination changed during the move. The original was kept.".into())
+    };
+    if receipts.len() != before_tree.len() {
+        return Err(OpError::Refused(
+            "The files copied do not match the original list. The source was kept.".into(),
+        ));
+    }
+    // A folder's timestamps and size change as we populate it. Check its
+    // device and inode before restoring the original time.
+    let check_dir = |dir: &DirHandle| -> OpResult<()> {
+        let expected = receipts.get(dir.path()).ok_or_else(destination_changed)?;
+        let current = dir.stat_self()?;
+        if expected.dev != current.st_dev || expected.ino != current.st_ino {
+            return Err(destination_changed());
+        }
+        Ok(())
+    };
     // The per-file path flushes bytes. A move also needs all directory
     // entries to survive before it can delete the source.
     for rel in plan.dirs.iter().rev() {
         if cancel.checkpoint() {
             return Err(OpError::Cancelled);
         }
+        let original = before_tree
+            .get(&src_root.join(rel))
+            .ok_or_else(|| OpError::Refused("folder changed during move; source kept".into()))?;
         let rel = if fat_names {
             crate::fat::safe_rel(rel)
         } else {
@@ -743,32 +800,82 @@ pub(crate) fn move_tree_with_sources(
         };
         let dir = destination_dir(&dst_root.join(rel))?;
         crate::engine::require_move_durability(&dir)?;
+        check_dir(&dir)?;
+        // Restore directory times only after creating the last child.
+        let times = crate::engine::modified_time(original.mtime, original.mtime_nsec);
+        crate::engine::set_move_time(rustix::fs::futimens(dir.as_fd(), &times))?;
         during_flush(on_flush, || flush(|| rustix::fs::fsync(dir.as_fd())))?;
     }
     if classify(&source_stat) == FileClass::Directory {
         let root = dd.open_child_dir(&dn)?;
         crate::engine::require_move_durability(&root)?;
+        check_dir(&root)?;
+        let times = crate::engine::modified_time(before.mtime, before.mtime_nsec);
+        crate::engine::set_move_time(rustix::fs::futimens(root.as_fd(), &times))?;
         during_flush(on_flush, || flush(|| rustix::fs::fsync(root.as_fd())))?;
     }
     during_flush(on_flush, || flush(|| rustix::fs::fsync(dd.as_fd())))?;
     if cancel.checkpoint() {
         return Err(OpError::Cancelled);
     }
-    let after = FileIdentity::from_stat(&sd.stat_child(&sn)?);
-    if !before.matches(&after) {
+    for (path, expected) in &receipts {
+        if cancel.checkpoint() {
+            return Err(OpError::Cancelled);
+        }
+        let current = FileIdentity::of_path(path).map_err(|_| destination_changed())?;
+        let same = if expected.mode & 0o170000 == 0o040000 {
+            expected.dev == current.dev && expected.ino == current.ino
+        } else {
+            expected.matches(&current)
+        };
+        if !same {
+            return Err(destination_changed());
+        }
+    }
+    let after_tree = match crate::history_tree::snapshot(src_root, cancel) {
+        Err(_) if cancel.is_cancelled() => return Err(OpError::Cancelled),
+        result => result?,
+    };
+    if before_tree != after_tree || !before.matches(&FileIdentity::from_stat(&sd.stat_child(&sn)?))
+    {
         return Err(OpError::Refused(
-            "source changed during move; the copy was kept and the source was NOT removed".into(),
+            "something inside changed during the move; the copy was kept and the source was NOT removed".into(),
         ));
     }
-    if let Some(reason) = crate::undo::verify_subtree_unchanged(src_root, &before_tree) {
-        // The copy stays; the source is kept. Losing the newer bytes is never
-        // the fallback.
-        return Err(OpError::Refused(format!(
-            "something inside changed during the move ({reason}); \
-             the copy was kept and the source was NOT removed"
-        )));
+    remove_moved_sources(&before_tree, cancel)
+}
+
+/// Only the verified inventory may be removed. A fresh recursive walk here
+/// would pick up unrelated files created after the last source check.
+fn remove_moved_sources(
+    sources: &BTreeMap<PathBuf, FileIdentity>,
+    cancel: &CancelToken,
+) -> OpResult<()> {
+    // A path sorts before its descendants, so parents become empty last.
+    for (path, expected) in sources.iter().rev() {
+        if cancel.checkpoint() {
+            return Err(OpError::Cancelled);
+        }
+        let (parent, name) = resolve_parent(path)?;
+        let current = FileIdentity::from_stat(&parent.stat_child(&name)?);
+        // Removing the children changes directory timestamps and sizes.
+        let directory = expected.mode & 0o170000 == 0o040000;
+        if expected.dev != current.dev
+            || expected.ino != current.ino
+            || (!directory && !expected.matches(&current))
+        {
+            return Err(OpError::Refused(
+                "A source changed during cleanup. The changed item and the destination were kept."
+                    .into(),
+            ));
+        }
+        let flags = if directory {
+            rustix::fs::AtFlags::REMOVEDIR
+        } else {
+            rustix::fs::AtFlags::empty()
+        };
+        rustix::fs::unlinkat(parent.as_fd(), &name, flags)?;
     }
-    remove_tree(src_root)?;
     Ok(())
 }
 
@@ -814,10 +921,11 @@ pub fn rename_in_place(path: &Path, new_name: &OsStr, allow_replace: bool) -> Op
     if old_name == new_name {
         return Ok(path.to_path_buf());
     }
-    if !allow_replace && parent.stat_child(new_name).is_ok() {
-        return Err(OpError::Conflict(PathBuf::from(new_name)));
+    if allow_replace {
+        rustix::fs::renameat(parent.as_fd(), &old_name, parent.as_fd(), new_name)?;
+    } else {
+        crate::engine::publish_noreplace(&parent, &old_name, &parent, new_name)?;
     }
-    rustix::fs::renameat(parent.as_fd(), &old_name, parent.as_fd(), new_name)?;
     Ok(path.with_file_name(new_name))
 }
 
@@ -1396,6 +1504,20 @@ mod tests {
     }
 
     #[test]
+    fn rename_without_replace_requires_atomic_no_clobber() {
+        let d = tmp("rename-no-replace");
+        fs::write(d.join("a"), b"original").unwrap();
+        crate::anchor::UNSUPPORTED_ERRNO.with(|e| e.set(Some(rustix::io::Errno::OPNOTSUPP)));
+        let result = rename_in_place(&d.join("a"), OsStr::new("b"), false);
+        assert!(
+            matches!(result, Err(OpError::Io(e)) if e.kind() == std::io::ErrorKind::Unsupported)
+        );
+        assert_eq!(fs::read(d.join("a")).unwrap(), b"original");
+        assert!(d.join("b").symlink_metadata().is_err());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn rename_to_the_same_name_is_a_no_op() {
         let d = tmp("samename");
         fs::write(d.join("a.txt"), b"A").unwrap();
@@ -1434,6 +1556,27 @@ mod tests {
         let dotted = unique_copy_name(&dir, OsStr::new(".bashrc")).unwrap();
         assert_eq!(dotted, OsStr::new(".bashrc (copy)"));
         fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn transfer_move_cleanup_never_removes_late_new_or_replaced_work() {
+        let d = tmp("move-cleanup");
+        let cancel = CancelToken::new();
+        let source = d.join("source");
+        fs::create_dir(&source).unwrap();
+        let empty = crate::history_tree::snapshot(&source, &cancel).unwrap();
+        fs::write(source.join("new"), b"new work").unwrap();
+        assert!(remove_moved_sources(&empty, &cancel).is_err());
+        assert_eq!(fs::read(source.join("new")).unwrap(), b"new work");
+        let snapshot = crate::history_tree::snapshot(&source, &cancel).unwrap();
+        fs::rename(source.join("new"), d.join("saved")).unwrap();
+        fs::write(source.join("new"), b"replaced").unwrap();
+        assert!(matches!(
+            remove_moved_sources(&snapshot, &cancel),
+            Err(OpError::Refused(_))
+        ));
+        assert_eq!(fs::read(source.join("new")).unwrap(), b"replaced");
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

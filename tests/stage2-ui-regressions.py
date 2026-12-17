@@ -194,7 +194,10 @@ def main():
                              block(main_qml, "    Timer {\n        id: bulkConfirmAfterPrompt\n"),
                              re.search(r"    property bool bulkConfirmPending: false\n", main_qml)[0]]),
         "@RUN_HANDLER@": (lambda h: h[h.index("{"):])(block(main_qml, "onRunRequested:")),
-        "@RENAME_CARD@": block(main_qml, "    RenameCard {\n        id: renameCard\n"),
+        "@LAZY_PANELS@": "\n".join([block(main_qml, "    component LazyPanel: Loader {")] + [
+            block(main_qml, "    LazyPanel {\n        id: " + name + "\n")
+            for name in ("renameCard", "permissionsDialog", "deviceSharing", "recentPanel", "keyMapPanel")
+        ]),
     }
     release = (source / "ui/tests/stage2/tst_stage2_release.qml.in").read_text()
     for key, value in release_bindings.items():

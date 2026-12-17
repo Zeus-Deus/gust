@@ -503,6 +503,7 @@ fn main() {
     if software {
         gust_core::childenv::set_for_gust("QT_QUICK_BACKEND", "software");
     }
+    bridge::startup();
     let mut app = QGuiApplication::new();
     // A dialog has its own Wayland app id, so a window rule can float it
     // without touching Gust's ordinary windows (DESIGN §6.27).

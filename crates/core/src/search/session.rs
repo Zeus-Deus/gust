@@ -483,6 +483,18 @@ impl SearchSession {
             self.restrict_device(),
         )
     }
+    fn name_score(&self, name: &std::ffi::OsStr) -> Option<u32> {
+        let score = self.name_query.match_score(name)?;
+        // The shared matcher scores every prefix zero. Reserve zero in Find
+        // for the exact basename, ahead of any shallower prefix. Tag-only
+        // queries keep their ordinary depth and path order.
+        if score == 0 && !self.query.name.is_empty() && name.len() != self.query.name.len() {
+            Some(1)
+        } else {
+            Some(score)
+        }
+    }
+
     fn evaluate(&mut self, candidate: Candidate, score: u32, on_hit: &mut impl FnMut(&SearchHit)) {
         let Candidate {
             path,
@@ -695,7 +707,7 @@ impl SearchSession {
                 let candidate = &self.candidates[self.replay];
                 self.replay += 1;
                 let name = candidate.path.file_name().unwrap_or_default();
-                if let Some(score) = self.name_query.match_score(name) {
+                if let Some(score) = self.name_score(name) {
                     self.evaluate(candidate.clone(), score, &mut on_hit);
                 }
             } else {
@@ -756,7 +768,7 @@ impl SearchSession {
                     depth,
                     parent_id,
                 };
-                if let Some(score) = self.name_query.match_score(&name) {
+                if let Some(score) = self.name_score(&name) {
                     self.evaluate(candidate.clone(), score, &mut on_hit);
                 }
                 let path = &candidate.path;

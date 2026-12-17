@@ -3093,6 +3093,7 @@ was asked.
 |---|---|
 | `GUST_CHOOSER` | `open`, `open-many`, `open-folder`, `save`, `save-many` |
 | `GUST_CHOOSER_TITLE` | the app's title |
+| `GUST_CHOOSER_SHOW_HIDDEN` | optional boolean `show_hidden` request, encoded as `true` or `false`. Overrides the saved initial visibility for this chooser only. |
 | `GUST_CHOOSER_ACCEPT` | the app's button label, mnemonics removed; unset when it sent none |
 | `GUST_CHOOSER_NAME` | suggested name (`save`) |
 | `GUST_CHOOSER_FILES` | path of a private file of NUL-separated names, raw bytes (`save-many`) |
@@ -3271,12 +3272,32 @@ not offered: they do not receive files.
   reaches one app's shared folder, and Taildrop reaches Files › Tailscale
   after a tap on the notification, from where Share › Save adds it to Photos.
 
+**USB transfer progress.** The copy engine reports writing and device
+verification as separate phases. For a GVfs send the agent reserves half
+of each file's progress for possible readback, announces verification
+before the first read and advances to the file boundary only on confirmation.
+MCP progress remains strictly increasing across files. The final result
+alone determines which files arrived.
+
+**USB transfer confirmation.** Retain the admitted device folder descriptor
+throughout a send. Each file must still target the same directory by device
+and inode, including after publication. `copy_admitted_file` verifies the
+published regular file and length before reporting bytes. For agent sends
+through GVfs, a write stream can finalize its length on close. A rename can
+also create a different object. If final identity changes, require a stable
+regular file of the expected length and a cancellable SHA-256 readback
+matching the bytes copied. This exception never applies to moves or Undo.
+An ambiguous error identified by `gust_ops::engine::delivery_uncertain`, or a
+lost destination after publication, sets `delivery_uncertain` and asks the
+caller to check the device before retrying. Never adopt a replacement folder
+mid-batch. The original source is always retained.
+
 **Known limit: publication on MTP may not be atomic.** The engine stages
 and renames, but gvfsd-fuse turns a rename into `g_file_move`, which on an
 MTP device without MoveObject falls back to copy-then-delete. A disconnect
 then can leave a partial file under its final name. This affects every
-Gust copy to an Android phone, not only agent sends; fixing it belongs in
-the engine (refuse or verify publication on such mounts).
+Gust copy to an Android phone. Checking a published length cannot prove
+durability after disconnect or repair a partial file left by the device.
 
 Proven with stand-ins over real pipes (`crates/agent/tests/mcp.rs`: a fake
 sysfs/udev tree, a `gio` that speaks the Trust protocol, `lsblk` and

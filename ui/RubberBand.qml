@@ -9,6 +9,7 @@ MouseArea {
     id: band
     acceptedButtons: Qt.LeftButton
     preventStealing: true
+    clip: dragging
 
     /// The Flickable (ListView or GridView) being banded.
     property var view: null
@@ -31,7 +32,7 @@ MouseArea {
 
     onPressed: (mouse) => {
         // A press on an item belongs to the item (click, drag-to-move).
-        if (!view || (mouse.x >= leadingGutter
+        if (!view || !model || (mouse.x >= leadingGutter
                 && view.indexAt(mouse.x + view.contentX, mouse.y + view.contentY) >= 0)) {
             mouse.accepted = false; return
         }
@@ -39,17 +40,22 @@ MouseArea {
         // keyboard, and a view that took focus swallowed every arrow key
         // until something else gave it back. Views report the band through
         // bandChanged, and the window refocuses its key handler on that.
+        view.cancelFlick()
         startContent = toContent(mouse.x, mouse.y)
         nowView = Qt.point(mouse.x, mouse.y)
         dragging = false
         model.band_begin((mouse.modifiers & Qt.ControlModifier) !== 0)
     }
     onPositionChanged: (mouse) => {
-        if (!pressed) return
+        if (!pressed || !view || !model) return
         nowView = Qt.point(mouse.x, mouse.y)
         const now = toContent(mouse.x, mouse.y)
         if (!dragging && Math.abs(now.x - startContent.x) + Math.abs(now.y - startContent.y) < 6) return
         dragging = true
+        updateSelection(now)
+    }
+
+    function updateSelection(now) {
         const r1 = Math.floor(Math.min(startContent.y, now.y) / cellHeight)
         const r2 = Math.floor(Math.max(startContent.y, now.y) / cellHeight)
         const c1 = Math.floor(Math.min(startContent.x, now.x) / cellWidth)
@@ -57,6 +63,31 @@ MouseArea {
         model.band_update(r1, r2, c1, c2, columns)
         band.bandChanged()
     }
+
+    // Measure edge proximity in viewport coordinates. The anchor stays in
+    // content coordinates even as the held pointer uncovers more rows.
+    readonly property real edgeStep: {
+        if (!dragging || !pressed || !visible || !model || !view) return 0
+        const edge = Math.min(height / 3, Tokens.rowHeight)
+        const y = Math.max(0, Math.min(height, nowView.y))
+        if (y < edge && !view.atYBeginning) return (y - edge) / 2
+        if (y > height - edge && !view.atYEnd) return (y - height + edge) / 2
+        return 0
+    }
+    Timer {
+        interval: 32
+        repeat: true
+        running: band.edgeStep !== 0
+        onTriggered: {
+            const v = band.view
+            const top = v.originY
+            const bottom = top + Math.max(0, v.contentHeight - v.height)
+            v.contentY = Math.max(top, Math.min(bottom, v.contentY + band.edgeStep))
+            band.updateSelection(band.toContent(band.nowView.x, band.nowView.y))
+        }
+    }
+
+    onCanceled: dragging = false
     onReleased: {
         // A plain click on empty space clears the selection, as everywhere.
         if (!dragging && model) model.sel_clear()
