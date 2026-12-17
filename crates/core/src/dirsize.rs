@@ -11,8 +11,8 @@
 use crate::lister::CancelToken;
 use rustix::fd::{AsFd, BorrowedFd};
 use rustix::fs::{
-    fstat, makedev, open, openat2, statx, AtFlags, FileType, Mode, OFlags, RawDir, ResolveFlags,
-    Statx, StatxAttributes, StatxFlags,
+    fstat, makedev, openat2, statx, AtFlags, FileType, Mode, OFlags, RawDir, ResolveFlags, Statx,
+    StatxAttributes, StatxFlags, CWD,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -62,6 +62,8 @@ pub fn dir_size(root: &Path, cancel: &CancelToken, limits: SizeLimits) -> Sized 
     if cancel.is_cancelled() {
         return Sized::default();
     }
+    // Without a usable table even probing the requested row may contact a
+    // stalled server. A known ambiguous subtree is handled locally below.
     let (Ok(root), Some(mounts)) = (std::path::absolute(root), crate::stall::current_mounts())
     else {
         return Sized::default();
@@ -101,12 +103,9 @@ fn measure(
     {
         return Sized::default();
     }
-    let Ok(visible) = mounts.visible_mounts() else {
-        return Sized::default();
-    };
     let mut mounted: HashMap<&Path, HashSet<&OsStr>> = HashMap::new();
-    for mount in visible {
-        if let Ok(rel) = mount.mount_point.strip_prefix(root) {
+    for boundary in mounts.walk_boundaries() {
+        if let Ok(rel) = boundary.strip_prefix(root) {
             if let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) {
                 mounted.entry(parent).or_default().insert(name);
             }
@@ -122,7 +121,15 @@ fn measure(
     };
     let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS;
-    let Ok(parent) = open(parent, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()) else {
+    // The mount index uses lexical paths. Following a link to a different
+    // parent would invalidate both the owner and the child boundaries.
+    let Ok(parent) = openat2(
+        CWD,
+        parent,
+        OFlags::PATH | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    ) else {
         return Sized::default();
     };
     // NO_XDEV can reject a crossing after lookup has already requested an
@@ -229,6 +236,68 @@ fn measure(
 #[cfg(test)]
 mod view_tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_mounts_only_limit_the_affected_subtree() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let local = root.join("local");
+        let stacked = root.join("stacked");
+        std::fs::create_dir(&local).unwrap();
+        std::fs::create_dir(&stacked).unwrap();
+        std::fs::write(local.join("file"), b"local").unwrap();
+        let table = format!(
+            "1 0 0:1 / / rw - ext4 /dev/root rw\n\
+             2 1 0:2 / {0} rw - tmpfs tmpfs rw\n\
+             3 1 0:3 / {0} rw - nfs server:/offline rw\n",
+            stacked.display()
+        );
+        let mounts = crate::mount_table::MountInfo::parse(table.as_bytes()).unwrap();
+        assert!(mounts.visible_mounts().is_err());
+        let size = |path: &Path| {
+            measure(
+                path,
+                &CancelToken::new(),
+                SizeLimits::default(),
+                &mounts,
+                |dir, name| {
+                    assert_ne!(name, "stacked", "probed an ambiguous mount");
+                    probe(dir, name)
+                },
+            )
+        };
+        let exact = Sized {
+            files: 1,
+            bytes: 5,
+            complete: true,
+        };
+        assert_eq!(size(&local), exact);
+        assert_eq!(
+            size(root),
+            Sized {
+                complete: false,
+                ..exact
+            }
+        );
+        assert_eq!(size(&stacked), Sized::default());
+    }
+
+    #[test]
+    fn a_symlinked_ancestor_cannot_redirect_a_size_walk() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        std::fs::create_dir_all(root.join("other/row")).unwrap();
+        std::fs::write(root.join("other/row/file"), b"remote").unwrap();
+        std::os::unix::fs::symlink("other", root.join("alias")).unwrap();
+        assert_eq!(
+            dir_size(
+                &root.join("alias/row"),
+                &CancelToken::new(),
+                SizeLimits::default()
+            ),
+            Sized::default()
+        );
+    }
 
     #[test]
     fn known_mounts_are_skipped_before_even_a_metadata_lookup() {
