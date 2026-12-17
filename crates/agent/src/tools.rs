@@ -8,6 +8,7 @@
 use crate::admit;
 use crate::devices::{self, Endpoint, Failure};
 use gust_core::lister::CancelToken;
+use gust_ops::engine::DeviceProgress;
 use gust_remote::helper::CallContext;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -574,6 +575,22 @@ enum One {
     Cancelled,
 }
 
+// MCP drops non-increasing progress. Reserve room for readback when the
+// backend may recreate the file, and the final step for a confirmed send.
+fn device_progress(event: DeviceProgress, size: u64) -> Option<(f64, &'static str)> {
+    match event {
+        DeviceProgress::Writing { bytes, .. } if bytes >= size => None,
+        DeviceProgress::Writing { bytes, may_verify } => {
+            let weight = if may_verify { 0.5 } else { 1.0 };
+            Some((bytes as f64 * weight, "Copying"))
+        }
+        DeviceProgress::Verifying(bytes) if bytes < size => {
+            Some(((size as f64 + bytes as f64) / 2.0, "Verifying on device"))
+        }
+        DeviceProgress::Verifying(_) => None,
+    }
+}
+
 /// Copy each source into `dest`, one regular file at a time, through the
 /// engine's single-file copy: staged, published without replacement, and
 /// never recursive. Everything that touches the device (resolving the
@@ -603,12 +620,14 @@ fn copy_files(
     for (i, s) in sources.iter().enumerate() {
         at(Moment::BeforeFile, i);
         let path = display(&s.path);
-        let mut on_bytes = |done: u64| {
-            call.report.progress(
-                (base + done) as f64,
-                Some(total as f64),
-                &format!("Copying {} of {}…", i + 1, sources.len()),
-            );
+        let mut progress = |event| {
+            if let Some((done, phase)) = device_progress(event, s.bytes) {
+                call.report.progress(
+                    base as f64 + done,
+                    Some(total as f64),
+                    &format!("{phase} {} of {}…", i + 1, sources.len()),
+                );
+            }
         };
         let one = copy_one(
             s,
@@ -617,14 +636,22 @@ fn copy_files(
             roots,
             skip,
             call.cancel,
-            &mut on_bytes,
+            &mut progress,
             &mut |m| at(m, i),
         );
         base += s.bytes;
         match one {
-            One::Sent(name, bytes) => out
-                .sent
-                .push(json!({"source": path, "name": name, "bytes": bytes})),
+            One::Sent(name, bytes) => {
+                out.sent
+                    .push(json!({"source": path, "name": name, "bytes": bytes}));
+                if s.bytes > 0 {
+                    call.report.progress(
+                        base as f64,
+                        Some(total as f64),
+                        &format!("Copied file {} of {}.", i + 1, sources.len()),
+                    );
+                }
+            }
             One::Uncertain => {
                 out.uncertain = true;
                 out.failed.push(json!({"source": path, "reason": "Could not verify the file on the device. Check it before retrying."}));
@@ -652,7 +679,7 @@ fn copy_one(
     roots: &[PathBuf],
     skip: bool,
     cancel: &CancelToken,
-    on_bytes: &mut dyn FnMut(u64),
+    progress: &mut dyn FnMut(DeviceProgress),
     at: &mut dyn FnMut(Moment),
 ) -> One {
     use gust_ops::engine::OpError;
@@ -702,8 +729,8 @@ fn copy_one(
     };
     at(Moment::Admitted);
     // The engine requires the file it opens to be this admitted one.
-    match gust_ops::engine::copy_admitted_file(
-        &src_dir, &src_name, s.identity, &dst_dir, &dst_name, cancel, on_bytes,
+    match gust_ops::engine::copy_admitted_file_with_progress(
+        &src_dir, &src_name, s.identity, &dst_dir, &dst_name, cancel, progress,
     ) {
         Ok(bytes) if dest.checked_parent(&dst_name).is_some() => {
             One::Sent(dst_name.to_string_lossy().into_owned(), bytes)
@@ -725,6 +752,45 @@ fn copy_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verification_progress_advances_after_a_full_write_but_reserves_completion() {
+        use DeviceProgress::{Verifying, Writing};
+        let steps: Vec<_> = [
+            Writing {
+                bytes: 6,
+                may_verify: true,
+            },
+            Writing {
+                bytes: 8,
+                may_verify: true,
+            },
+            Verifying(0),
+            Verifying(4),
+            Verifying(8),
+        ]
+        .into_iter()
+        .filter_map(|event| device_progress(event, 8))
+        .collect();
+        assert_eq!(
+            steps,
+            [
+                (3.0, "Copying"),
+                (4.0, "Verifying on device"),
+                (6.0, "Verifying on device")
+            ]
+        );
+        assert_eq!(
+            device_progress(
+                Writing {
+                    bytes: 6,
+                    may_verify: false
+                },
+                8
+            ),
+            Some((6.0, "Copying")),
+        );
+    }
 
     struct Quiet;
     impl Report for Quiet {

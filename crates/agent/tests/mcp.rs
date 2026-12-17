@@ -472,8 +472,15 @@ fn a_trusted_iphone_lists_its_app_folders_and_receives_a_copy_that_never_replace
 
     let photo = f.path("home/Pictures/beach.jpg");
     let send = json!({"device": id, "paths": [photo], "folder": "VLC"});
-    let (r, _) = s.tool("send_files", send.clone());
+    let (r, notes) = s.tool("send_files", send.clone());
     let out = structured(&r);
+    let confirmed = notes
+        .iter()
+        .rfind(|note| note["method"] == "notifications/progress")
+        .expect("confirmed device copy reports completion");
+    assert_eq!(confirmed["params"]["message"], "Copied file 1 of 1.");
+    assert_eq!(confirmed["params"]["progress"].as_f64(), Some(10.0));
+    assert_eq!(confirmed["params"]["total"].as_f64(), Some(10.0));
     assert_eq!(
         out["sent"],
         json!([{"source": photo, "name": "beach.jpg", "bytes": 10}])

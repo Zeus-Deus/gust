@@ -521,10 +521,45 @@ pub fn copy_admitted_file(
     cancel: &CancelToken,
     on_bytes: &mut dyn FnMut(u64),
 ) -> OpResult<u64> {
+    copy_admitted_file_with_progress(
+        src_dir,
+        src_name,
+        admitted,
+        dst_dir,
+        dst_name,
+        cancel,
+        &mut |event| {
+            if let DeviceProgress::Writing { bytes, .. } = event {
+                on_bytes(bytes);
+            }
+        },
+    )
+}
+
+/// Bytes in the current phase of a device copy. Verification starts at
+/// zero before the first potentially slow read. Only a successful return
+/// from the copy confirms delivery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceProgress {
+    Writing { bytes: u64, may_verify: bool },
+    Verifying(u64),
+}
+
+/// As [`copy_admitted_file`], including progress for readback when needed.
+pub fn copy_admitted_file_with_progress(
+    src_dir: &DirHandle,
+    src_name: &OsStr,
+    admitted: (u64, u64),
+    dst_dir: &DirHandle,
+    dst_name: &OsStr,
+    cancel: &CancelToken,
+    progress: &mut dyn FnMut(DeviceProgress),
+) -> OpResult<u64> {
     // GVfs can implement a phone rename by copying and deleting the stage.
     // Hash the outgoing stream only for those device sends, for comparison
     // if the published object no longer has the stage's identity.
     let mut digest = (dst_dir.fstype().as_deref() == Some("fuse.gvfsd-fuse")).then(Sha256::new);
+    let may_verify = digest.is_some();
     let Some(staged) = stage_regular_file_checked(
         src_dir,
         src_name,
@@ -532,7 +567,7 @@ pub fn copy_admitted_file(
         dst_name,
         &Transfer::Copy(ConflictPolicy::Ask),
         cancel,
-        on_bytes,
+        &mut |bytes| progress(DeviceProgress::Writing { bytes, may_verify }),
         true,
         &mut crate::source_read::LocalMounts::default(),
         Some(admitted),
@@ -542,7 +577,7 @@ pub fn copy_admitted_file(
     else {
         return Err(OpError::Conflict(dst_name.into()));
     };
-    publish_device_send(staged, dst_dir, dst_name, digest, cancel)
+    publish_device_send(staged, dst_dir, dst_name, digest, cancel, progress)
 }
 
 fn publish_device_send(
@@ -551,6 +586,7 @@ fn publish_device_send(
     dst_name: &OsStr,
     digest: Option<Sha256>,
     cancel: &CancelToken,
+    progress: &mut dyn FnMut(DeviceProgress),
 ) -> OpResult<u64> {
     let expected = staged.identity;
     if digest.is_some() && expected.size != staged.written {
@@ -573,7 +609,7 @@ fn publish_device_send(
     }
     if !expected.matches(&published) {
         let digest = digest.ok_or_else(uncertain)?.finish();
-        verify_device_content(dst_dir, dst_name, &published, digest, cancel)
+        verify_device_content(dst_dir, dst_name, &published, digest, cancel, progress)
             .map_err(|_| uncertain())?;
     }
     Ok(written)
@@ -587,10 +623,12 @@ fn verify_device_content(
     published: &FileIdentity,
     expected: [u8; 32],
     cancel: &CancelToken,
+    progress: &mut dyn FnMut(DeviceProgress),
 ) -> OpResult<()> {
     if cancel.checkpoint() {
         return Err(uncertain());
     }
+    progress(DeviceProgress::Verifying(0));
     let fd = rustix::fs::openat(
         dir.as_fd(),
         name,
@@ -606,6 +644,7 @@ fn verify_device_content(
     let mut reader = crate::source_read::Reader::new(&fd, published.dev, &mut Default::default())?;
     let mut hash = Sha256::new();
     let mut remaining = published.size;
+    let mut reported = 0;
     loop {
         if cancel.checkpoint() {
             return Err(uncertain());
@@ -616,6 +655,11 @@ fn verify_device_content(
         }
         remaining = remaining.checked_sub(n as u64).ok_or_else(uncertain)?;
         hash.update(&reader.buffer[..n]);
+        let verified = published.size - remaining;
+        if remaining > 0 && verified - reported >= REPORT_EVERY {
+            progress(DeviceProgress::Verifying(verified));
+            reported = verified;
+        }
     }
     reader.finish()?;
     if remaining != 0 || hash.finish() != expected || !same_file(&dir.stat_child(name)?) {

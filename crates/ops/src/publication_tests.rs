@@ -1128,8 +1128,12 @@ fn gvfs_send_checks_the_copied_bytes_when_device_identity_changes() {
                 }));
             });
         }
-        let result = publish_device_send(staged, &dd, &dn, Some(digest), &cancel);
+        let mut events = Vec::new();
+        let result = publish_device_send(staged, &dd, &dn, Some(digest), &cancel, &mut |event| {
+            events.push(event)
+        });
         if matches!(case, "recreated" | "late-size") {
+            assert_eq!(events, [DeviceProgress::Verifying(0)]);
             assert_eq!(result.unwrap(), 6);
             assert_eq!(fs::read(f.0.join("destination")).unwrap(), b"SOURCE");
         } else {
@@ -1137,6 +1141,35 @@ fn gvfs_send_checks_the_copied_bytes_when_device_identity_changes() {
         }
         assert_eq!(fs::read(f.0.join("source")).unwrap(), b"SOURCE");
     }
+}
+
+#[test]
+fn readback_reports_progress_before_reading_and_during_large_files() {
+    let f = Fixture::new("device-readback");
+    let (_, _, dd, dn) = f.handles();
+    let bytes = vec![42; 2 * REPORT_EVERY as usize + 1];
+    fs::write(f.0.join("destination"), &bytes).unwrap();
+    let mut hash = Sha256::new();
+    hash.update(&bytes);
+    let published = FileIdentity::from_stat(&dd.stat_child(&dn).unwrap());
+    let mut events = Vec::new();
+    verify_device_content(
+        &dd,
+        &dn,
+        &published,
+        hash.finish(),
+        &CancelToken::new(),
+        &mut |event| events.push(event),
+    )
+    .unwrap();
+    assert_eq!(
+        events,
+        [
+            DeviceProgress::Verifying(0),
+            DeviceProgress::Verifying(REPORT_EVERY),
+            DeviceProgress::Verifying(2 * REPORT_EVERY),
+        ]
+    );
 }
 
 #[test]

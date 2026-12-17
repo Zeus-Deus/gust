@@ -3272,6 +3272,13 @@ not offered: they do not receive files.
   reaches one app's shared folder, and Taildrop reaches Files › Tailscale
   after a tap on the notification, from where Share › Save adds it to Photos.
 
+**USB transfer progress.** The copy engine reports writing and device
+verification as separate phases. For a GVfs send the agent reserves half
+of each file's progress for possible readback, announces verification
+before the first read and advances to the file boundary only on confirmation.
+MCP progress remains strictly increasing across files. The final result
+alone determines which files arrived.
+
 **USB transfer confirmation.** Retain the admitted device folder descriptor
 throughout a send. Each file must still target the same directory by device
 and inode, including after publication. `copy_admitted_file` verifies the
