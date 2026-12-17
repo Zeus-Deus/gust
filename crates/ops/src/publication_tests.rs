@@ -1081,6 +1081,65 @@ fn transfer_admitted_does_not_confirm_a_short_stage_or_lost_destination() {
 }
 
 #[test]
+fn gvfs_send_checks_the_copied_bytes_when_device_identity_changes() {
+    for case in ["recreated", "changed", "cancelled", "late-size", "short"] {
+        let f = Fixture::new(&format!("gvfs-{case}"));
+        let _link = LinkPublication::new(&f.0);
+        let (sd, sn, dd, dn) = f.handles();
+        let source = sd.stat_child(&sn).unwrap();
+        let cancel = CancelToken::new();
+        let mut digest = Sha256::new();
+        let mut staged = stage_regular_file_checked(
+            &sd,
+            &sn,
+            &dd,
+            &dn,
+            &Transfer::Copy(ConflictPolicy::Ask),
+            &cancel,
+            &mut |_| {},
+            true,
+            &mut Default::default(),
+            Some((source.st_dev, source.st_ino)),
+            Some(&mut digest),
+            &mut |_| {},
+        )
+        .unwrap()
+        .unwrap();
+        if case == "late-size" {
+            // Simulate the open stream reporting zero until it closes.
+            staged.identity.size = 0;
+        } else {
+            let target = f.0.join("destination");
+            let stop = cancel.clone();
+            AFTER_LINK.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move || {
+                    // The stage still owns the old inode. A fresh object
+                    // models the copy+delete used by some phone backends.
+                    fs::remove_file(&target).unwrap();
+                    let bytes: &[u8] = match case {
+                        "changed" => b"CHANGE",
+                        "short" => b"S",
+                        _ => b"SOURCE",
+                    };
+                    fs::write(target, bytes).unwrap();
+                    if case == "cancelled" {
+                        stop.cancel();
+                    }
+                }));
+            });
+        }
+        let result = publish_device_send(staged, &dd, &dn, Some(digest), &cancel);
+        if matches!(case, "recreated" | "late-size") {
+            assert_eq!(result.unwrap(), 6);
+            assert_eq!(fs::read(f.0.join("destination")).unwrap(), b"SOURCE");
+        } else {
+            assert!(delivery_uncertain(&result.unwrap_err()), "{case}");
+        }
+        assert_eq!(fs::read(f.0.join("source")).unwrap(), b"SOURCE");
+    }
+}
+
+#[test]
 fn transfer_cancelled_before_rename_never_moves_the_original() {
     let f = Fixture::new("rename-cancel");
     let cancel = CancelToken::new();

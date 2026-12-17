@@ -39,10 +39,10 @@ Open proposals and closed reports are useful test ideas, not proof of shipped be
 
 | Source | Gust behavior after the change |
 |---|---|
-| [Folio #341](https://github.com/omacom/folio/pull/341), #267 | Cross-filesystem moves preserve modification times on regular files, directories and symlinks where supported. Copies retain their previous behavior. An I/O error prevents source removal. Tested across two distinct tmpfs mounts. |
+| [Folio #341](https://github.com/omacom/folio/pull/341), #267 | Cross-filesystem moves preserve modification times on regular files, directories and symlinks where supported. A mount that refuses only the timestamp update can still accept the move. Copies retain their previous behavior. An I/O error prevents source removal. Tested across two distinct tmpfs mounts. |
 | Cross-drive investigation, [Folio #575](https://github.com/omacom/folio/issues/575) | Reproduced a separate loss case. A destination created after Skip was checked could count as a successful copy and cause source removal. Moves now require a fresh destination and refuse a late collision. The test verifies both files' contents. |
 | [Folio #293](https://github.com/omacom/folio/pull/293), [Flea #166](https://github.com/thisisgm/flea/pull/166) and [#245](https://github.com/thisisgm/flea/pull/245) | Broken and looping links occupy archive names. The no-replace rename helper now uses atomic publication. It refuses filesystems lacking this guarantee, including some network mounts. |
-| [Flea #458](https://github.com/thisisgm/flea/issues/458), #368, #486, #545 and [Folio #442](https://github.com/omacom/folio/pull/442) | Size walks start at the row's parent and refuse mount crossings, including bind mounts. Skipped totals are incomplete. Metadata requests avoid final-component automounts and skip tag reads at detected boundaries. The mounted-row regression uses /proc. Intermediate symlinks and real sleeping shares are not fully qualified. |
+| [Flea #458](https://github.com/thisisgm/flea/issues/458), #368, #486, #545 and [Folio #442](https://github.com/omacom/folio/pull/442) | Size walks start at the row's parent and refuse mount crossings, including bind mounts. Skipped totals are incomplete. Metadata requests avoid final-component automounts and skip tag reads at detected boundaries. Tests use a real /proc boundary and inotify to verify that rows and children marked with a simulated automount attribute are never opened for reading. Intermediate symlinks and real sleeping shares are not fully qualified. |
 | [Folio #565](https://github.com/omacom/folio/pull/565), #427 and #551 | Gust resolves the launch argument once before Qt starts. Creating a tab no longer re-probes the launch path. A stalled initial path falls back to Home with a notice. The initial bounded probe can still delay startup. |
 | [Flea #89](https://github.com/thisisgm/flea/pull/89), #190 and [Folio #459](https://github.com/omacom/folio/pull/459) | Nested search results derive kind, MIME, thumbnail type and icon from the basename. Dots in a parent folder no longer count as extensions. Line and paragraph separators appear as visible escapes. OS bytes are unchanged. |
 | [Folio #476](https://github.com/omacom/folio/issues/476), #479 and [Flea #573](https://github.com/thisisgm/flea/pull/573) | Fresh and replayed Find queries put an exact basename ahead of a shallower prefix. Matching folds ASCII case. The result cap still applies before ranking. |
@@ -69,7 +69,10 @@ Open proposals and closed reports are useful test ideas, not proof of shipped be
   A test replacing the folder after file one saw file two land in the
   replacement. Each device send now checks the original directory before and
   after publishing. The engine verifies staged length and verifies identity
-  again after publishing an agent transfer. Unconfirmed delivery stops the
+  again after publishing an agent transfer. When a GVfs backend replaces the
+  staged inode, Gust checks the published content against a hash of the outgoing
+  stream. A same-size replacement alone cannot prove delivery. Tests simulate
+  a recreated object and length finalization on close. Unconfirmed delivery stops the
   batch and asks the caller to check the destination before retrying.
 - Cross-filesystem moves verify the identities created at the destination
   and compare the complete source inventory before cleanup. Only those

@@ -9,8 +9,10 @@
 //!   everything, so a partial number is never shown as exact.
 
 use crate::lister::CancelToken;
+use rustix::fd::{AsFd, BorrowedFd};
 use rustix::fs::{
-    fstat, open, openat2, statat, AtFlags, FileType, Mode, OFlags, RawDir, ResolveFlags,
+    fstat, makedev, open, openat2, statx, AtFlags, FileType, Mode, OFlags, RawDir, ResolveFlags,
+    Statx, StatxAttributes, StatxFlags,
 };
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -57,6 +59,29 @@ pub fn rows_in_view(first: i32, count: i32, n: usize) -> std::ops::Range<usize> 
 }
 
 pub fn dir_size(root: &Path, cancel: &CancelToken, limits: SizeLimits) -> Sized {
+    measure(root, cancel, limits, probe)
+}
+
+fn probe(parent: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<Statx> {
+    statx(
+        parent,
+        name,
+        AtFlags::NO_AUTOMOUNT | AtFlags::SYMLINK_NOFOLLOW | AtFlags::STATX_DONT_SYNC,
+        StatxFlags::TYPE | StatxFlags::INO | StatxFlags::NLINK | StatxFlags::SIZE,
+    )
+}
+
+fn boundary(stat: &Statx) -> bool {
+    stat.stx_attributes
+        .intersects(StatxAttributes::AUTOMOUNT | StatxAttributes::MOUNT_ROOT)
+}
+
+fn measure(
+    root: &Path,
+    cancel: &CancelToken,
+    limits: SizeLimits,
+    inspect: impl Fn(BorrowedFd<'_>, &OsStr) -> rustix::io::Result<Statx>,
+) -> Sized {
     if cancel.is_cancelled() {
         return Sized::default();
     }
@@ -70,9 +95,15 @@ pub fn dir_size(root: &Path, cancel: &CancelToken, limits: SizeLimits) -> Sized 
     };
     let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS;
-    let Ok(root_fd) = open(parent, flags, Mode::empty())
-        .and_then(|fd| openat2(fd, name, flags, Mode::empty(), resolve))
-    else {
+    let Ok(parent) = open(parent, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()) else {
+        return Sized::default();
+    };
+    // NO_XDEV can reject a crossing after lookup has already requested an
+    // automount. Check the final component before asking for a directory.
+    if name != "." && !matches!(inspect(parent.as_fd(), name), Ok(md) if !boundary(&md)) {
+        return Sized::default();
+    }
+    let Ok(root_fd) = openat2(parent, name, flags, Mode::empty(), resolve) else {
         return Sized::default();
     };
     let Ok(root_md) = fstat(&root_fd) else {
@@ -130,33 +161,33 @@ pub fn dir_size(root: &Path, cancel: &CancelToken, limits: SizeLimits) -> Sized 
                 out.complete = false;
                 return out;
             }
-            // Defer directory admission to openat2 above. Even an ordinary
-            // stat of a mounted remote directory could block on its server.
-            if e.file_type() == FileType::Directory {
-                stack.push(dir.join(OsStr::from_bytes(name.to_bytes())));
-                continue;
-            }
-            let Ok(md) = statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT)
-            else {
+            // d_type cannot distinguish an idle automount from a folder.
+            let name = OsStr::from_bytes(name.to_bytes());
+            let Ok(md) = inspect(fd.as_fd(), name) else {
                 out.complete = false;
                 continue;
             };
-            let ft = FileType::from_raw_mode(md.st_mode);
+            if boundary(&md) {
+                out.complete = false;
+                continue;
+            }
+            let ft = FileType::from_raw_mode(md.stx_mode.into());
             if ft == FileType::Directory {
-                stack.push(dir.join(OsStr::from_bytes(name.to_bytes())));
+                stack.push(dir.join(name));
                 continue;
             }
             if ft != FileType::RegularFile {
                 continue;
             }
-            if md.st_dev != root_md.st_dev {
+            let dev = makedev(md.stx_dev_major, md.stx_dev_minor);
+            if dev != root_md.st_dev {
                 out.complete = false;
                 continue;
             }
-            if md.st_nlink > 1 && !seen.insert((md.st_dev, md.st_ino)) {
+            if md.stx_nlink > 1 && !seen.insert((dev, md.stx_ino)) {
                 continue;
             }
-            out.bytes = out.bytes.saturating_add(md.st_size.max(0) as u64);
+            out.bytes = out.bytes.saturating_add(md.stx_size);
             out.files += 1;
         }
     }
@@ -165,7 +196,49 @@ pub fn dir_size(root: &Path, cancel: &CancelToken, limits: SizeLimits) -> Sized 
 
 #[cfg(test)]
 mod view_tests {
-    use super::rows_in_view;
+    use super::*;
+
+    #[test]
+    fn automount_rows_and_children_are_never_opened() {
+        use rustix::fs::inotify;
+        let home = tempfile::tempdir().unwrap();
+        let share = home.path().join("share");
+        std::fs::create_dir(&share).unwrap();
+        std::fs::write(share.join("remote"), b"remote").unwrap();
+        std::fs::write(home.path().join("local"), b"ok").unwrap();
+        let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+        inotify::add_watch(&watch, &share, inotify::WatchFlags::OPEN).unwrap();
+
+        // Only the kernel attribute is synthetic. Watch actual opens on an
+        // ordinary directory that NO_XDEV by itself would let us traverse.
+        let size = |path: &Path| {
+            measure(
+                path,
+                &CancelToken::new(),
+                SizeLimits::default(),
+                |dir, name| {
+                    let mut md = probe(dir, name)?;
+                    if name == "share" {
+                        md.stx_attributes |= StatxAttributes::AUTOMOUNT;
+                    }
+                    Ok(md)
+                },
+            )
+        };
+        assert_eq!(size(&share), Sized::default());
+        assert_eq!(
+            size(home.path()),
+            Sized {
+                files: 1,
+                bytes: 2,
+                complete: false
+            }
+        );
+        assert_eq!(
+            rustix::io::read(&watch, &mut [0u8; 512]),
+            Err(rustix::io::Errno::AGAIN)
+        );
+    }
 
     #[test]
     fn only_rows_near_the_screen_are_measured() {

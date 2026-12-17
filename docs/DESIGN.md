@@ -3275,8 +3275,12 @@ not offered: they do not receive files.
 **USB transfer confirmation.** Retain the admitted device folder descriptor
 throughout a send. Each file must still target the same directory by device
 and inode, including after publication. `copy_admitted_file` verifies the
-published regular file and length before reporting bytes. An ambiguous
-publication error identified by `gust_ops::engine::delivery_uncertain`, or a
+published regular file and length before reporting bytes. For agent sends
+through GVfs, a write stream can finalize its length on close. A rename can
+also create a different object. If final identity changes, require a stable
+regular file of the expected length and a cancellable SHA-256 readback
+matching the bytes copied. This exception never applies to moves or Undo.
+An ambiguous error identified by `gust_ops::engine::delivery_uncertain`, or a
 lost destination after publication, sets `delivery_uncertain` and asks the
 caller to check the device before retrying. Never adopt a replacement folder
 mid-batch. The original source is always retained.

@@ -5,6 +5,7 @@
 
 use crate::anchor::{resolve_parent, DirHandle, FileIdentity};
 use crate::journal::{ConflictPolicy, Job, JobKind, JobState, JournalEntry, RecordedIdentity};
+use gust_core::hash::Sha256;
 use gust_core::lister::CancelToken;
 use rustix::fd::AsFd;
 use rustix::fs::{Mode, OFlags};
@@ -520,7 +521,11 @@ pub fn copy_admitted_file(
     cancel: &CancelToken,
     on_bytes: &mut dyn FnMut(u64),
 ) -> OpResult<u64> {
-    match stage_regular_file_checked(
+    // GVfs can implement a phone rename by copying and deleting the stage.
+    // Hash the outgoing stream only for those device sends, for comparison
+    // if the published object no longer has the stage's identity.
+    let mut digest = (dst_dir.fstype().as_deref() == Some("fuse.gvfsd-fuse")).then(Sha256::new);
+    let Some(staged) = stage_regular_file_checked(
         src_dir,
         src_name,
         dst_dir,
@@ -531,21 +536,92 @@ pub fn copy_admitted_file(
         true,
         &mut crate::source_read::LocalMounts::default(),
         Some(admitted),
+        digest.as_mut(),
         &mut |_| {},
-    )? {
-        None => Err(OpError::Conflict(dst_name.into())),
-        Some(staged) => {
-            let expected = staged.identity;
-            let written = staged.commit_with_receipts(dst_dir, dst_name, None, true)?;
-            let final_stat = dst_dir.stat_child(dst_name).map_err(|_| uncertain())?;
-            if classify(&final_stat) != FileClass::Regular
-                || !expected.matches(&FileIdentity::from_stat(&final_stat))
-            {
-                return Err(uncertain());
-            }
-            Ok(written)
+    )?
+    else {
+        return Err(OpError::Conflict(dst_name.into()));
+    };
+    publish_device_send(staged, dst_dir, dst_name, digest, cancel)
+}
+
+fn publish_device_send(
+    mut staged: Staged,
+    dst_dir: &DirHandle,
+    dst_name: &OsStr,
+    digest: Option<Sha256>,
+    cancel: &CancelToken,
+) -> OpResult<u64> {
+    let expected = staged.identity;
+    if digest.is_some() && expected.size != staged.written {
+        // A write stream's stat can lag until close. Adopt only the same
+        // staged inode with the final length. Require readback below.
+        let closed = dst_dir.stat_child(&staged.stage)?;
+        if classify(&closed) == FileClass::Regular
+            && closed.st_dev == expected.dev
+            && closed.st_ino == expected.ino
+            && u64::try_from(closed.st_size) == Ok(staged.written)
+        {
+            staged.identity = FileIdentity::from_stat(&closed);
         }
     }
+    let written = staged.commit_with_receipts(dst_dir, dst_name, None, true)?;
+    let final_stat = dst_dir.stat_child(dst_name).map_err(|_| uncertain())?;
+    let published = FileIdentity::from_stat(&final_stat);
+    if classify(&final_stat) != FileClass::Regular || published.size != written {
+        return Err(uncertain());
+    }
+    if !expected.matches(&published) {
+        let digest = digest.ok_or_else(uncertain)?.finish();
+        verify_device_content(dst_dir, dst_name, &published, digest, cancel)
+            .map_err(|_| uncertain())?;
+    }
+    Ok(written)
+}
+
+/// Never infer success from length alone. A failed or cancelled readback
+/// happens after publication, so the caller reports uncertain delivery.
+fn verify_device_content(
+    dir: &DirHandle,
+    name: &OsStr,
+    published: &FileIdentity,
+    expected: [u8; 32],
+    cancel: &CancelToken,
+) -> OpResult<()> {
+    if cancel.checkpoint() {
+        return Err(uncertain());
+    }
+    let fd = rustix::fs::openat(
+        dir.as_fd(),
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let same_file = |stat: &rustix::fs::Stat| {
+        classify(stat) == FileClass::Regular && published.matches(&FileIdentity::from_stat(stat))
+    };
+    if !same_file(&rustix::fs::fstat(&fd)?) {
+        return Err(uncertain());
+    }
+    let mut reader = crate::source_read::Reader::new(&fd, published.dev, &mut Default::default())?;
+    let mut hash = Sha256::new();
+    let mut remaining = published.size;
+    loop {
+        if cancel.checkpoint() {
+            return Err(uncertain());
+        }
+        let n = reader.read(&fd, cancel)?;
+        if n == 0 {
+            break;
+        }
+        remaining = remaining.checked_sub(n as u64).ok_or_else(uncertain)?;
+        hash.update(&reader.buffer[..n]);
+    }
+    reader.finish()?;
+    if remaining != 0 || hash.finish() != expected || !same_file(&dir.stat_child(name)?) {
+        return Err(uncertain());
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -563,7 +639,7 @@ pub(crate) fn stage_regular_file_cached(
 ) -> OpResult<Option<Staged>> {
     stage_regular_file_checked(
         src_dir, src_name, dst_dir, dst_name, transfer, cancel, on_bytes, durable, sources, None,
-        on_flush,
+        None, on_flush,
     )
 }
 
@@ -609,11 +685,13 @@ pub(crate) fn modified_time(seconds: i64, nanos: i64) -> rustix::fs::Timestamps 
     }
 }
 
-// Some mounts cannot represent timestamps. Other failures (including I/O
-// errors) must stop the move before the original is removed.
+// A mount can allow creation but assign another owner, which prevents
+// setting an explicit timestamp. Only the timestamp syscall gets this
+// exception. I/O and space errors still stop the move before source removal.
 pub(crate) fn set_move_time(result: rustix::io::Result<()>) -> OpResult<()> {
+    use rustix::io::Errno;
     match result {
-        Ok(()) | Err(rustix::io::Errno::NOTSUP | rustix::io::Errno::NOSYS) => Ok(()),
+        Ok(()) | Err(Errno::NOTSUP | Errno::NOSYS | Errno::PERM | Errno::ACCESS) => Ok(()),
         Err(e) => Err(e.into()),
     }
 }
@@ -723,6 +801,7 @@ fn stage_regular_file_checked(
     durable: bool,
     sources: &mut crate::source_read::LocalMounts,
     admitted: Option<(u64, u64)>,
+    digest: Option<&mut Sha256>,
     on_flush: &mut dyn FnMut(bool),
 ) -> OpResult<Option<Staged>> {
     if cancel.checkpoint() {
@@ -734,7 +813,7 @@ fn stage_regular_file_checked(
         return Ok(None);
     };
     stage_open_file(
-        source, dst_dir, dst_name, cancel, on_bytes, durable, sources, on_flush,
+        source, dst_dir, dst_name, cancel, on_bytes, durable, sources, digest, on_flush,
     )
     .map(Some)
 }
@@ -748,6 +827,7 @@ pub(crate) fn stage_open_file(
     on_bytes: &mut dyn FnMut(u64),
     durable: bool,
     sources: &mut crate::source_read::LocalMounts,
+    digest: Option<&mut Sha256>,
     on_flush: &mut dyn FnMut(bool),
 ) -> OpResult<Staged> {
     let reader = crate::source_read::Reader::new(&source.fd, source.stat.st_dev, sources)?;
@@ -811,6 +891,7 @@ pub(crate) fn stage_open_file(
         durable,
         on_flush,
         &mut written,
+        digest,
     );
     let identity = rustix::fs::fstat(&dst).map(|s| FileIdentity::from_stat(&s));
     drop(dst);
@@ -842,6 +923,7 @@ fn write_stage(
     durable: bool,
     on_flush: &mut dyn FnMut(bool),
     written: &mut u64,
+    mut digest: Option<&mut Sha256>,
 ) -> OpResult<()> {
     let expected_len = source.len();
     let RegularSource {
@@ -870,6 +952,9 @@ fn write_stage(
         };
         if n == 0 {
             break;
+        }
+        if let Some(hash) = digest.as_deref_mut() {
+            hash.update(&reader.buffer[..n]);
         }
         let mut off = 0;
         while off < n {
@@ -1092,6 +1177,7 @@ impl BatchCopy {
             false,
             &mut |_| {},
             &mut stage.written,
+            None,
         );
         stage.identity = FileIdentity::from_stat(&rustix::fs::fstat(&file)?);
         result.map(|()| stage.written)
@@ -1390,10 +1476,10 @@ mod tests {
     #[test]
     fn move_tolerates_unsupported_timestamps_but_propagates_write_failures() {
         use rustix::io::Errno;
-        for unsupported in [Errno::NOTSUP, Errno::NOSYS] {
+        for unsupported in [Errno::NOTSUP, Errno::NOSYS, Errno::PERM, Errno::ACCESS] {
             set_move_time(Err(unsupported)).unwrap();
         }
-        for failure in [Errno::IO, Errno::PERM, Errno::NOSPC] {
+        for failure in [Errno::IO, Errno::NOSPC, Errno::ROFS] {
             assert!(matches!(set_move_time(Err(failure)), Err(OpError::Io(e))
                 if e.raw_os_error() == Some(failure.raw_os_error())));
         }

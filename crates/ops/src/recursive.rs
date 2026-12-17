@@ -585,6 +585,7 @@ fn copy_tree_files(
                 &mut on_bytes,
                 true,
                 sources,
+                None,
                 progress.on_flush,
             )?;
             progress.transfer.remember(&dd, &dn, staged.identity);
@@ -769,7 +770,9 @@ pub(crate) fn move_tree_with_sources(
         OpError::Refused("The destination changed during the move. The original was kept.".into())
     };
     if receipts.len() != before_tree.len() {
-        return Err(destination_changed());
+        return Err(OpError::Refused(
+            "The files copied do not match the original list. The source was kept.".into(),
+        ));
     }
     // A folder's timestamps and size change as we populate it. Check its
     // device and inode before restoring the original time.
