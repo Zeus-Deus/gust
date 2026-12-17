@@ -4,14 +4,18 @@
 //! what copying it would move — with each hard-linked file counted once.
 //! The walk is the kind that must never surprise:
 //! - symlinks are never followed (a link to `/` or to a parent);
-//! - it stays on the folder's own filesystem (a mounted share or `/proc`
-//!   inside is not the folder's size, and walking it can hang);
+//! - it never enters a mount, even if the row itself is the mount point;
 //! - it is bounded, cancellable, and reports when it could not see
 //!   everything, so a partial number is never shown as exact.
 
 use crate::lister::CancelToken;
+use rustix::fs::{
+    fstat, open, openat2, statat, AtFlags, FileType, Mode, OFlags, RawDir, ResolveFlags,
+};
 use std::collections::HashSet;
-use std::os::unix::fs::MetadataExt;
+use std::ffi::OsStr;
+use std::mem::MaybeUninit;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,37 +57,70 @@ pub fn rows_in_view(first: i32, count: i32, n: usize) -> std::ops::Range<usize> 
 }
 
 pub fn dir_size(root: &Path, cancel: &CancelToken, limits: SizeLimits) -> Sized {
+    if cancel.is_cancelled() {
+        return Sized::default();
+    }
+    // The device of a mounted row already belongs to the share. Anchor at
+    // its parent so NO_XDEV refuses the very first crossing, including bind
+    // mounts. Resolve queued directories the same way, even after a rename.
+    let (parent, name) = match (root.parent(), root.file_name()) {
+        (Some(p), Some(n)) if !p.as_os_str().is_empty() => (p, n),
+        (Some(_), Some(n)) => (Path::new("."), n),
+        _ => (root, OsStr::new(".")),
+    };
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS;
+    let Ok(root_fd) = open(parent, flags, Mode::empty())
+        .and_then(|fd| openat2(fd, name, flags, Mode::empty(), resolve))
+    else {
+        return Sized::default();
+    };
+    let Ok(root_md) = fstat(&root_fd) else {
+        return Sized::default();
+    };
     let mut out = Sized {
         complete: true,
         ..Sized::default()
     };
-    let Ok(root_md) = std::fs::symlink_metadata(root) else {
-        out.complete = false;
-        return out;
-    };
-    if !root_md.is_dir() {
-        out.complete = false;
-        return out;
-    }
-    let dev = root_md.dev();
     let mut seen: HashSet<(u64, u64)> = HashSet::new();
-    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+    let mut stack = vec![PathBuf::from(".")];
     let mut entries = 0u64;
+    let mut buffer = [MaybeUninit::uninit(); 32 * 1024];
 
     while let Some(dir) = stack.pop() {
         if cancel.is_cancelled() {
             out.complete = false;
             return out;
         }
-        let Ok(rd) = std::fs::read_dir(&dir) else {
+        let Ok(fd) = openat2(
+            &root_fd,
+            &dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+            resolve,
+        ) else {
             out.complete = false;
             continue;
         };
-        for e in rd {
-            let Ok(e) = e else {
-                out.complete = false;
-                continue;
+        // A Btrfs subvolume can change device without crossing a mount.
+        if !matches!(fstat(&fd), Ok(md) if md.st_dev == root_md.st_dev) {
+            out.complete = false;
+            continue;
+        }
+        let mut rd = RawDir::new(&fd, &mut buffer);
+        while let Some(item) = rd.next() {
+            let e = match item {
+                Ok(e) => e,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(_) => {
+                    out.complete = false;
+                    break;
+                }
             };
+            let name = e.file_name();
+            if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
             entries += 1;
             if entries > limits.max_entries {
                 out.complete = false;
@@ -93,25 +130,33 @@ pub fn dir_size(root: &Path, cancel: &CancelToken, limits: SizeLimits) -> Sized 
                 out.complete = false;
                 return out;
             }
-            // lstat: a symlink is measured as a link, never followed.
-            let Ok(md) = e.metadata() else {
+            // Defer directory admission to openat2 above. Even an ordinary
+            // stat of a mounted remote directory could block on its server.
+            if e.file_type() == FileType::Directory {
+                stack.push(dir.join(OsStr::from_bytes(name.to_bytes())));
+                continue;
+            }
+            let Ok(md) = statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT)
+            else {
                 out.complete = false;
                 continue;
             };
-            let ft = md.file_type();
-            if ft.is_dir() {
-                if md.dev() == dev {
-                    stack.push(e.path());
-                }
+            let ft = FileType::from_raw_mode(md.st_mode);
+            if ft == FileType::Directory {
+                stack.push(dir.join(OsStr::from_bytes(name.to_bytes())));
                 continue;
             }
-            if !ft.is_file() {
+            if ft != FileType::RegularFile {
                 continue;
             }
-            if md.nlink() > 1 && !seen.insert((md.dev(), md.ino())) {
+            if md.st_dev != root_md.st_dev {
+                out.complete = false;
                 continue;
             }
-            out.bytes = out.bytes.saturating_add(md.len());
+            if md.st_nlink > 1 && !seen.insert((md.st_dev, md.st_ino)) {
+                continue;
+            }
+            out.bytes = out.bytes.saturating_add(md.st_size.max(0) as u64);
             out.files += 1;
         }
     }

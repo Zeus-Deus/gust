@@ -57,6 +57,18 @@ fn a_hard_linked_file_counts_once() {
 }
 
 #[test]
+fn a_mount_listed_as_a_child_is_not_walked_as_its_own_tree() {
+    // Like a network share under Home, /proc is itself a mount point.
+    // Keep the budget small in case a regression lets the walk start.
+    let s = dir_size(
+        Path::new("/proc"),
+        &CancelToken::new(),
+        SizeLimits { max_entries: 32 },
+    );
+    assert_eq!(s, Sized::default());
+}
+
+#[test]
 fn another_filesystem_mounted_inside_is_not_entered() {
     // /proc under a chroot, a network share under ~/mnt: its size is not the
     // folder's, and walking it can hang. Checked with the real /proc, whose

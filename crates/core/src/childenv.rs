@@ -34,7 +34,7 @@ static CHANGED: Mutex<Vec<Changed>> = Mutex::new(Vec::new());
 /// administrator session. They address that one window and mean nothing to
 /// another program — and a terminal that inherited `GUST_CHOOSER` would turn
 /// the next `gust` typed in it into a file dialog.
-const WINDOW_ONLY: [&str; 9] = [
+const WINDOW_ONLY: [&str; 13] = [
     "GUST_SELECT",
     "GUST_HANDOFF",
     "GUST_READY_FILE",
@@ -42,6 +42,10 @@ const WINDOW_ONLY: [&str; 9] = [
     "GUST_CHOOSER_RESULT",
     "GUST_CHOOSER_TITLE",
     "GUST_CHOOSER_NAME",
+    "GUST_CHOOSER_SHOW_HIDDEN",
+    "GUST_CHOOSER_ACCEPT",
+    "GUST_CHOOSER_FILTERS",
+    "GUST_CHOOSER_FILES",
     "GUST_ADMIN",
     "GUST_ADMIN_FOLDER",
 ];

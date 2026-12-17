@@ -183,30 +183,36 @@ pub fn natural_cmp(a: &OsStr, b: &OsStr) -> std::cmp::Ordering {
         if ca.is_ascii_digit() && cb.is_ascii_digit() {
             // Compare whole digit runs numerically, ignoring leading zeros.
             let si = i;
+            i += 1;
             while i < a.len() && a[i].is_ascii_digit() {
                 i += 1;
             }
             let sj = j;
+            j += 1;
             while j < b.len() && b[j].is_ascii_digit() {
                 j += 1;
             }
-            let da = trim_zeros(&a[si..i]);
-            let db = trim_zeros(&b[sj..j]);
+            // Equal-width runs (dates, camera counters, padded sequences)
+            // already have numeric byte order, even with leading zeroes.
+            let (mut da, mut db) = (&a[si..i], &b[sj..j]);
+            if da.len() != db.len() {
+                da = trim_zeros(da);
+                db = trim_zeros(db);
+            }
             match da.len().cmp(&db.len()).then_with(|| da.cmp(db)) {
                 Ordering::Equal => {}
                 ord => return ord,
             }
             continue;
         }
-        let la = ca.to_ascii_lowercase();
-        let lb = cb.to_ascii_lowercase();
-        match la.cmp(&lb) {
-            Ordering::Equal => {
-                i += 1;
-                j += 1;
+        if ca != cb {
+            let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
+            if ord != Ordering::Equal {
+                return ord;
             }
-            ord => return ord,
         }
+        i += 1;
+        j += 1;
     }
     // Prefix ordering, then a case-sensitive tiebreak for total ordering.
     (a.len() - i).cmp(&(b.len() - j)).then_with(|| a.cmp(b))
@@ -438,12 +444,9 @@ pub fn kind_text(e: &Entry) -> String {
 }
 
 fn extension_of(name: &OsStr) -> &OsStr {
-    let b = name.as_bytes();
-    // A leading dot is a hidden-file marker, not an extension separator.
-    match b.iter().rposition(|c| *c == b'.') {
-        Some(p) if p > 0 => OsStr::from_bytes(&b[p + 1..]),
-        _ => OsStr::from_bytes(b""),
-    }
+    // Find rows carry relative paths. Dots in a parent folder and a leading
+    // dot on the basename are never extension separators.
+    std::path::Path::new(name).extension().unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -453,6 +456,13 @@ mod tests {
 
     fn e(name: &str, kind: EntryKind) -> Entry {
         Entry::new(OsString::from(name), kind)
+    }
+
+    #[test]
+    fn kind_of_a_search_result_only_uses_its_basename() {
+        assert_eq!(kind_text(&e("v1.2/notes", EntryKind::File)), "file");
+        assert_eq!(kind_text(&e("src/.jpg", EntryKind::File)), "file");
+        assert_eq!(kind_text(&e("v1.2/log.TXT", EntryKind::File)), "txt");
     }
 
     #[test]

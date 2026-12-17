@@ -33,6 +33,9 @@ use std::sync::OnceLock;
 /// that file: the link itself is shown as an emblem, not as the icon.
 pub fn key_for(name: &OsStr, kind: EntryKind, meta: Option<&Metadata>, full: &Path) -> String {
     let file_key = |meta: Option<&Metadata>| {
+        // A Find row holds a relative path, while literal MIME globs such
+        // as Makefile match exactly the last component.
+        let name = Path::new(name).file_name().unwrap_or(name);
         let mut flags = String::new();
         if let Some(m) = meta {
             if kind != EntryKind::Symlink && m.mode & 0o111 != 0 {
@@ -621,6 +624,15 @@ mod tests {
             "d:/home/u/Documents"
         );
         let f = Path::new("/x/Run.SH");
+        assert_eq!(
+            key_for(
+                OsStr::new("src/Makefile"),
+                EntryKind::File,
+                None,
+                Path::new("/x/src/Makefile")
+            ),
+            "f:makefile"
+        );
         assert_eq!(
             key_for(OsStr::new("Run.SH"), EntryKind::File, None, f),
             "f:run.sh"

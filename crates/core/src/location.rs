@@ -248,7 +248,7 @@ mod same_place_tests {
 
 /// Render OS bytes safely for a UI label.
 ///
-/// Escapes C0/C1 controls and Unicode bidi overrides (a filename containing
+/// Escapes controls, line separators and Unicode bidi overrides (a filename containing
 /// U+202E can otherwise make `evil.txt.exe` render as `evil.exe.txt`).
 /// This changes only the *display* string — never the filesystem bytes.
 pub fn escape_for_display(s: &OsStr) -> String {
@@ -269,7 +269,8 @@ pub fn escape_for_display(s: &OsStr) -> String {
 
 pub(crate) fn push_escaped_display_char(out: &mut String, c: char) {
     let dangerous = matches!(c,
-        '\u{202A}'..='\u{202E}'   // LRE RLE PDF LRO RLO
+        '\u{2028}' | '\u{2029}'   // Line and paragraph separators
+        | '\u{202A}'..='\u{202E}' // LRE RLE PDF LRO RLO
         | '\u{2066}'..='\u{2069}' // LRI RLI FSI PDI
         | '\u{200E}' | '\u{200F}' // LRM RLM
         | '\u{061C}'              // ALM
@@ -567,6 +568,10 @@ mod tests {
     fn display_escapes_newline_in_filename() {
         let name = OsString::from("two\nlines");
         assert_eq!(escape_for_display(&name), "two<U+000A>lines");
+        assert_eq!(
+            escape_for_display(OsStr::new("one\u{2028}two\u{2029}three")),
+            "one<U+2028>two<U+2029>three"
+        );
     }
 
     #[test]

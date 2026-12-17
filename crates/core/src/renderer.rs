@@ -12,7 +12,8 @@
 //! Rules, in order:
 //! 1. `GUST_RENDERER=software|gpu` decides outright.
 //! 2. If the user set `QT_QUICK_BACKEND` or `QSG_RHI_BACKEND`, respect it.
-//! 3. A render node with a known hardware driver → GPU.
+//! 3. Wayland on an Intel i915 primary with secondary NVIDIA → raster.
+//!    Other render nodes with a known hardware driver → GPU.
 //! 4. A virtio GPU whose virgl (3D) feature bit is set → GPU.
 //! 5. A virtio GPU without virgl, or no render node at all → software.
 //! 6. Anything unrecognised → leave Qt's default. Never guess.
@@ -74,6 +75,28 @@ pub fn choose(env: impl Fn(&str) -> Option<String>, sys: &Path) -> Renderer {
         .collect();
     if nodes.is_empty() {
         return Renderer::Software;
+    }
+
+    // On this hybrid configuration the Qt raster path avoids graphics
+    // context startup and saves ~26 MiB at 100k rows. Paging costs more
+    // CPU. Keep the existing default for other GPUs and display backends.
+    let wayland = match env("QT_QPA_PLATFORM").as_deref().map(str::trim) {
+        Some("wayland" | "wayland-egl") => true,
+        None | Some("") => env("XDG_SESSION_TYPE").as_deref() == Some("wayland"),
+        _ => false,
+    };
+    if wayland && nodes.len() == 2 {
+        let matches = |driver: &str, primary: &str| {
+            nodes.iter().any(|node| {
+                let dev = node.path().join("device");
+                driver_name(&dev).as_deref() == Some(driver)
+                    && std::fs::read_to_string(dev.join("boot_vga"))
+                        .is_ok_and(|s| s.trim() == primary)
+            })
+        };
+        if matches("i915", "1") && matches("nvidia", "0") {
+            return Renderer::Software;
+        }
     }
 
     let mut saw_unknown = false;
@@ -233,6 +256,37 @@ mod tests {
         node(&s, "renderD128", "simpledrm");
         node(&s, "renderD129", "amdgpu");
         assert_eq!(choose(no_env, &s), Renderer::Default);
+    }
+
+    #[test]
+    fn hybrid_wayland_prefers_raster_only_with_known_primary_and_no_override() {
+        let s = sys("wayland-hybrid");
+        let secondary = node(&s, "renderD128", "nvidia");
+        let primary = node(&s, "renderD129", "i915");
+        let wayland = |k: &str| (k == "XDG_SESSION_TYPE").then(|| "wayland".into());
+        assert_eq!(choose(wayland, &s), Renderer::Default);
+        std::fs::write(primary.join("boot_vga"), "1\n").unwrap();
+        std::fs::write(secondary.join("boot_vga"), "0\n").unwrap();
+        assert_eq!(choose(wayland, &s), Renderer::Software);
+        assert_eq!(choose(no_env, &s), Renderer::Default);
+        for (key, value) in [
+            ("GUST_RENDERER", "gpu"),
+            ("QT_QPA_PLATFORM", "xcb"),
+            ("QT_QUICK_BACKEND", "opengl"),
+            ("QSG_RHI_BACKEND", "vulkan"),
+        ] {
+            let env = |k: &str| {
+                if k == key {
+                    Some(value.into())
+                } else {
+                    wayland(k)
+                }
+            };
+            assert_eq!(choose(env, &s), Renderer::Default, "{key}");
+        }
+        std::fs::write(primary.join("boot_vga"), "0\n").unwrap();
+        std::fs::write(secondary.join("boot_vga"), "1\n").unwrap();
+        assert_eq!(choose(wayland, &s), Renderer::Default);
     }
 
     #[test]

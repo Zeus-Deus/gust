@@ -28,6 +28,22 @@ fn finish(s: &mut SearchSession) -> SearchReport {
     panic!("small fixture never finished")
 }
 #[test]
+fn an_exact_basename_beats_a_shallower_prefix_even_on_query_replay() {
+    let f = Fixture::new("exact-basename");
+    fs::create_dir_all(f.0.join("sub/Downloads")).unwrap();
+    fs::write(f.0.join("Downloads-helper"), b"").unwrap();
+    let mut session = SearchSession::new(f.scope(), SearchOptions::default());
+    session.set_query(SearchQuery::filename("downloads"));
+    let exact = f.0.join("sub/Downloads");
+    let prefix = f.0.join("Downloads-helper");
+    assert_eq!(finish(&mut session).hits[0].path, exact);
+    session.set_query(SearchQuery::filename("down"));
+    assert_eq!(finish(&mut session).hits[0].path, prefix);
+    session.set_query(SearchQuery::filename("DOWNloads"));
+    assert_eq!(session.finish(&CancelToken::new()).entries[0].path, exact);
+}
+
+#[test]
 fn finishing_once_matches_incremental_ranking_metadata_and_limits() {
     let f = Fixture::new("one-shot");
     fs::create_dir(f.0.join("sub")).unwrap();
