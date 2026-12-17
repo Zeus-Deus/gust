@@ -34,9 +34,10 @@ TestCase {
         id: bar
         model: tab
         property real available: 300
-        width: Math.min(implicitWidth, available)
+        width: available
     }
     SignalSpy { id: chosen; target: bar; signalName: "pathChosen" }
+    SignalSpy { id: jump; target: bar; signalName: "jumpRequested" }
 
     readonly property var deep: ["Home", "Documents", "Renovation 2026", "Kitchen",
                                  "Quotes and invoices", "Accepted offers", "Signed copies"]
@@ -63,6 +64,20 @@ TestCase {
     }
 
     function init() { bar.available = 300; tab.go(["Home"]); chosen.clear(); wait(0) }
+
+    function test_empty_space_opens_jump_without_intercepting_crumbs() {
+        jump.clear()
+        tab.go(["Home", "Documents"])
+        tryVerify(() => !bar.overflowing && drops().length === 2
+                  && span(drops()[1])[0] >= span(drops()[0])[1])
+        mouseClick(bar, bar.width - 1, bar.height / 2)
+        compare(jump.count, 1)
+        compare(chosen.count, 0)
+        const home = bar.crumbPoints()["/home/sam"]
+        mouseClick(bar, home[0], home[1])
+        compare(jump.count, 1)
+        compare(chosen.signalArguments[0][0], "/home/sam")
+    }
 
     function test_a_short_path_is_whole_and_every_crumb_takes_a_drop() {
         tab.go(["Home", "Documents"])

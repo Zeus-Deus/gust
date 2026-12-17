@@ -2437,7 +2437,7 @@ Window {
     /// is ever launched from here, and a row is only a choice where the
     /// dialog is choosing files.
     function chooserActivate(row) {
-        if (dirModel.find_pending || row < 0 || row >= dirModel.count) return
+        if (chooserBar.resultsPending || row < 0 || row >= dirModel.count) return
         const kind = dirModel.chooser_enter(row)
         if (kind === "folder") {
             win.qaDump("activate")
@@ -3735,6 +3735,7 @@ Window {
             mode: win.chooserMode
             target: win.chooserTarget
             busy: win.chooserBusy
+            resultsPending: filterBar.resultsPending
             hereName: dirModel ? dirModel.tabLabel : ""
             hasName: chooserFooter.hasName
             onAccepted: win.chooserAccept()
@@ -4011,11 +4012,11 @@ Window {
                 model: dirModel
                 anchors.verticalCenter: parent.verticalCenter
                 x: leftTools.x + leftTools.width + Tokens.spaceLg + Tokens.spaceSm * 2
-                width: Math.max(0, Math.min(implicitWidth,
-                    (primaryTools.visible ? primaryTools.x : menuTools.x) - x - Tokens.spaceLg * 2))
+                width: Math.max(0, (primaryTools.visible ? primaryTools.x : menuTools.x) - x - Tokens.spaceLg * 2)
                 readonly property real reservedEnd: x + Tokens.spaceLg * 2
                                                     + Math.min(implicitWidth, Tokens.fontBody * 7)
                 onPathChosen: (p) => { dirModel.navigate(p); win.focusList() }
+                onJumpRequested: if (win.chooserKeysFree && !win.chooserBusy) palette.openJump()
             }
 
             Row {
@@ -4181,6 +4182,25 @@ Window {
             property bool filterActive: false
             property bool searchActive: false
             property bool contentSearch: false
+            // Before the debounce fires (or a content search is submitted),
+            // the visible selection still belongs to the previous query.
+            readonly property bool queryPending: searchActive && (!dirModel || searchInput.inputMethodComposing
+                || searchDebounce.running || searchInput.text.trim() !== dirModel.findNeedle
+                || (dirModel.finding && contentSearch !== dirModel.find_content))
+            readonly property bool resultsPending: !dirModel || dirModel.find_pending || dirModel.filter_pending
+                                                   || dirModel.selection_pending || queryPending
+
+            // Only the explicit path chord crosses the editor boundary.
+            // Ctrl+C and Ctrl+X still belong to the query's text selection.
+            function copyResultPath(event, field) {
+                if (event.key !== Qt.Key_C || event.modifiers !== (Qt.ControlModifier | Qt.ShiftModifier)
+                        || field.inputMethodComposing) return
+                event.accepted = true
+                if (resultsPending || dirModel.cursor < 0 || dirModel.cursor >= dirModel.count) return
+                hints.message = dirModel.copy_path(dirModel.cursor)
+                win.qaDump("copy-path")
+            }
+
             readonly property bool showSearch: searchActive || (!filterActive && !!dirModel && dirModel.finding)
             readonly property bool shown: filterActive || showSearch
             readonly property bool editingContent: searchActive ? contentSearch : !!dirModel && dirModel.find_content
@@ -4249,6 +4269,7 @@ Window {
                         selectionColor: Tokens.accent
                         selectedTextColor: Tokens.background
                         onTextEdited: dirModel.set_filter_text(text)
+                        Keys.onPressed: (event) => filterBar.copyResultPath(event, filterInput)
                         Keys.onEscapePressed: win.clearFilter()
                         Keys.onReturnPressed: win.keepFilter()
                         Keys.onEnterPressed: win.keepFilter()
@@ -4271,6 +4292,7 @@ Window {
                         // Content search reads files. Wait for submission
                         // instead of scanning again on every pause in typing.
                         onTextEdited: if (!filterBar.contentSearch) searchDebounce.restart()
+                        Keys.onPressed: (event) => filterBar.copyResultPath(event, searchInput)
                         Keys.onEscapePressed: win.closeSearch(false)
                         Keys.onReturnPressed: win.closeSearch(true)
                         Keys.onEnterPressed: win.closeSearch(true)
@@ -4648,6 +4670,7 @@ Window {
             onAccepted: win.chooserAccept()
             onCancelled: win.chooserCancel()
             onFilterMenuRequested: win.openChooserFilterMenu()
+            onLocationRequested: if (win.chooserKeysFree) palette.openJump()
             onListWanted: win.focusList()
         }
 
@@ -5312,16 +5335,34 @@ Window {
         onActionRequested: (a) => win.runAction(a)
     }
 
-    RecentPanel {
-        id: recentPanel
-        onOpenRequested: (path) => {
-            const err = dirModel.open_path(path)
-            recentPanel.error = err
-            if (err === "") { hints.message = ""; recentPanel.hide() }
-            win.qaDump("recent-open")
+    // Instantiate these sheets on first use. Opening stays synchronous so the
+    // initiating key hands off focus and holds the selection in the same turn.
+    // Keep the item after dismissal: sharing can finish in the background.
+    component LazyPanel: Loader {
+        anchors.fill: parent
+        active: false
+        readonly property bool open: !!item && item.open
+        z: item ? item.z : 0
+        function load() {
+            active = true
+            return item
         }
-        onRevealRequested: (path) => { recentPanel.hide(); dirModel.reveal(path); win.qaDump("recent-reveal") }
-        onClosed: { win.focusList(); win.qaDump("recent-closed") }
+    }
+
+    LazyPanel {
+        id: recentPanel
+        function show(json) { load().show(json) }
+        sourceComponent: RecentPanel {
+            id: recentSheet
+            onOpenRequested: (path) => {
+                const err = dirModel.open_path(path)
+                recentSheet.error = err
+                if (err === "") { hints.message = ""; recentSheet.hide() }
+                win.qaDump("recent-open")
+            }
+            onRevealRequested: (path) => { recentSheet.hide(); dirModel.reveal(path); win.qaDump("recent-reveal") }
+            onClosed: { win.focusList(); win.qaDump("recent-closed") }
+        }
     }
 
     ConnectPanel {
@@ -5358,22 +5399,28 @@ Window {
         onSelectionKeyChanged: win.qaDump("connect-select")
     }
 
-    DeviceSharingPanel {
+    LazyPanel {
         id: deviceSharing
-        onOpenRequested: (path) => { if (path) dirModel.navigate(path) }
-        onClosed: { win.focusList(); win.qaDump("sharing-closed") }
-        onOpenChanged: win.qaDump("sharing")
-        onMessageChanged: win.qaDump("sharing-message")
-        onBusyChanged: {
-            if (!deviceSharing.busy && hints.message === qsTr("Transfer continues") && win.busyModels().length === 0)
-                hints.message = ""
-            win.qaDump("sharing-busy")
+        function show(model, selection, folder, device, mode) {
+            load().show(model, selection, folder, device, mode)
         }
-        onCheckingChanged: win.qaDump("sharing-checking")
-        onStateChanged: win.qaDump("sharing-state")
-        onFocusedButtonChanged: win.qaDump("sharing-focus")
-        onFolderConfirmationOpenChanged: win.qaDump("sharing-confirm")
-        onHelpOpenChanged: win.qaDump("sharing-help")
+        sourceComponent: DeviceSharingPanel {
+            id: sharingSheet
+            onOpenRequested: (path) => { if (path) dirModel.navigate(path) }
+            onClosed: { win.focusList(); win.qaDump("sharing-closed") }
+            onOpenChanged: win.qaDump("sharing")
+            onMessageChanged: win.qaDump("sharing-message")
+            onBusyChanged: {
+                if (!sharingSheet.busy && hints.message === qsTr("Transfer continues") && win.busyModels().length === 0)
+                    hints.message = ""
+                win.qaDump("sharing-busy")
+            }
+            onCheckingChanged: win.qaDump("sharing-checking")
+            onStateChanged: win.qaDump("sharing-state")
+            onFocusedButtonChanged: win.qaDump("sharing-focus")
+            onFolderConfirmationOpenChanged: win.qaDump("sharing-confirm")
+            onHelpOpenChanged: win.qaDump("sharing-help")
+        }
     }
 
     TrashPanel {
@@ -5403,9 +5450,12 @@ Window {
         onLoadingChanged: win.qaDump("trash-list")
     }
 
-    KeyMapPanel {
+    LazyPanel {
         id: keyMapPanel
-        onClosed: { win.focusList(); win.qaDump("keymap-closed") }
+        function show(json, preset) { load().show(json, preset) }
+        sourceComponent: KeyMapPanel {
+            onClosed: { win.focusList(); win.qaDump("keymap-closed") }
+        }
     }
 
     SettingsPanel {
@@ -5517,42 +5567,49 @@ Window {
         }
     }
 
-    PermissionsDialog {
+    LazyPanel {
         id: permissionsDialog
-        objectName: "permissionsDialog"
-        onOpenChanged: win.qaDump("permissions")
-        onLoadingChanged: win.qaDump("permissions")
-        onDraftChanged: win.qaDump("permissions")
-        onErrorTextChanged: win.qaDump("permissions")
-        onExplainingChanged: win.qaDump("permissions")
-        // What changed and that Ctrl+Z puts it back, as other actions say
-        // it, over the count of the very items it changed; items the system
-        // refused must be read, so they alert.
-        onFinished: (message, partial) => {
-            if (partial) win.alertText = message
-            else { hints.message = message; hints.messageAboutSelection = true }
-            win.qaDump("permissions-done")
+        function openFor(model) { load().openFor(model) }
+        sourceComponent: PermissionsDialog {
+            objectName: "permissionsDialog"
+            onOpenChanged: win.qaDump("permissions")
+            onLoadingChanged: win.qaDump("permissions")
+            onDraftChanged: win.qaDump("permissions")
+            onErrorTextChanged: win.qaDump("permissions")
+            onExplainingChanged: win.qaDump("permissions")
+            // What changed and that Ctrl+Z puts it back, as other actions say
+            // it, over the count of the very items it changed; items the system
+            // refused must be read, so they alert.
+            onFinished: (message, partial) => {
+                if (partial) win.alertText = message
+                else { hints.message = message; hints.messageAboutSelection = true }
+                win.qaDump("permissions-done")
+            }
+            onClosed: win.focusList()
         }
-        onClosed: win.focusList()
     }
 
-    RenameCard {
+    LazyPanel {
         id: renameCard
-        objectName: "renameCard"
-        onVisibleChanged: win.qaDump("rename-card")
-        onCheckChanged: win.qaDump("rename-check")
-        onClosed: win.focusList()
-        onAccepted: (names) => {
-            const m = renameCard.model
-            const r = renameCard.row
-            // Apply while the open card still holds the rows: closing first
-            // could let a waiting re-sort land, and the checked lines would
-            // then be matched to files in the new order.
-            const err = m ? m.bulk_apply_names(r, names) : ""
-            renameCard.close()
-            if (!m) return
-            if (err !== "") win.alertText = err
-            win.qaDump("bulk-done")
+        function openWith(model, row, names) { load().openWith(model, row, names) }
+        sourceComponent: RenameCard {
+            id: renameSheet
+            objectName: "renameCard"
+            onVisibleChanged: win.qaDump("rename-card")
+            onCheckChanged: win.qaDump("rename-check")
+            onClosed: win.focusList()
+            onAccepted: (names) => {
+                const m = renameSheet.model
+                const r = renameSheet.row
+                // Apply while the open card still holds the rows: closing first
+                // could let a waiting re-sort land, and the checked lines would
+                // then be matched to files in the new order.
+                const err = m ? m.bulk_apply_names(r, names) : ""
+                renameSheet.close()
+                if (!m) return
+                if (err !== "") win.alertText = err
+                win.qaDump("bulk-done")
+            }
         }
     }
 
@@ -5875,6 +5932,7 @@ Window {
     function qaWrite(pending) {
         const tag = pending.tag
         const upButton = navButtons.itemAt(2)
+        const sharing = deviceSharing.item
         const payload = {
             tag: tag,
             tags: pending.tags,
@@ -5985,7 +6043,7 @@ Window {
                 const it = win.activePaneItem()
                 return it && it.headerTexts ? it.headerTexts() : []
             })(),
-            keyMapRows: keyMapPanel.open ? keyMapPanel.rows.length : 0,
+            keyMapRows: keyMapPanel.open ? keyMapPanel.item.rows.length : 0,
             zoom: Tokens.zoom,
             adminMode: win.adminMode,
             hintsCut: hints.cutHints(),
@@ -6025,7 +6083,7 @@ Window {
             quickLookKind: quickLook.info ? quickLook.info.kindWords : "",
             quickLookLines: quickLook.info && quickLook.info.lines
                             ? quickLook.info.lines.length : 0,
-            quickLookNoPreview: quickLook.info ? quickLook.info.noPreview : "",
+            quickLookNoPreview: quickLook.info && !quickLook.visual ? quickLook.info.noPreview : "",
             quickLookFacts: quickLook.info && quickLook.info.facts ? quickLook.info.facts : [],
             quickLookImage: quickLook.open ? quickLook.imageInfo() : null,
             quickLookVisual: quickLook.visual ? (quickLook.visual.image ? "image" : quickLook.visual.archive ? "archive:" + quickLook.visual.total
@@ -6099,7 +6157,7 @@ Window {
             trashOpen: trashPanel.open,
             recentOpen: recentPanel.open,
             deleteTotal: dirModel.delete_total,
-            recentItems: recentPanel.items.slice(0, 5).map(i => i.name + "|" + i.folder),
+            recentItems: recentPanel.item ? recentPanel.item.items.slice(0, 5).map(i => i.name + "|" + i.folder) : [],
             trashItems: trashPanel.items.map(i => i.shown + "|" + i.from),
             trashError: trashPanel.error,
             trashStatus: trashPanel.statusText,
@@ -6131,13 +6189,13 @@ Window {
             jobEta: win.job ? (win.job.eta || "") : "",
             conflictName: conflictDialog.clash ? conflictDialog.clash.name : "",
             permissionsOpen: permissionsDialog.open,
-            permissions: permissionsDialog.open ? permissionsDialog.qaState() : null,
-            permissionsPoints: permissionsDialog.open && permissionsDialog.ready ? permissionsDialog.points() : null,
+            permissions: permissionsDialog.open ? permissionsDialog.item.qaState() : null,
+            permissionsPoints: permissionsDialog.open && permissionsDialog.item.ready ? permissionsDialog.item.points() : null,
             renameCardOpen: renameCard.open,
-            renameCardBad: renameCard.open ? renameCard.badLines() : 0,
-            renameCardOk: renameCard.open ? renameCard.check.ok : false,
-            renameCardSummary: renameCard.open ? renameCard.check.summary : "",
-            renameCardPoints: renameCard.open ? renameCard.buttonPoints() : ({}),
+            renameCardBad: renameCard.open ? renameCard.item.badLines() : 0,
+            renameCardOk: renameCard.open ? renameCard.item.check.ok : false,
+            renameCardSummary: renameCard.open ? renameCard.item.check.summary : "",
+            renameCardPoints: renameCard.open ? renameCard.item.buttonPoints() : ({}),
             conflictCanMerge: !!(conflictDialog.clash && conflictDialog.clash.canMerge),
             conflictFocus: conflictDialog.focusedChoice(),
             conflictPoints: conflictDialog.visible ? conflictDialog.buttonPoints() : ({}),
@@ -6155,21 +6213,21 @@ Window {
             connectBusy: connectPanel.busy,
             connectPoints: connectPanel.open ? connectPanel.buttonPoints() : ({}),
             sharingOpen: deviceSharing.open,
-            sharingBusy: deviceSharing.busy,
-            sharingChecking: deviceSharing.checking,
-            sharingMessage: deviceSharing.message,
-            sharingFailed: deviceSharing.failed,
-            sharingState: deviceSharing.state,
-            sharingPoints: deviceSharing.open ? deviceSharing.buttonPoints() : ({}),
-            sharingConfirmOpen: deviceSharing.open && deviceSharing.folderConfirmationOpen,
-            sharingConfirmTitle: deviceSharing.folderConfirmationTitle,
-            sharingConfirmBody: deviceSharing.folderConfirmationBody,
-            sharingFocus: deviceSharing.focusedButton,
-            sharingHelpOpen: deviceSharing.helpOpen,
-            sharingOnly: deviceSharing.only,
-            sharingTitle: deviceSharing.preferredDevice,
-            sharingLastAction: deviceSharing.lastAction,
-            sharingInboxButton: deviceSharing.open && deviceSharing.inboxTouched,
+            sharingBusy: sharing ? sharing.busy : false,
+            sharingChecking: sharing ? sharing.checking : false,
+            sharingMessage: sharing ? sharing.message : "",
+            sharingFailed: sharing ? sharing.failed : false,
+            sharingState: sharing ? sharing.state : {},
+            sharingPoints: deviceSharing.open ? sharing.buttonPoints() : ({}),
+            sharingConfirmOpen: deviceSharing.open && sharing.folderConfirmationOpen,
+            sharingConfirmTitle: sharing ? sharing.folderConfirmationTitle : "",
+            sharingConfirmBody: sharing ? sharing.folderConfirmationBody : "",
+            sharingFocus: sharing ? sharing.focusedButton : "closeDeviceSharing",
+            sharingHelpOpen: sharing ? sharing.helpOpen : false,
+            sharingOnly: sharing ? sharing.only : "",
+            sharingTitle: sharing ? sharing.preferredDevice : "",
+            sharingLastAction: sharing ? sharing.lastAction : "",
+            sharingInboxButton: deviceSharing.open && sharing.inboxTouched,
             windowWidth: win.width,
             windowHeight: win.height,
             places: win.placesInfo,

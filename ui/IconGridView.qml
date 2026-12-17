@@ -393,6 +393,7 @@ FocusScope {
             anchors.fill: grid
             view: grid
             model: root.model
+            leadingGutter: Tokens.spaceXs
             // A click or drag on empty space hands the keyboard back to the
             // window (arrow keys were dead after one before).
             onBandChanged: root.selectionTouched()

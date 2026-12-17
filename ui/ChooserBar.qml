@@ -20,10 +20,11 @@ Rectangle {
     property bool hasName: false
     /// A Save is waiting for the disk. Cancel still works.
     property bool busy: false
+    property bool resultsPending: false
     property string error: ""
 
     readonly property bool active: mode !== ""
-    readonly property bool canAccept: !busy
+    readonly property bool canAccept: !busy && !resultsPending
         && (mode === "save" ? hasName
             : mode === "open" || mode === "open-many" ? target.kind === "file" || target.kind === "files"
             : active)

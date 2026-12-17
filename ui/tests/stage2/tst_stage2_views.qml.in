@@ -341,6 +341,40 @@ Item {
             compare(editor.selectionEnd, 3)
         }
 
+        function test_drag_selection_scrolls_only_at_edges_data() { return views() }
+        function test_drag_selection_scrolls_only_at_edges(data) {
+            const s = setup(data, 500, 0)
+            const list = s.list
+            const cell = data.tag === "grid" ? list.cellHeight : Tokens.rowHeight
+            scrollTo(list, 100, 4)
+            const start = list.contentY
+            const y = Math.floor(list.height / 2)
+            const row = Math.floor((start - list.originY + y) / cell)
+            mousePress(list, 1, y, Qt.LeftButton)
+            try {
+                verify(s.view.bandActive, "the empty gutter starts a band, never a file drag")
+                mouseMove(list, 20, y + 10, -1, Qt.LeftButton)
+                wait(100)
+                compare(list.contentY, start)
+                mouseMove(list, 20, list.height - 1, -1, Qt.LeftButton)
+                tryVerify(() => list.contentY >= start + cell, 1500)
+                const calls = namedCalls(s.fake, "band_update")
+                const last = calls[calls.length - 1]
+                compare(last[1], row, "anchor stays at the original file")
+                compare(last[2], Math.floor((list.contentY - list.originY + list.height - 1) / cell))
+                mouseMove(list, 20, y, -1, Qt.LeftButton)
+                const paused = list.contentY
+                wait(100)
+                compare(list.contentY, paused)
+                mouseMove(list, 20, 1, -1, Qt.LeftButton)
+                tryVerify(() => list.contentY < paused, 1000)
+            } finally {
+                mouseRelease(list, 20, 1, Qt.LeftButton)
+            }
+            verify(!s.view.bandActive)
+            steady(list)
+        }
+
         function test_page_matches_viewport_data() { return views() }
         function test_page_matches_viewport(data) {
             const s = setup(data, 500, 0)

@@ -597,6 +597,7 @@ FocusScope {
             width: list.width; height: list.height
             view: list
             model: root.model
+            leadingGutter: Tokens.spaceXs
             cellWidth: list.width
             cellHeight: Tokens.rowHeight
             columns: 1

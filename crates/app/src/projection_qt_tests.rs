@@ -504,6 +504,8 @@ fn quick_look_facts_are_async_and_ignore_superseded_reads(
     let seed: serde_json::Value = serde_json::from_str(&model.peek_row(0).to_string()).unwrap();
     assert_eq!(seed["name"], "first.txt");
     assert_eq!(seed["loading"], true);
+    assert_eq!(seed["facts"], serde_json::json!([]));
+    assert_eq!(seed["noPreview"], "");
     assert!(seed.get("lines").is_none());
 
     let ui_thread = std::thread::current().id();

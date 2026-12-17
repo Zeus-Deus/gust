@@ -76,6 +76,45 @@ fn wait_retired(runtime: &Runtime) {
 }
 
 #[test]
+fn reveal_uses_the_visible_row_and_jump_ignores_hidden_folders() {
+    use gust_core::entry::EntryKind;
+    let key = LocationKey::local("/folder");
+    let base = Frame::empty(key.clone());
+    let mut snapshot = DirectorySnapshot::empty(key, 1);
+    snapshot.complete = Completeness::Complete;
+    snapshot.entries = vec![
+        Entry::new("z".into(), EntryKind::File),
+        Entry::new(".private".into(), EntryKind::Dir),
+        Entry::new("docs".into(), EntryKind::Dir),
+        Entry::new("a".into(), EntryKind::File),
+    ];
+    let listing = Arc::new(Entries::new(snapshot, 1));
+    for (name, expected) in [("z", 2), (".private", 0), ("absent", 0)] {
+        let mut req = request(1, "");
+        req.focus = Some(name.into());
+        let next = prepare(
+            &base,
+            listing.clone(),
+            &req,
+            None,
+            None,
+            &mut Retirement::default(),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(next.cursor, expected);
+        assert_eq!(
+            next.jump_paths,
+            [
+                std::path::Path::new("/folder"),
+                std::path::Path::new("/folder/docs")
+            ]
+        );
+    }
+    assert_eq!(frame(100).jump_paths, [std::path::Path::new("/old")]);
+}
+
+#[test]
 fn shared_order_and_inverse_map_follow_raw_names_across_filters_and_relists() {
     use std::os::unix::ffi::OsStringExt;
     let names = [

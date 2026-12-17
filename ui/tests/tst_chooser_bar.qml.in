@@ -49,6 +49,7 @@ Item {
         function sel_count() { return 1 }
         function sel_all() { record("select-all") }
         function clip_copy(row) { return record("copy") }
+        function copy_path(row) { return record("path:" + row) }
         function prepare_device_send(row) { return record("prepare-send") }
         function jump_prepare() {}
         function jump_stop() {}
@@ -382,6 +383,29 @@ Item {
             compare(win.quitCalls, 1)
         }
 
+        function test_11c_query_edit_cannot_answer_with_previous_file_data() {
+            return [{tag: "debounced name", content: false}, {tag: "unsubmitted contents", content: true}]
+        }
+        function test_11c_query_edit_cannot_answer_with_previous_file(data) {
+            start("open", { kind: "file", name: "previous.txt", count: 1 })
+            win.openSearch(data.content)
+            keyClick(Qt.Key_X)
+            verify(searchInput.activeFocus)
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            win.chooserActivate(0)
+            win.chooserActivate(1)
+            mouseClick(find(chooserBar, "chooserAccept"))
+            compare(fake.accepts.length, 0)
+            verify(!chooserBar.canAccept, "the previous file must not be offered")
+            compare(fake.activated, [])
+            compare(fake.focused, [])
+            verify(searchInput.activeFocus)
+            win.closeSearch(false)
+            verify(chooserBar.canAccept, "dismissing the edit restores the displayed choice")
+            win.chooserAccept()
+            compare(fake.accepts.length, 1)
+        }
+
         function test_12_open_answers_at_once() {
             start("open", { kind: "file", name: "a.txt", count: 1 })
             mouseClick(find(chooserBar, "chooserAccept"))
@@ -597,6 +621,40 @@ Item {
         }
 
         // --- keys ----------------------------------------------------------
+
+        function test_39_location_from_save_name() {
+            start("save", null, "résumé.pdf")
+            chooserFooter.focusName()
+            keyClick(Qt.Key_End)
+            keyClick(Qt.Key_L)
+            compare(chooserFooter.name, "résumé.pdfl")
+            keyClick(Qt.Key_L, Qt.ControlModifier)
+            verify(palette.visible && palette.jumpFirst)
+            const input = find(palette, "paletteInput")
+            verify(input.activeFocus)
+            input.text = "/wrong"
+            keyClick(Qt.Key_L, Qt.ControlModifier)
+            compare(input.selectedText, "/wrong")
+            input.text = "/another"
+            keyClick(Qt.Key_Return)
+            compare(fake.navigated, ["/another"])
+            compare(chooserFooter.name, "résumé.pdfl")
+            compare(fake.checks, 0)
+            compare(fake.accepts, [])
+        }
+
+        function test_39_location_respects_busy_and_overlay() {
+            start("save", null, "report.pdf")
+            chooserFooter.focusName()
+            win.fakeOverlay = true
+            keyClick(Qt.Key_L, Qt.ControlModifier)
+            verify(!palette.visible)
+            win.fakeOverlay = false
+            win.chooserAccept()
+            verify(win.chooserBusy)
+            keyClick(Qt.Key_L, Qt.ControlModifier)
+            verify(!palette.visible)
+        }
 
         function test_40_ctrl_return_accepts_data() {
             return [
@@ -937,6 +995,43 @@ Item {
             verify(point !== undefined, label)
             mouseClick(contextMenu, point[0], point[1])
             verify(!contextMenu.open)
+        }
+
+        function test_72_copy_path_from_query_data() {
+            return [{tag: "filter", search: false}, {tag: "search", search: true}]
+        }
+        function test_72_copy_path_from_query(data) {
+            start("open")
+            fake.launches = []
+            if (data.search) win.openSearch()
+            else filterBar.filterActive = true
+            const input = data.search ? searchInput : filterInput
+            input.forceActiveFocus()
+            input.text = "doc"
+            input.cursorPosition = input.length
+            const copyPath = () => keyClick(Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier)
+            if (data.search) {
+                copyPath()
+                compare(fake.launches, [], "the model does not yet know about the query")
+                fake.findNeedle = input.text
+            } else fake.filter = input.text
+            for (const key of ["selection_pending", "filter_pending", "find_pending"]) {
+                fake[key] = true
+                copyPath()
+                fake[key] = false
+            }
+            fake.count = 0
+            copyPath()
+            fake.count = 3
+            compare(fake.launches, [])
+            copyPath()
+            compare(fake.launches, ["path:" + fake.cursor])
+            verify(input.activeFocus)
+            keyClick(Qt.Key_S)
+            compare(input.text, "docs")
+            fake.findNeedle = ""
+            if (data.search) win.closeSearch(false)
+            else win.clearFilter()
         }
 
         function test_73_contents_search_from_more() {

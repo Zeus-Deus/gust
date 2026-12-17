@@ -34,6 +34,7 @@ pub struct Entries {
     raw: Arc<Vec<Entry>>,
     prepared: bool,
     hidden_count: usize,
+    has_jump_folders: bool,
     pub name_index: Arc<crate::name_index::NameIndex>,
     pub thumbs: Arc<crate::row_cache::Cache<String>>,
     pub dir_sizes: Arc<crate::row_cache::SizeCache>,
@@ -61,15 +62,19 @@ impl Entries {
         let dir_sizes = Arc::new(crate::row_cache::SizeCache::new(index.clone()));
         let mut known = 0;
         let mut hidden_count = 0;
+        let mut has_jump_folders = false;
         for entry in raw.iter() {
             known += u64::from(entry.meta.is_some());
-            hidden_count += usize::from(entry.is_hidden());
+            let hidden = entry.is_hidden();
+            hidden_count += usize::from(hidden);
+            has_jump_folders |= !hidden && entry.kind == gust_core::entry::EntryKind::Dir;
         }
         Self {
             #[cfg(test)]
             drop_notice: Mutex::new(None),
             prepared: raw.is_empty(),
             hidden_count,
+            has_jump_folders,
             name_index: index,
             thumbs,
             dir_sizes,
@@ -145,6 +150,7 @@ impl Entries {
             raw: self.raw.clone(),
             prepared: true,
             hidden_count: self.hidden_count,
+            has_jump_folders: self.has_jump_folders,
             name_index: index,
             details,
             thumbs,
@@ -1655,7 +1661,7 @@ fn prepare(
         }
         Arc::new(visible)
     };
-    if !same && entries.key == base.all.key {
+    if !same && entries.key == base.all.key && !base.dir_sizes.is_empty() {
         for (row, entry) in entries.iter().enumerate() {
             if row % 128 == 0 && cancel.checkpoint() {
                 return Err(projection::ProjectionError::Cancelled);
@@ -1690,11 +1696,17 @@ fn prepare(
     if !same && !entries.ranked {
         if let Some(root) = entries.key.as_path() {
             jump_paths.push(root.to_path_buf());
-            for (row, &index) in order.iter().enumerate() {
+            // A files-only listing contributes just the folder itself.
+            let indices = if entries.has_jump_folders {
+                order.as_slice()
+            } else {
+                &[]
+            };
+            for (row, &index) in indices.iter().enumerate() {
                 if row % 128 == 0 && cancel.checkpoint() {
                     return Err(projection::ProjectionError::Cancelled);
                 }
-                let entry = &entries[index];
+                let entry = &entries.raw[index];
                 if entry.kind == gust_core::entry::EntryKind::Dir && !entry.is_hidden() {
                     jump_paths.push(root.join(&entry.name));
                     if jump_paths.len() == 257 {
@@ -1736,18 +1748,12 @@ fn prepare(
     let cursor = if selection_only {
         request.cursor
     } else {
-        let mut focus = None;
-        if let Some(name) = &request.focus {
-            for (row, &i) in visible.iter().enumerate() {
-                if row % 128 == 0 && cancel.checkpoint() {
-                    return Err(projection::ProjectionError::Cancelled);
-                }
-                if entries[i].name == *name {
-                    focus = Some(row as i32);
-                    break;
-                }
-            }
-        }
+        let focus = request
+            .focus
+            .as_deref()
+            .and_then(|name| entries.name_index.get(name))
+            .map(|&index| row_of[index])
+            .filter(|&row| row >= 0);
         focus
             .or_else(|| {
                 if request.keep != 0 {

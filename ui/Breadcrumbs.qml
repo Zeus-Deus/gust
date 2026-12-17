@@ -6,6 +6,7 @@ Item {
     id: root
     required property var model
     signal pathChosen(string path)
+    signal jumpRequested()
     signal dragHover(string text)
     signal dragLanded(var model, string err)
 
@@ -42,6 +43,14 @@ Item {
             out.push(d.crumbLabel)
         }
         return out.join(" ")
+    }
+
+    MouseArea {
+        x: crumbRow.implicitWidth
+        width: Math.max(0, root.width - x)
+        height: root.height
+        cursorShape: Qt.IBeamCursor
+        onClicked: root.jumpRequested()
     }
 
     Row {
