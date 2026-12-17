@@ -2164,6 +2164,43 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
+// A refused or unreadable walk is cached to avoid repeated probes. Keep
+// it distinct from a measured empty folder and a useful partial count.
+fn has_folder_total(size: &gust_core::dirsize::Sized) -> bool {
+    size.complete || size.files != 0 || size.bytes != 0
+}
+
+fn folder_size_text(size: Option<gust_core::dirsize::Sized>) -> String {
+    match size.filter(has_folder_total) {
+        Some(d) if d.complete => human_size(d.bytes),
+        Some(d) => format!("≥ {}", human_size(d.bytes)),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod folder_size_tests {
+    use super::folder_size_text;
+    use gust_core::dirsize::Sized;
+
+    #[test]
+    fn unknown_empty_and_partial_totals_are_distinct() {
+        let empty = Sized {
+            complete: true,
+            ..Sized::default()
+        };
+        let partial = Sized {
+            files: 1,
+            bytes: 4096,
+            complete: false,
+        };
+        assert_eq!(folder_size_text(None), "");
+        assert_eq!(folder_size_text(Some(Sized::default())), "");
+        assert_eq!(folder_size_text(Some(empty)), "0 B");
+        assert_eq!(folder_size_text(Some(partial)), "≥ 4.0 KB");
+    }
+}
+
 fn user_templates(cancel: &CancelToken) -> Vec<PathBuf> {
     let Some(home) = std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
@@ -6665,7 +6702,7 @@ impl qobject::DirModel {
             .map(|f| format!("[{},{}]", Self::json_str(f.label), Self::json_str(&f.value)))
             .collect();
         // A folder's size is its contents', once measured in the background.
-        if let Some(d) = contents {
+        if let Some(d) = contents.filter(has_folder_total) {
             let n = if d.files == 1 {
                 "1 file".to_string()
             } else {
@@ -11243,11 +11280,7 @@ impl qobject::DirModel {
                     Some(m) if e.kind != EntryKind::Dir => human_size(m.size),
                     // A folder shows its contents' total once measured; "≥"
                     // when something inside could not be read or counted.
-                    Some(_) => match self.dir_sizes.get(&e.name) {
-                        Some(d) if d.complete => human_size(d.bytes),
-                        Some(d) => format!("≥ {}", human_size(d.bytes)),
-                        None => String::new(),
-                    },
+                    Some(_) => folder_size_text(self.dir_sizes.get(&e.name)),
                     None => "…".into(),
                 };
                 QVariant::from(&QString::from(&s))

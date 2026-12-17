@@ -126,6 +126,9 @@ fn alias_parent(
                 Component::Prefix(_) => return None,
             };
             let owner = mounts.resolve(&resolved).ok()?;
+            // Unlike a direct listing, resolving an alias can introduce a
+            // new filesystem at any step. An unknown FUSE daemon may serve
+            // remote data even for openat/readlink. Don't probe it here.
             if crate::stall::can_stall(&owner.fs_type) || owner.fs_type.starts_with("fuse.") {
                 return None;
             }
@@ -431,6 +434,26 @@ mod view_tests {
             } else {
                 assert_eq!(size, Sized::default());
             }
+        }
+    }
+
+    #[test]
+    fn alias_resolution_stops_at_unknown_fuse_and_proc_links() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let mount = root.join("mount");
+        std::fs::create_dir_all(mount.join("folder")).unwrap();
+        std::os::unix::fs::symlink("folder", mount.join("link")).unwrap();
+        std::os::unix::fs::symlink("mount", root.join("alias")).unwrap();
+        for (fs, child) in [("fuse.custom-peer", "folder"), ("proc", "link")] {
+            let table = format!(
+                "1 0 0:1 / / rw - ext4 /dev/root rw\n\
+                 2 1 0:2 / {} rw - {fs} source rw\n",
+                mount_name(&mount)
+            );
+            let mounts = crate::mount_table::MountInfo::parse(table.as_bytes()).unwrap();
+            let path = root.join("alias").join(child);
+            assert!(alias_parent(&path, &mounts, &CancelToken::new()).is_none());
         }
     }
 
