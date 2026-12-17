@@ -14,7 +14,7 @@ use rustix::fs::{
     fstat, makedev, open, openat2, statx, AtFlags, FileType, Mode, OFlags, RawDir, ResolveFlags,
     Statx, StatxAttributes, StatxFlags,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
@@ -59,7 +59,14 @@ pub fn rows_in_view(first: i32, count: i32, n: usize) -> std::ops::Range<usize> 
 }
 
 pub fn dir_size(root: &Path, cancel: &CancelToken, limits: SizeLimits) -> Sized {
-    measure(root, cancel, limits, probe)
+    if cancel.is_cancelled() {
+        return Sized::default();
+    }
+    let (Ok(root), Some(mounts)) = (std::path::absolute(root), crate::stall::current_mounts())
+    else {
+        return Sized::default();
+    };
+    measure(&root, cancel, limits, &mounts, probe)
 }
 
 fn probe(parent: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<Statx> {
@@ -80,10 +87,30 @@ fn measure(
     root: &Path,
     cancel: &CancelToken,
     limits: SizeLimits,
+    mounts: &crate::mount_table::MountInfo,
     inspect: impl Fn(BorrowedFd<'_>, &OsStr) -> rustix::io::Result<Statx>,
 ) -> Sized {
-    if cancel.is_cancelled() {
+    // Even statx(DONT_SYNC) can require path revalidation on a mounted
+    // server. Reject known boundaries before lookup. Index by parent so
+    // ordinary files need neither an allocated path nor a mount-table scan.
+    let Ok(owner) = mounts.resolve(root) else {
         return Sized::default();
+    };
+    if crate::stall::can_stall(&owner.fs_type)
+        || (root != Path::new("/") && owner.mount_point == root)
+    {
+        return Sized::default();
+    }
+    let Ok(visible) = mounts.visible_mounts() else {
+        return Sized::default();
+    };
+    let mut mounted: HashMap<&Path, HashSet<&OsStr>> = HashMap::new();
+    for mount in visible {
+        if let Ok(rel) = mount.mount_point.strip_prefix(root) {
+            if let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) {
+                mounted.entry(parent).or_default().insert(name);
+            }
+        }
     }
     // The device of a mounted row already belongs to the share. Anchor at
     // its parent so NO_XDEV refuses the very first crossing, including bind
@@ -138,6 +165,7 @@ fn measure(
             out.complete = false;
             continue;
         }
+        let mount_names = mounted.get(dir.strip_prefix(".").unwrap_or(&dir));
         let mut rd = RawDir::new(&fd, &mut buffer);
         while let Some(item) = rd.next() {
             let e = match item {
@@ -163,6 +191,10 @@ fn measure(
             }
             // d_type cannot distinguish an idle automount from a folder.
             let name = OsStr::from_bytes(name.to_bytes());
+            if mount_names.is_some_and(|names| names.contains(name)) {
+                out.complete = false;
+                continue;
+            }
             let Ok(md) = inspect(fd.as_fd(), name) else {
                 out.complete = false;
                 continue;
@@ -199,6 +231,43 @@ mod view_tests {
     use super::*;
 
     #[test]
+    fn known_mounts_are_skipped_before_even_a_metadata_lookup() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        std::fs::create_dir_all(root.join("sub/offline")).unwrap();
+        std::fs::create_dir(root.join("share")).unwrap();
+        std::fs::write(root.join("sub/local"), b"ok").unwrap();
+        let table = format!(
+            "1 0 0:1 / / rw - ext4 /dev/root rw\n\
+             2 1 0:2 / {0}/share rw - nfs server:/share rw\n\
+             3 1 0:3 / {0}/sub/offline rw - nfs4 server:/offline rw\n",
+            root.display()
+        );
+        let mounts = crate::mount_table::MountInfo::parse(table.as_bytes()).unwrap();
+        let size = |path: &Path| {
+            measure(
+                path,
+                &CancelToken::new(),
+                SizeLimits::default(),
+                &mounts,
+                |dir, name| {
+                    assert!(name != "share" && name != "offline", "probed a known mount");
+                    probe(dir, name)
+                },
+            )
+        };
+        assert_eq!(size(&root.join("share")), Sized::default());
+        assert_eq!(
+            size(root),
+            Sized {
+                files: 1,
+                bytes: 2,
+                complete: false
+            }
+        );
+    }
+
+    #[test]
     fn automount_rows_and_children_are_never_opened() {
         use rustix::fs::inotify;
         let home = tempfile::tempdir().unwrap();
@@ -211,11 +280,13 @@ mod view_tests {
 
         // Only the kernel attribute is synthetic. Watch actual opens on an
         // ordinary directory that NO_XDEV by itself would let us traverse.
+        let mounts = crate::stall::current_mounts().unwrap();
         let size = |path: &Path| {
             measure(
                 path,
                 &CancelToken::new(),
                 SizeLimits::default(),
+                &mounts,
                 |dir, name| {
                     let mut md = probe(dir, name)?;
                     if name == "share" {
