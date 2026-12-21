@@ -8760,7 +8760,7 @@ impl qobject::DirModel {
 
     fn launch(mut self: Pin<&mut Self>, p: PendingTransfer) -> QString {
         self.as_mut().rust_mut().clipboard_read.cancel();
-        let id = format!("job-{}", gust_ops::journal::now_unix());
+        let id = gust_ops::journal::new_job_id("job");
         // An item with no answer runs under Ask: if its name was taken after
         // the check, the job stops instead of overwriting.
         let handle = gust_ops::jobs::start_resolved(
@@ -9623,7 +9623,7 @@ impl qobject::DirModel {
 
         // CopyAs lands the copy directly under its "(copy)" name — no
         // temporary name, so a crash cannot leave a half-named duplicate.
-        let id = format!("dup-{}", gust_ops::journal::now_unix());
+        let id = gust_ops::journal::new_job_id("dup");
         self.as_mut().rust_mut().clipboard_read.cancel();
         let handle = gust_ops::jobs::start_journalled(
             id,
