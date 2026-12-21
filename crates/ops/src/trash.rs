@@ -196,7 +196,10 @@ fn plan_delete_checked(
         return Err("Nothing is selected.".into());
     }
     let mounts = volume::mounts().map_err(|e| {
-        format!("Could not tell which filesystem this is on ({e}) — nothing was deleted.")
+        format!(
+            "Could not tell which filesystem this is on ({}) — nothing was deleted.",
+            io_words(&e)
+        )
     })?;
     let mut resolve = resolve_parent_dirs();
     let trash_roots = std::sync::Arc::<[PathBuf]>::from(protected_trash_roots(home, &mut resolve)?);
@@ -247,20 +250,39 @@ fn plan_delete_checked(
                 .map(|path| FileIdentity::of_path(path))
                 .collect::<io::Result<Vec<_>>>()
                 .map_err(|error| {
-                    format!("Could not verify the selected items ({error}) — nothing was deleted.")
+                    format!(
+                        "Could not verify the selected items ({}) — nothing was deleted.",
+                        io_words(&error)
+                    )
                 })?;
             return Ok(DeletePlan::Permanent(identities));
         }
         return Err(why);
     }
     volume::writable_source_parents(paths).map_err(|e| {
-        format!("Could not move the selected items to the Trash ({e}) — nothing was deleted.")
+        format!(
+            "Could not move the selected items to the Trash ({}) — nothing was deleted.",
+            io_words(&e)
+        )
     })?;
     Ok(DeletePlan::Trash(admitted))
 }
 
+/// The system's own words for an error, without its number: "Permission
+/// denied", never "Permission denied (os error 13)".
+pub fn io_words(error: &io::Error) -> String {
+    let text = error.to_string();
+    match text.split_once(" (os error") {
+        Some((words, _)) => words.to_string(),
+        None => text,
+    }
+}
+
 fn trash_refusal(name: &str, error: &io::Error) -> String {
-    format!("{name} cannot be moved to the Trash ({error}) — nothing was deleted.")
+    format!(
+        "{name} cannot be moved to the Trash ({}) — nothing was deleted.",
+        io_words(error)
+    )
 }
 
 fn linked_source(name: &str) -> String {
@@ -281,7 +303,8 @@ pub fn delete_route<P: AsRef<Path>>(paths: &[P], trash: Option<&TrashDir>) -> De
                 Ok(device) => device,
                 Err(e) => {
                     return DeleteRoute::Refused(format!(
-                        "Could not locate a usable Trash ({e}) — nothing was deleted."
+                        "Could not locate a usable Trash ({}) — nothing was deleted.",
+                        io_words(&e)
                     ));
                 }
             };
@@ -295,19 +318,22 @@ pub fn delete_route<P: AsRef<Path>>(paths: &[P], trash: Option<&TrashDir>) -> De
                 };
                 if let Err(e) = volume::usable(&location, dev) {
                     return DeleteRoute::Refused(format!(
-                        "Could not use the Trash ({e}) — nothing was deleted."
+                        "Could not use the Trash ({}) — nothing was deleted.",
+                        io_words(&e)
                     ));
                 }
                 if let Err(e) = volume::writable_source_parents(paths) {
                     return DeleteRoute::Refused(format!(
-                        "Could not move the selected items to the Trash ({e}) — nothing was deleted."
+                        "Could not move the selected items to the Trash ({}) — nothing was deleted.",
+                        io_words(&e)
                     ));
                 }
             }
             route
         }
         Err(e) => DeleteRoute::Refused(format!(
-            "Could not tell which filesystem this is on ({e}) — nothing was deleted."
+            "Could not tell which filesystem this is on ({}) — nothing was deleted.",
+            io_words(&e)
         )),
     }
 }
@@ -696,6 +722,15 @@ mod tests {
         fs::create_dir_all(root.join("work")).unwrap();
         let trash = TrashDir::at(root.join("Trash"));
         (root, trash)
+    }
+
+    #[test]
+    fn system_errors_reach_the_user_without_their_number() {
+        let denied = io::Error::from_raw_os_error(13);
+        assert_eq!(io_words(&denied), "Permission denied");
+        assert!(!trash_refusal("a.txt", &denied).contains("os error"));
+        // Gust's own sentences pass through whole.
+        assert_eq!(io_words(&io::Error::other("It changed.")), "It changed.");
     }
 
     #[test]

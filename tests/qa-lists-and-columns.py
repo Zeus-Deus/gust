@@ -325,7 +325,10 @@ def locale_dates(lab):
         lab.shot(f"locale-{lab.launches}")
         def labels_match():
             labels = lab.state().get("modifiedLabels", {})
-            return labels.get("today", "").replace("\u202f", " ") == time_text and labels.get("older") == date_text
+            # A narrow no-break space (U+202F) is missing from most monospace
+            # fonts and lifts the label off its row, so it must not come back.
+            assert "\u202f" not in labels.get("today", "")
+            return labels.get("today", "").replace("\u00a0", " ") == time_text and labels.get("older") == date_text
         wait(labels_match, f"localized time and date: {locale}")
 
 
@@ -913,11 +916,76 @@ def keyboard_pages(lab):
         lab.ready(folder, 400)
 
 
+def trash_keeps_place(lab):
+    folder = lab.fixture / "place"
+    files(folder, 300)
+    lab.launch(folder)
+    name = lambda: lab.model().get("cursor_name")
+    scroll = lambda: lab.state().get("listScroll", 0)
+
+    def trash(count):
+        lab.key("Delete")
+        wait(lambda: lab.state().get("confirmOpen"), "Trash asks first")
+        lab.key("Return")
+        lab.ready(folder, count)
+
+    lab.type("file-150")
+    wait(lambda: name() == "file-150.txt" and scroll() > 0, "cursor deep in the folder")
+    time.sleep(0.4)
+    before = scroll()
+    trash(299)
+    wait(lambda: name() == "file-151.txt", "cursor moves to the next file, not the top")
+    assert scroll() == before, "the view stays where it was"
+    lab.key("z", "ctrl")
+    lab.ready(folder, 300)
+    wait(lambda: name() == "file-150.txt", "Undo puts the cursor on the restored file")
+    for _ in range(3):
+        lab.key("Down", "shift")
+    wait(lambda: lab.state().get("selCount") == 4, "four files selected")
+    trash(296)
+    wait(lambda: name() == "file-154.txt", "a batch hands over to the file after it")
+    lab.key("End")
+    wait(lambda: name() == "file-299.txt", "last file")
+    trash(295)
+    wait(lambda: name() == "file-298.txt", "past the end falls back to the last file")
+    lab.key("r", "ctrl")
+    lab.ready(folder, 295)
+    assert name() == "file-298.txt" and scroll() > 0, "Reload keeps the place"
+
+
+def columns_picture(lab):
+    folder = lab.fixture / "photos"
+    folder.mkdir()
+    for name, colour in (("a.png", "red"), ("b.png", "blue")):
+        lab.run("/usr/bin/magick", "-size", "320x200", f"xc:{colour}", folder / name)
+    (folder / "c.txt").write_text("words\n")
+    lab.launch(folder)
+    lab.view("Columns")
+    first = wait(lambda: lab.state().get("columnsPicture"), "picture in the preview column", 10)
+    lab.shot("columns-picture")
+    lab.key("Down")
+    wait(lambda: lab.state().get("columnsPicture") not in ("", first), "the next picture replaces it", 10)
+    lab.key("Down")
+    wait(lambda: lab.model().get("cursor_name") == "c.txt" and lab.state().get("columnsPicture") == "",
+         "a text file shows no stale picture")
+
+
+def finished_card_leaves(lab):
+    folder = lab.fixture / "card"
+    files(folder, 3)
+    lab.launch(folder)
+    lab.key("d", "ctrl")
+    wait(lambda: lab.state().get("jobState") == "Confirmed", "copy finishes")
+    lab.ready(folder, 4)
+    wait(lambda: not lab.state().get("jobState"), "the finished card leaves by itself", 7)
+
+
 CASES = {case.__name__: case for case in (
     up_history, background_sort, locale_dates, folders_first, scroll_track,
     modal_wheel, columns_selection, columns_arrows, new_template,
     empty_file_creation, transfer_conflict_display, search_and_empty_actions, partial_search_status,
     search_fast_enter, filter_fast_enter, keyboard_pages,
+    trash_keeps_place, columns_picture, finished_card_leaves,
 )}
 
 

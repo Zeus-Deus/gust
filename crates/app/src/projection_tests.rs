@@ -115,6 +115,62 @@ fn reveal_uses_the_visible_row_and_jump_ignores_hidden_folders() {
 }
 
 #[test]
+fn a_removed_cursor_row_hands_over_to_its_nearest_surviving_neighbour() {
+    let names = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+    let base = prepare(
+        &Frame::empty(LocationKey::local("/old")),
+        entries(&names(&["a", "b", "c", "d", "e", "f"]), "/old", 1),
+        &request(1, ""),
+        None,
+        None,
+        &mut Retirement::default(),
+        &|| false,
+    )
+    .unwrap();
+    // (cursor row, names left, the name the cursor must land on)
+    for (cursor, left, expected) in [
+        (2, &["a", "b", "d", "e", "f"][..], "d"), // one removed: the next
+        (3, &["a", "e", "f"][..], "e"),           // b, c, d removed: never f
+        (1, &["a", "e", "f"][..], "e"),           // cursor at the block's top
+        (5, &["a", "b", "c"][..], "c"),           // the end removed: the last left
+        (4, &["a", "b", "c", "d", "e", "f"][..], "e"), // nothing removed
+    ] {
+        let mut req = request(2, "");
+        req.cursor = cursor;
+        req.keep = 2;
+        let next = prepare(
+            &base,
+            entries(&names(left), "/old", 2),
+            &req,
+            None,
+            None,
+            &mut Retirement::default(),
+            &|| false,
+        )
+        .unwrap();
+        let row = usize::try_from(next.cursor).unwrap();
+        assert_eq!(
+            next.all[next.visible[row]].name, expected,
+            "from row {cursor}"
+        );
+    }
+    let mut req = request(3, "");
+    req.cursor = 4;
+    req.keep = 2;
+    let empty = prepare(
+        &base,
+        entries(&[], "/old", 3),
+        &req,
+        None,
+        None,
+        &mut Retirement::default(),
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(empty.cursor, 0);
+}
+
+#[test]
 fn shared_order_and_inverse_map_follow_raw_names_across_filters_and_relists() {
     use std::os::unix::ffi::OsStringExt;
     let names = [

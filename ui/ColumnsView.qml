@@ -139,6 +139,11 @@ FocusScope {
         return out
     }
 
+    /// The preview picture on screen, or "" (qa).
+    function pictureShown() {
+        return peekImage.visible && peekImage.status === Image.Ready ? String(peekImage.source) : ""
+    }
+
     function cursorAnchor() {
         const it = list.itemAtIndex(root.model ? root.model.cursor : -1)
         if (it) return it.mapToItem(null, Tokens.rowPaddingX * 3, it.height)
@@ -180,26 +185,24 @@ FocusScope {
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
                     model: root.side && root.side.parent ? root.side.parent.names : []
+                    // The path bar already names this folder. A heading here
+                    // would push every row out of line with the columns
+                    // beside it, so there is one only when reading failed.
                     header: Text {
                         textFormat: Text.PlainText
+                        readonly property string failure: root.side && root.side.parent
+                                                          ? root.side.parent.error || "" : ""
                         width: parentList.width
-                        height: Tokens.controlHeight
-                        leftPadding: Tokens.rowPaddingX
+                        height: failure === "" ? 0 : Tokens.controlHeight
+                        visible: failure !== ""
                         verticalAlignment: Text.AlignVCenter
+                        leftPadding: Tokens.rowPaddingX
                         rightPadding: Tokens.rowPaddingX
-                        text: {
-                            const folder = root.side && root.side.parent
-                            if (!folder) return ""
-                            if (folder.error) return folder.error
-                            const home = root.model && root.model.home_path
-                            if (home && (folder.path === home || folder.path.startsWith(home + "/")))
-                                return qsTr("Home") + folder.path.slice(home.length)
-                            return folder.path
-                        }
+                        text: failure
                         color: Tokens.foregroundDim
                         font.family: Tokens.fontFamily
                         font.pixelSize: Tokens.fontCaption
-                        elide: Text.ElideLeft
+                        elide: Text.ElideRight
                     }
                     delegate: Rectangle {
                         required property var modelData
@@ -224,13 +227,25 @@ FocusScope {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: pIcon.right
                             anchors.leftMargin: Tokens.spaceLg
-                            anchors.right: parent.right
-                            text: modelData.n + (modelData.d ? "  ›" : "")
+                            anchors.right: pIconChevron.left
+                            anchors.rightMargin: Tokens.spaceLg
+                            text: modelData.n
                             color: modelData.cur ? Tokens.foregroundBright
                                    : modelData.d ? Tokens.foreground : Tokens.foregroundDim
                             font.family: Tokens.fontFamily
                             font.pixelSize: Tokens.fontSmall
                             elide: Text.ElideMiddle
+                        }
+                        Text {
+                            id: pIconChevron
+                            textFormat: Text.PlainText
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.right: parent.right
+                            anchors.rightMargin: Tokens.spaceLg
+                            text: modelData.d ? "›" : ""
+                            color: Tokens.foregroundDim
+                            font.family: Tokens.fontFamily
+                            font.pixelSize: Tokens.fontBody
                         }
                         MouseArea {
                             id: pMouse
@@ -489,6 +504,16 @@ FocusScope {
                 height: parent.height
                 color: Tokens.backgroundDark
                 readonly property var peek: root.side ? root.side.peek : null
+                /// The picture for THIS file: one still on its way for the
+                /// file before it carries another token and is not shown.
+                readonly property var picture: {
+                    const json = root.model ? root.model.columns_visual || "" : ""
+                    if (json === "" || !peek || peek.kind !== "file") return null
+                    try {
+                        const p = JSON.parse(json)
+                        return p.token === peek.token && p.image ? p : null
+                    } catch (e) { return null }
+                }
 
                 Column {
                     id: prevHead
@@ -561,12 +586,24 @@ FocusScope {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: kIcon.right
                             anchors.leftMargin: Tokens.spaceLg
-                            anchors.right: parent.right
-                            text: modelData.n + (modelData.d ? "  ›" : "")
+                            anchors.right: kIconChevron.left
+                            anchors.rightMargin: Tokens.spaceLg
+                            text: modelData.n
                             color: modelData.d ? Tokens.foreground : Tokens.foregroundDim
                             font.family: Tokens.fontFamily
                             font.pixelSize: Tokens.fontSmall
                             elide: Text.ElideMiddle
+                        }
+                        Text {
+                            id: kIconChevron
+                            textFormat: Text.PlainText
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.right: parent.right
+                            anchors.rightMargin: Tokens.spaceLg
+                            text: modelData.d ? "›" : ""
+                            color: Tokens.foregroundDim
+                            font.family: Tokens.fontFamily
+                            font.pixelSize: Tokens.fontBody
                         }
                         MouseArea {
                             id: kMouse
@@ -590,10 +627,35 @@ FocusScope {
                     onOffsetChanged: root.scrollObserved()
                 }
 
+                // File: its picture, PDF page or video frame, from the same
+                // sandboxed render Quick Look uses. Never enlarged.
+                Image {
+                    id: peekImage
+                    objectName: "columnsPeekImage"
+                    visible: parent.picture !== null
+                    anchors.top: prevHead.bottom
+                    anchors.topMargin: Tokens.spaceXl
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    readonly property real room: Math.max(1, parent.width - Tokens.spaceXl * 2)
+                    readonly property real tall: Math.max(1, parent.height - y - Tokens.spaceXl)
+                    readonly property real fit: implicitWidth > 0 && implicitHeight > 0
+                        ? Math.min(1, room / implicitWidth, tall / implicitHeight) : 0
+                    width: implicitWidth * fit
+                    height: implicitHeight * fit
+                    source: visible ? "file://" + parent.picture.image : ""
+                    fillMode: Image.PreserveAspectFit
+                    asynchronous: true
+                    cache: false
+                    smooth: true
+                    mipmap: true
+                    Accessible.role: Accessible.Graphic
+                    Accessible.name: qsTr("Preview")
+                }
+
                 // File: first lines of text, or why there is no preview.
                 Flickable {
                     id: peekTextScroll
-                    visible: parent.peek && parent.peek.kind === "file"
+                    visible: parent.peek && parent.peek.kind === "file" && !peekImage.visible
                     anchors.top: prevHead.bottom
                     anchors.topMargin: Tokens.spaceSm
                     anchors.left: parent.left

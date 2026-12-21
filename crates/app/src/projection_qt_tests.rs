@@ -1296,8 +1296,8 @@ fn search_operation_defers_refresh(
         assert_eq!(refusal, "That item is no longer there.");
     } else {
         assert!(
-            refusal.contains(&std::io::Error::from_raw_os_error(2).to_string()),
-            "missing target must be reported: {refusal}"
+            refusal.contains("No such file or directory") && !refusal.contains("os error"),
+            "missing target must be reported in words: {refusal}"
         );
         assert_eq!(model.last_trashed_batch.len(), 1);
     }
