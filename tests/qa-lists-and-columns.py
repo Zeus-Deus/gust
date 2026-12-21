@@ -978,6 +978,16 @@ def finished_card_leaves(lab):
     wait(lambda: lab.state().get("jobState") == "Confirmed", "copy finishes")
     lab.ready(folder, 4)
     wait(lambda: not lab.state().get("jobState"), "the finished card leaves by itself", 7)
+    # A second copy that finishes while the first card is up gets its own time.
+    lab.key("d", "ctrl")
+    wait(lambda: lab.state().get("jobState") == "Confirmed", "second copy finishes")
+    lab.ready(folder, 5)
+    time.sleep(2.5)
+    lab.key("d", "ctrl")
+    lab.ready(folder, 6)
+    time.sleep(2.5)
+    assert lab.state().get("jobState") == "Confirmed", "the newer card keeps its full time"
+    wait(lambda: not lab.state().get("jobState"), "the newer card leaves too", 7)
 
 
 CASES = {case.__name__: case for case in (

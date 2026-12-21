@@ -3534,8 +3534,14 @@ impl qobject::DirModel {
         if cancel.is_cancelled() {
             return None;
         }
-        let json = Self::visual_json(path, name, 1, cancel)?;
-        let mut value: serde_json::Value = serde_json::from_str(&json).ok()?;
+        let mut value: serde_json::Value = if pdf {
+            // Only the first page is shown, so the page count, a sandboxed
+            // process of its own, is not asked for.
+            let page = gust_thumbs::render::pdf_page(path, 1, 1024).ok()?;
+            serde_json::json!({"image": page.to_string_lossy()})
+        } else {
+            serde_json::from_str(&Self::visual_json(path, name, 1, cancel)?).ok()?
+        };
         value["token"] = serde_json::json!(LocationKey::local(path).to_token());
         Some(value.to_string())
     }
