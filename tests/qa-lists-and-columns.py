@@ -358,7 +358,15 @@ def folders_first(lab):
     assert lab.state()["settings"].get("folders_first") is True, "Folders first is offered and defaults on"
     for _ in range(3):
         lab.key("Down")
-    lab.click(wait(lambda: lab.state().get("settingsOptionPoints", {}).get("false"), "Folders first Off"))
+
+    def folders_first_off():
+        # The state can still describe the row above, Hidden files, whose
+        # "false" is its left button. Here it is the right one.
+        points = lab.state().get("settingsOptionPoints", {})
+        off, on = points.get("false"), points.get("true")
+        return off if off and on and off[0] > on[0] else None
+
+    lab.click(wait(folders_first_off, "Folders first Off"))
     wait(lambda: lab.state().get("settings", {}).get("folders_first") is False
          and lab.state().get("prefsStatus") == "saved", "Folders first setting was saved")
     lab.key("Escape")
