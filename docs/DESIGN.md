@@ -352,7 +352,10 @@ QML captures only viewport geometry around `modelAboutToBeReset` or
 For keep=2 it uses the prepared
 mapping to restore the cursor's pixel offset when visible, else the top visible
 row's offset, else the normal cursor fallback. It clamps without animation and
-does not change focus or IME state. Hidden views remain inert. Rust announces
+does not change focus or IME state. Hidden views remain inert. A relist of the
+folder already shown, after an operation or Ctrl+R, uses keep=2 (D96). When the
+cursor's file is gone, the worker picks the next surviving row, else the last one
+before it. Undoing a Trash focuses the first restored item. Rust announces
 the cursor after reset even if its numerical value did not change.
 The old cursor offset applies only when that row maps to the newly published
 cursor. A deliberate new focus target uses keep=1; keep=2 prioritizes the
@@ -1594,6 +1597,12 @@ never decodes an untrusted byte in Gust's own process.
   in the list.
 - A file named like audio that is not audio says "Cannot play: …" and
   shows no controls.
+
+The Columns preview pane shows the same sandboxed picture for an image, a PDF's
+first page or a video frame (`columns_visual`, D97). Names and facts publish
+first. The render starts after the cursor has rested for 80 ms, belongs to one
+file token and is dropped when the cursor moves. Network places and the
+administrator window show no picture.
 
 ### 6.9.2 Structured preview payloads (core)
 

@@ -1769,7 +1769,25 @@ fn prepare(
                 if request.keep == 0 {
                     0
                 } else {
-                    request.cursor.min((visible.len() as i32 - 1).max(0))
+                    // The cursor's file left the folder: take the next one
+                    // that is still here, else the last one before it. A
+                    // batch removed around the cursor must not skip ahead.
+                    let survivor = if same {
+                        None
+                    } else {
+                        usize::try_from(request.cursor)
+                            .ok()
+                            .and_then(|at| mapping.split_at_checked(at))
+                            .and_then(|(before, after)| {
+                                after
+                                    .iter()
+                                    .chain(before.iter().rev())
+                                    .copied()
+                                    .find(|&row| row >= 0)
+                            })
+                    };
+                    survivor
+                        .unwrap_or_else(|| request.cursor.min((visible.len() as i32 - 1).max(0)))
                 }
             })
     };

@@ -16,8 +16,13 @@ inline QString gust_list_time(std::int64_t seconds) {
         return QLocale::system();
     }();
     const auto timestamp = QDateTime::fromSecsSinceEpoch(seconds, QTimeZone(QTimeZone::LocalTime));
-    if (timestamp.date() == QDate::currentDate())
-        return locale.toString(timestamp.time(), QLocale::ShortFormat);
+    if (timestamp.date() == QDate::currentDate()) {
+        // CLDR puts a narrow no-break space (U+202F) before AM/PM. Most
+        // monospace fonts lack it, and the fallback font lifts the whole
+        // label off the row's baseline and swallows the gap.
+        auto time = locale.toString(timestamp.time(), QLocale::ShortFormat);
+        return time.replace(QChar(0x202F), QChar(0x00A0));
+    }
     return locale.toString(timestamp.date(), QLocale::ShortFormat);
 }
 

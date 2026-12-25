@@ -202,6 +202,15 @@ pub fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// An id no other job has, in this window or another. The journal keeps the
+/// latest record per id, so two jobs sharing one (both started in the same
+/// second, say) would let the first to finish hide that the other was cut off.
+pub fn new_job_id(kind: &str) -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{kind}-{}-{}-{n}", now_unix(), std::process::id())
+}
+
 /// Append-only journal on disk. One JSON object per line so a torn write at
 /// the tail can be discarded without losing earlier records.
 pub struct Journal {
@@ -590,6 +599,26 @@ mod tests {
             std::env::temp_dir().join(format!("gust-journal-{tag}-{}.ndjson", std::process::id()));
         let _ = std::fs::remove_file(&p);
         Journal::new(p)
+    }
+
+    #[test]
+    fn a_quick_job_never_hides_one_interrupted_in_the_same_second() {
+        let root = std::env::temp_dir().join(format!("gust-job-ids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let journal = Journal::new(root.join("journal.ndjson"));
+        // A long copy cut off by a crash, and quick ones started beside it.
+        let mut long = Job::new(new_job_id("job"), JobKind::Copy);
+        long.boot = "an earlier boot".into();
+        long.state = JobState::Running;
+        journal.record(&long).unwrap();
+        for _ in 0..3 {
+            let mut quick = Job::new(new_job_id("job"), JobKind::Copy);
+            quick.state = JobState::Confirmed;
+            journal.record(&quick).unwrap();
+        }
+        let cut_off: Vec<_> = journal.interrupted().into_iter().map(|i| i.id).collect();
+        assert_eq!(cut_off, [long.id]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

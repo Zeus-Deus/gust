@@ -817,7 +817,8 @@ Item {
                 id: qlClose
                 width: parent.width
                 horizontalAlignment: Text.AlignRight
-                text: [root.hashable && root.hash === "" ? qsTr("h sha-256") : "",
+                text: [root.pages > 1 ? "" : qsTr("← → next file"),
+                       root.hashable && root.hash === "" ? qsTr("h sha-256") : "",
                        visualImage.visible ? qsTr("↑ ↓ zoom") : "",
                        root.programSeen ? qsTr("x allow") : "",
                        root.program !== "" ? qsTr("Enter run") : "",

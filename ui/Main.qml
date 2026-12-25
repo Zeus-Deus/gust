@@ -5214,6 +5214,22 @@ Window {
         }
     }
 
+    // A finished transfer needs no answer: its outcome is in the hint strip
+    // too, so the card gives its space back to the files. One that failed,
+    // was cancelled or refused an item stays until the next one.
+    Timer {
+        // Which job is finished, not whether one is: a second copy can end
+        // before the first card has gone, and its card gets its own time.
+        readonly property string finished: win.job && win.job.state === "Confirmed"
+                                           && !(win.job.refused > 0) ? win.job.id : ""
+        onFinishedChanged: finished === "" ? stop() : restart()
+        interval: 4000
+        onTriggered: {
+            win.job = null
+            win.qaDump("job-card-closed")
+        }
+    }
+
     TextPrompt {
         id: prompt
         anchors.fill: parent
@@ -6074,6 +6090,7 @@ Window {
                 const it = win.activePaneItem()
                 return it && it.columnsSide ? it.columnsSide() : null
             })(),
+            columnsPicture: win.currentView().pictureShown ? win.currentView().pictureShown() : "",
             columnsPreviewPoints: (function () {
                 const it = win.activePaneItem()
                 return it && it.columnsPreviewPoints ? it.columnsPreviewPoints() : null

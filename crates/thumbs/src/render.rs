@@ -538,6 +538,14 @@ fn verify_source(path: &Path, version: SourceVersion) -> Result<(), ThumbError> 
     }
 }
 
+/// Names private to one PDF read. The process id alone is not enough: Quick
+/// Look and the Columns preview may read the same PDF at the same moment.
+fn pdf_read_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{n}", std::process::id())
+}
+
 /// The number of pages in a PDF, from `pdfinfo` run in the sandbox.
 /// At most 64 KiB of its output is read.
 pub fn pdf_pages(path: &Path) -> Result<u32, ThumbError> {
@@ -555,7 +563,7 @@ fn pdf_pages_in(base: &Path, path: &Path) -> Result<u32, ThumbError> {
     if !md.is_file() {
         return Err(ThumbError::Source("not a regular file".into()));
     }
-    let scratch = base.join(format!(".gust-pdfinfo-{}", std::process::id()));
+    let scratch = base.join(format!(".gust-pdfinfo-{}", pdf_read_id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).map_err(|e| ThumbError::Cache(e.to_string()))?;
     let argv = SandboxSpec::new(path, &scratch).bwrap_argv("pdfinfo", &["/in/input"]);
@@ -612,7 +620,8 @@ fn pdf_page_in(base: &Path, path: &Path, page: u32, px: u32) -> Result<PathBuf, 
         return Ok(target);
     }
     std::fs::create_dir_all(&dir).map_err(|e| ThumbError::Cache(e.to_string()))?;
-    let scratch = base.join(format!(".gust-page-{}-{key}-{page}", std::process::id()));
+    let id = pdf_read_id();
+    let scratch = base.join(format!(".gust-page-{id}"));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).map_err(|e| ThumbError::Cache(e.to_string()))?;
     let p = page.to_string();
@@ -654,7 +663,7 @@ fn pdf_page_in(base: &Path, path: &Path, page: u32, px: u32) -> Result<PathBuf, 
             }
         }
     }
-    let stage = dir.join(format!(".staging-{}-{key}-{page}", std::process::id()));
+    let stage = dir.join(format!(".staging-{id}"));
     let write = std::fs::write(&stage, &out)
         .and_then(|_| std::fs::rename(&stage, &target))
         .map_err(|e| ThumbError::Cache(e.to_string()));
@@ -904,6 +913,62 @@ mod tests {
             .starts_with(&[0x89, b'P', b'N', b'G']));
         // Past the end: the helper fails, nothing is cached.
         assert!(pdf_page_in(&cache, &pdf, 9, 256).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Quick Look over the Columns view asks for the same PDF twice at once.
+    /// Neither worker may delete the other's scratch or staged page.
+    #[test]
+    fn overlapping_reads_of_one_pdf_all_succeed() {
+        gust_testkit::skip_unless!(
+            sandbox_available()
+                && gust_testkit::have("pdftoppm")
+                && gust_testkit::have("pdfinfo")
+                && gust_testkit::have("magick"),
+            "PDF",
+            "bwrap, poppler or ImageMagick is not installed"
+        );
+        let d = std::env::temp_dir().join(format!("gust-pdf-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let pdf = d.join("three.pdf");
+        let ok = Command::new("magick")
+            .args(["-size", "300x400", "xc:white", "xc:gray", "xc:black"])
+            .arg(&pdf)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        for round in 0..5 {
+            // A fresh cache each round, so every worker really renders.
+            let cache = d.join(format!("cache-{round}"));
+            std::fs::create_dir_all(&cache).unwrap();
+            let start = std::sync::Barrier::new(4);
+            std::thread::scope(|scope| {
+                let workers: Vec<_> = (0..4)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            let page = pdf_page_in(&cache, &pdf, 1, 256);
+                            (page, pdf_pages_in(&cache, &pdf))
+                        })
+                    })
+                    .collect();
+                for worker in workers {
+                    let (page, pages) = worker.join().unwrap();
+                    assert!(page.unwrap().is_file());
+                    assert_eq!(pages.unwrap(), 3);
+                }
+            });
+            // Nothing private is left behind.
+            let left: Vec<_> = std::fs::read_dir(&cache)
+                .unwrap()
+                .chain(std::fs::read_dir(cache.join("gust-pages")).unwrap())
+                .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+                .filter(|name| name.starts_with('.'))
+                .collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

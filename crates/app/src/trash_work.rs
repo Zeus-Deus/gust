@@ -34,6 +34,7 @@ pub(crate) fn execute(request: DeleteRequest) -> (UndoBatch, Result<String, Stri
                         receipts.push((Arc::new(receipt), name));
                     }
                     Err(error) => {
+                        let error = trash::io_words(&error);
                         result = Err(if receipts.is_empty() {
                             format!("{name}: {error}")
                         } else {
@@ -109,7 +110,7 @@ pub(crate) fn undo(batch: UndoBatch) -> (UndoBatch, String) {
         match receipt.location.restore(&receipt, &cancel) {
             Ok(_) => restored += 1,
             Err(error) => {
-                failed.push(format!("{name}: {error}"));
+                failed.push(format!("{name}: {}", trash::io_words(&error)));
                 keep.push((receipt, name));
             }
         }

@@ -84,6 +84,9 @@ pub mod qobject {
         /// (current one marked) and a peek at the item under the cursor.
         /// Filled on a worker after request_columns().
         #[qproperty(QString, columns_side)]
+        /// The picture for the Columns preview pane, as JSON
+        /// {"token":..,"image":..,"video":..}, or "" (DESIGN §6.9.1).
+        #[qproperty(QString, columns_visual)]
         #[qproperty(QString, template_items)]
         #[qproperty(QString, peek_visual)]
         /// Facts for the tracked Quick Look file, filled on a worker.
@@ -1251,6 +1254,8 @@ pub struct DirModelRust {
     empty_reason: QString,
     empty_scope: QString,
     columns_side: QString,
+    columns_visual: QString,
+    columns_visual_cancel: CancelToken,
     columns_gen: u64,
     template_items: QString,
     template_paths: Vec<PathBuf>,
@@ -1490,6 +1495,7 @@ impl Drop for DirModelRust {
             pending.display_cancel.cancel();
         }
         self.peek_visual_cancel.cancel();
+        self.columns_visual_cancel.cancel();
         self.peek_facts_ticket.cancel();
         self.connect_cancel.cancel();
         self.bookmark_connect_cancel.cancel();
@@ -1768,6 +1774,8 @@ impl DirModelRust {
             empty_reason: QString::from(""),
             empty_scope: QString::default(),
             columns_side: QString::from(""),
+            columns_visual: QString::from(""),
+            columns_visual_cancel: CancelToken::new(),
             columns_gen: 0,
             template_items: QString::from("[]"),
             template_paths: Vec::new(),
@@ -3452,7 +3460,13 @@ impl qobject::DirModel {
             return;
         };
         let gen = self.as_ref().columns_gen.wrapping_add(1);
-        self.as_mut().rust_mut().columns_gen = gen;
+        let visual_cancel = CancelToken::new();
+        {
+            let mut model = self.as_mut().rust_mut();
+            model.columns_gen = gen;
+            model.columns_visual_cancel.cancel();
+            model.columns_visual_cancel = visual_cancel.clone();
+        }
         let display_revision = self.as_ref().frame.display_revision;
         let listing = self.as_ref().frame.all.listing;
         let hidden = self.as_ref().frame.hidden;
@@ -3483,6 +3497,7 @@ impl qobject::DirModel {
                     value["kind"]=serde_json::json!("file");value["name"]=serde_json::json!(gust_core::location::escape_for_display(name));value["token"]=serde_json::json!(token(&path));value["path"]=serde_json::json!(gust_core::location::escape_for_display(path.as_os_str()));value},
                 None=>serde_json::Value::Null,
             };
+            let picture=cursor.as_ref().filter(|(_,is_dir)|!is_dir).map(|(name,_)|here.join(name));
             for value in [&parent,&peek]{if let Some(token)=value["token"].as_str(){tokens.insert(token.to_string());}}
             let revision=format!("{listing}:{display_revision}:{gen}");
             let json=serde_json::json!({"parent":parent,"peek":peek,"revision":revision}).to_string();
@@ -3493,7 +3508,42 @@ impl qobject::DirModel {
                     model.as_mut().set_columns_side(QString::from(&json));
                 }
             });
+            // The names and facts above are already on screen; a picture may
+            // take a render, so it follows on its own. Only this worker's
+            // sandboxed PNG is ever decoded by the window.
+            let Some(visual)=picture.and_then(|path|Self::columns_visual_json(&path,&visual_cancel)) else{return};
+            let _=thread.queue(move|mut model|{
+                if model.as_ref().columns_gen==gen && !visual_cancel.is_cancelled(){
+                    model.as_mut().set_columns_visual(QString::from(&visual));
+                }
+            });
         }).ok();
+    }
+
+    /// The Columns preview picture for one file, or None when it has none.
+    /// Waits out a held arrow key first, so passing over a folder of photos
+    /// does not start a sandboxed render for each one.
+    fn columns_visual_json(path: &Path, cancel: &CancelToken) -> Option<String> {
+        let name = path.file_name()?;
+        let mime = gust_core::mime::thumbnail_mime(name);
+        let pdf = gust_core::mime::category_for_name(name) == gust_core::mime::Category::Pdf;
+        if admin_session() || (mime.is_none() && !pdf) || gust_core::stall::needs_probe(path) {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let mut value: serde_json::Value = if pdf {
+            // Only the first page is shown, so the page count, a sandboxed
+            // process of its own, is not asked for.
+            let page = gust_thumbs::render::pdf_page(path, 1, 1024).ok()?;
+            serde_json::json!({"image": page.to_string_lossy()})
+        } else {
+            serde_json::from_str(&Self::visual_json(path, name, 1, cancel)?).ok()?
+        };
+        value["token"] = serde_json::json!(LocationKey::local(path).to_token());
+        Some(value.to_string())
     }
     fn columns_navigate(mut self: Pin<&mut Self>, token: &QString, revision: &QString) -> bool {
         if self.as_mut().refuse_pending_selection() {
@@ -6762,7 +6812,7 @@ impl qobject::DirModel {
             self.as_mut().focus_on_name(name);
         }
         self.as_mut().stop_search();
-        self.as_mut().reload();
+        self.as_mut().reload_current(0);
     }
 
     /// Record an explicit view choice and persist it.
@@ -7514,8 +7564,16 @@ impl qobject::DirModel {
         !self.forward.is_empty()
     }
 
+    /// Read the folder again, usually after an operation in it. The user's
+    /// place is kept: the cursor stays on its file (or moves to the next one
+    /// left, when that file is gone) and the view does not jump to the top.
     fn reload(self: Pin<&mut Self>) {
-        self.reload_current(0);
+        let keep = if self.as_ref().key == self.as_ref().requested_key {
+            2
+        } else {
+            0
+        };
+        self.reload_current(keep);
     }
 
     fn reload_current(mut self: Pin<&mut Self>, keep: i32) {
@@ -7532,7 +7590,12 @@ impl qobject::DirModel {
     fn reload_all(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().size_cancel.cancel();
         self.as_mut().rust_mut().dir_sizes.clear();
-        self.load_current_cached(false, 0);
+        let keep = if self.as_ref().key == self.as_ref().requested_key {
+            2
+        } else {
+            0
+        };
+        self.load_current_cached(false, keep);
     }
 
     fn toggle_hidden(mut self: Pin<&mut Self>) {
@@ -8264,6 +8327,10 @@ impl qobject::DirModel {
             return QString::from("Could not start Undo just now.");
         };
         let first = first.clone();
+        let originals: Vec<PathBuf> = batch
+            .iter()
+            .map(|(receipt, _)| receipt.item.original.clone())
+            .collect();
         let paths = batch
             .iter()
             .flat_map(|(receipt, _)| {
@@ -8277,6 +8344,11 @@ impl qobject::DirModel {
             .name("gust-undo-trash".into())
             .spawn(move || {
                 let (keep, message) = crate::trash_work::undo(batch);
+                let back = originals.into_iter().find(|path| {
+                    !keep
+                        .iter()
+                        .any(|(receipt, _)| receipt.item.original == *path)
+                });
                 let _ = thread.queue(move |mut model| {
                     if model
                         .as_ref()
@@ -8286,7 +8358,15 @@ impl qobject::DirModel {
                     {
                         model.as_mut().rust_mut().last_trashed_batch = keep;
                     }
-                    model.as_mut().reload();
+                    // The cursor goes to the item that came back, if it
+                    // came back to the folder on screen.
+                    match back {
+                        Some(path) if model.as_ref().key.as_path() == path.parent() => {
+                            let name = path.file_name().unwrap_or_default().to_os_string();
+                            model.as_mut().relist_focusing(name);
+                        }
+                        _ => model.as_mut().reload(),
+                    }
                     model.as_mut().end_trash_work();
                     model.as_mut().trash_undo_done(QString::from(&message));
                 });
@@ -8680,7 +8760,7 @@ impl qobject::DirModel {
 
     fn launch(mut self: Pin<&mut Self>, p: PendingTransfer) -> QString {
         self.as_mut().rust_mut().clipboard_read.cancel();
-        let id = format!("job-{}", gust_ops::journal::now_unix());
+        let id = gust_ops::journal::new_job_id("job");
         // An item with no answer runs under Ask: if its name was taken after
         // the check, the job stops instead of overwriting.
         let handle = gust_ops::jobs::start_resolved(
@@ -9512,7 +9592,7 @@ impl qobject::DirModel {
                 self.as_mut().relist_focusing(raw);
                 QString::default()
             }
-            Err(e) => QString::from(&format!("{e}")),
+            Err(e) => QString::from(&gust_ops::engine::plain_io_message(&e)),
         }
     }
 
@@ -9543,7 +9623,7 @@ impl qobject::DirModel {
 
         // CopyAs lands the copy directly under its "(copy)" name — no
         // temporary name, so a crash cannot leave a half-named duplicate.
-        let id = format!("dup-{}", gust_ops::journal::now_unix());
+        let id = gust_ops::journal::new_job_id("dup");
         self.as_mut().rust_mut().clipboard_read.cancel();
         let handle = gust_ops::jobs::start_journalled(
             id,
