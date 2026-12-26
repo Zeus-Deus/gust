@@ -575,6 +575,8 @@ Cursor decoration in Rows, Grid and the active Columns list uses Qt's attached
 `isCurrentItem` state. The view's `currentIndex` follows the model cursor once;
 individual delegates must not bind to that shared cursor. This keeps a cursor
 step from reevaluating every live row's fill, border and accessibility state.
+Grid, whose tiles are not a GridView's (§6.29), compares its one `currentIndex`
+in a single bool per live tile; only the two tiles it changes for repaint.
 
 Each tab owns: location, view mode, sort, selection set, keyboard cursor,
 scroll position and back/forward stack. **Selection set and keyboard cursor are
@@ -3332,6 +3334,44 @@ durability after disconnect or repair a partial file left by the device.
 Proven with stand-ins over real pipes (`crates/agent/tests/mcp.rs`: a fake
 sysfs/udev tree, a `gio` that speaks the Trust protocol, `lsblk` and
 `tailscale` scripts). Transfers to a physical phone remain unqualified.
+
+## 6.29 Grid layout
+
+A folder holding both kinds shows **Folders**, then **Files**, each under a
+heading with its count: folders as large drawings with their name and size,
+files as smaller tiles with a two-line name. With one kind there is no
+heading. A folder whose files are all pictures (three or more) shows them as
+a **mosaic**: blocks of ten filling five columns by three lines, one large and
+two wide, side by side where the window is wide enough. The last few have
+patterns of their own, so no hole is left. A picture's name shows while it is
+pointed at, chosen or under the cursor.
+
+- **The model says what the rows are.** `lead_dirs` is the number of folders
+  before the first file, or -1 when they mix (folders-first off, a reversed
+  folder sort, search results); then Grid is one plain run of tiles in the
+  model's order. `all_pictures` asks for the mosaic. Both are read off the
+  finished order on the projection worker (`projection::Shape`), by name.
+- **Row order never changes.** Tiles go left to right, top to bottom, in the
+  model's order, so selection ranges, type-ahead and the cursor mean the same
+  as in Rows.
+- **`ui/TileLayout.qml` is the only place that knows where a tile is.** It is
+  arithmetic over the counts and the width: `rect`, `indexAt`, `range`,
+  `step`, `page` and `rangesIn` cost the same for any row of any folder.
+- **Delegates come from a ListView one pixel per row**, moved over the rows in
+  view and two lines either side; each draws its tile on the scrolling
+  surface. GridView cannot mix cell sizes. The Flickable offers the parts of
+  GridView that the anchor, rubber band and tests use.
+- **Up, Down and paging** go to the closest tile on the next line, across a
+  heading (`IconGridView.neighbour`). Left and Right follow the row order.
+- **A band** over tiles of different sizes sends the rows it touches as
+  ranges (`band_rows`); a plain grid still sends one rectangle.
+- **Picture folders use `x-large` (512px) thumbnails**, since a tile can be
+  400px wide; every other tile uses `normal`. The live preflight validates
+  the same size the view will ask for.
+- **Grid is how a folder opens** unless it has a remembered view; Settings →
+  "Folders open as" (`view`) changes that. Open and Save dialogs start in
+  Rows. `GUST_QA_VIEW` overrides it for the desktop suite, which starts in
+  Rows.
 
 ## 7. Undo journal
 

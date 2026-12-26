@@ -580,6 +580,7 @@ Window {
         // files if the window is untouched. Nothing is pulled out from under
         // the user; their tabs are saved instead of last time's.
         const untouched = atLaunch || win.prefsLaunchUntouched()
+        let restored = false
         if (untouched) {
             // The placeholder tab is nobody's session.
             win.sessionDirty = false
@@ -587,11 +588,14 @@ Window {
             // Last time's tabs list themselves. Otherwise this folder lists
             // once with the cached remembered sort: a late load's first
             // listing had only the default. Later updates never reorder it.
-            if (!win.restoreSession()) dirModel.reload()
+            restored = win.restoreSession()
+            if (!restored) dirModel.reload()
         } else if (win.sessionDirty) win.saveSession()
         win.applySettings()
         if (!untouched) return
-        // The folder Gust opens with gets its remembered view too.
+        // Restored tabs keep the view they had. The folder Gust opens with
+        // gets its remembered view too.
+        if (!restored) win.adoptView(win.defaultView)
         applyRememberedView()
         if (win.defaultShowHidden && !dirModel.show_hidden) dirModel.toggle_hidden()
     }
@@ -607,11 +611,12 @@ Window {
         if (s.ready !== true) return
         const was = win.appliedSettings
         win.appliedSettings = { key_preset: s.key_preset, sidebar: s.sidebar, sidebar_width: s.sidebar_width,
-                                spacing: s.spacing, show_hidden: s.show_hidden }
+                                view: s.view, spacing: s.spacing, show_hidden: s.show_hidden }
         if (was.key_preset !== s.key_preset)
             win.keyPreset = ["vim", "mac", "windows"].includes(s.key_preset) ? s.key_preset : "standard"
         if (was.sidebar !== s.sidebar) win.sidebarVisible = s.sidebar !== false
         if (was.sidebar_width !== s.sidebar_width) win.sidebarWidth = s.sidebar_width || 0
+        if (was.view !== s.view && s.view) win.defaultView = win.chooserMode !== "" ? "rows" : win.qaView || s.view
         if (was.spacing !== s.spacing) Tokens.density = s.spacing > 0 ? s.spacing : 1.0
         if (was.show_hidden !== s.show_hidden) win.defaultShowHidden = s.show_hidden === true
     }
@@ -1575,7 +1580,12 @@ Window {
     // "standard" (safe default) or "vim". Both keep / for filter, : for
     // actions. Standard uses type-ahead to SELECT, never to search.
     property string keyPreset: "standard"
-    property string viewMode: "rows"
+    property string viewMode: "grid"
+    /// How a folder opens that has no remembered view (Settings). An Open or
+    /// Save dialog starts as a list: there the name and date decide.
+    property string defaultView: "grid"
+    /// Lets the desktop suite, written for rows, choose where it starts.
+    readonly property string qaView: { return qaWriter.env_path("GUST_QA_VIEW") }
     // A cross-location drop defaults to Copy (plan §2). Holding Shift asks
     // for Move explicitly — it is never inferred from where things came from.
     readonly property bool dropAsMove: false
@@ -2027,7 +2037,7 @@ Window {
 
     // Per-tab view mode. Kept beside the tab rather than in the model,
     // because the view lives in QML (the model does not duplicate it).
-    property var tabViews: ["rows"]
+    property var tabViews: ["grid"]
 
     function tabModelAt(i) { return tabs.objectAt(i) }
 
@@ -2040,7 +2050,7 @@ Window {
         const at = activeTab + 1
         tabList.insert(at, { startPath: here, label: "…",
                              pane: win.activePane })
-        tabViews.splice(at, 0, "rows")
+        tabViews.splice(at, 0, win.defaultView)
         // Other panes still show their original tab after the shared list shifts.
         win.paneTab = win.paneTab.map(function (t) {
             return t >= at ? t + 1 : t
@@ -2192,8 +2202,8 @@ Window {
     // Pictures); otherwise whatever is already showing stays. Deliberately
     // does NOT call setView(), because that would write the suggestion back
     // as though the user had chosen it.
-    function applyRememberedView() {
-        const want = dirModel.view_for_here()
+    function applyRememberedView() { win.adoptView(dirModel.view_for_here()) }
+    function adoptView(want) {
         if (want !== "" && want !== viewMode) {
             viewMode = want
             // The pane shows tabViews, not viewMode: update both, or the
@@ -2787,7 +2797,7 @@ Window {
         if (target === "") { win.rowGone(); return }
         tabList.append({ startPath: target, label: model.entry_name(row),
                          pane: win.activePane })
-        tabViews.push("rows")
+        tabViews.push(win.defaultView)
         win.refreshPaneTabCount()
         hints.message = qsTr("Opened in a new tab: ") + model.entry_name(row) + qsTr("  ·  Ctrl+Tab to go there")
         win.qaDump("tab-new-background")
@@ -4742,7 +4752,6 @@ Window {
             id: hints
             height: windowLayout.controlHeight
             width: parent.width
-            preset: win.keyPreset
             pickerKeys: win.chooserHints
             // Bound for good: transient messages go to `message`, which
             // gives way when the folder, tab or pane changes. Writing
@@ -4901,9 +4910,14 @@ Window {
             const tileKey = win.viewMode === "grid" && !(event.modifiers & Qt.AltModifier)
                             && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)
             if (pageKey || tileKey || event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
-                const distance = pageKey ? win.currentView().pageDistance() : tileKey ? 1 : step
+                const view = win.currentView()
+                const distance = pageKey ? view.pageDistance() : tileKey ? 1 : step
                 const back = event.key === Qt.Key_PageUp || event.key === Qt.Key_Left || event.key === Qt.Key_Up
-                const delta = back ? -distance : distance
+                // Grid's lines differ in length and height, so it says where
+                // up and down lead; elsewhere every row is one step.
+                const delta = view.neighbour && !tileKey
+                              ? view.neighbour(dirModel.cursor, back ? -1 : 1, pageKey) - dirModel.cursor
+                              : back ? -distance : distance
                 if (extend) {
                     dirModel.sel_range_to(dirModel.cursor + delta)
                     win.qaDump("select")
@@ -5513,6 +5527,10 @@ Window {
             // since the user just asked for it.
             if (err === "" && key === "show_hidden" && (value === "true") !== dirModel.show_hidden)
                 dirModel.toggle_hidden()
+            if (err === "" && key === "view") {
+                win.adoptView(value)
+                win.applyRememberedView()
+            }
             if (err === "" && key === "folders_first") {
                 for (let i = 0; i < tabList.count; i++) {
                     const model = tabs.objectAt(i)

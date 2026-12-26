@@ -4,6 +4,7 @@
 //! parser is per-line and per-key, so one broken value resets that value
 //! and nothing else — a settings file can never stop Gust from starting.
 
+use crate::views::ViewMode;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +53,8 @@ pub struct Settings {
     /// Show dotfiles when a folder opens (Ctrl+H still toggles per tab).
     pub show_hidden: bool,
     pub folders_first: bool,
+    /// How a folder opens that has no remembered view of its own.
+    pub view: ViewMode,
     pub sidebar: bool,
     /// Width the sidebar was dragged to, in pixels; 0 follows the theme.
     pub sidebar_width: u32,
@@ -69,6 +72,7 @@ impl Default for Settings {
             key_preset: KeyPreset::Standard,
             show_hidden: false,
             folders_first: true,
+            view: ViewMode::Grid,
             sidebar: true,
             sidebar_width: 0,
             density: Density::Normal,
@@ -125,6 +129,11 @@ impl Settings {
                         s.sidebar = b
                     }
                 }
+                "view" => {
+                    if let Some(view) = ViewMode::parse(v) {
+                        s.view = view
+                    }
+                }
                 "sidebar_width" => {
                     if let Some(w) = v.parse().ok().filter(|w| *w <= MAX_SIDEBAR_WIDTH) {
                         s.sidebar_width = w
@@ -165,6 +174,7 @@ impl Settings {
             "key_preset"
                 | "show_hidden"
                 | "folders_first"
+                | "view"
                 | "sidebar"
                 | "sidebar_width"
                 | "density"
@@ -185,7 +195,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         format!(
             "# Gust settings. Edited from Settings in the command palette (:settings).\n\
-             key_preset = \"{}\"\nshow_hidden = {}\nfolders_first = {}\nsidebar = {}\nsidebar_width = {}\ndensity = \"{}\"\nrenderer = \"{}\"\nrestore_tabs = {}\n",
+             key_preset = \"{}\"\nshow_hidden = {}\nfolders_first = {}\nview = \"{}\"\nsidebar = {}\nsidebar_width = {}\ndensity = \"{}\"\nrenderer = \"{}\"\nrestore_tabs = {}\n",
             match self.key_preset {
                 KeyPreset::Standard => "standard",
                 KeyPreset::Vim => "vim",
@@ -194,6 +204,7 @@ impl Settings {
             },
             self.show_hidden,
             self.folders_first,
+            self.view.as_str(),
             self.sidebar,
             self.sidebar_width,
             match self.density {

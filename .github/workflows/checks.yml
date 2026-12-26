@@ -146,6 +146,8 @@ jobs:
           for scale in 1 1.5 2; do
             QT_SCALE_FACTOR="$scale" python3 tests/file-icon.py --runner "$GUST_EXPECT_QT_ROOT/bin/qmltestrunner"
           done
+      - name: Grid tile layout (selected SDK)
+        run: python3 tests/tile-layout.py --runner "$GUST_EXPECT_QT_ROOT/bin/qmltestrunner"
       - name: Required app tests (selected SDK)
         id: app-tests
         run: python3 tests/release-gates.py --gate app --required --output "$RUNNER_TEMP/gust-app"

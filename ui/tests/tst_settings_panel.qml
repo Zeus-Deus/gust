@@ -100,7 +100,7 @@ TestCase {
         compare(panel.valueOf("density"), "roomy", "bound, not assigned in show()")
         compare(findChild(panel, "settingsStatus"), before)
         // Rows do not depend on the snapshot, so they are never rebuilt.
-        compare(panel.rows.length, 10)
+        compare(panel.rows.length, 11)
         compare(panel.valueOf("folders_first"), "true")
         const omarchy = findChild(panel, "settingsNote-omarchy_keys")
         compare(omarchy.text, "You can switch back any time")

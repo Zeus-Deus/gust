@@ -1,8 +1,13 @@
 import QtQuick
 import com.gust.app
 
-// Grid — for images and media you recognise visually. Adjustable tile size,
-// two-dimensional selection movement.
+// Grid — big folders, then files as tiles, or a mosaic in a folder of
+// pictures (DESIGN §6.29). Adjustable tile size, two-dimensional movement.
+//
+// GridView can only repeat one cell, so the places come from TileLayout and
+// the delegates from a ListView one pixel tall per row: it creates, recycles
+// and updates exactly the rows it is moved over, and each row's tile is drawn
+// on the scrolling surface instead of inside it.
 FocusScope {
     id: root
     required property var model
@@ -82,9 +87,15 @@ FocusScope {
     function zoomIn() { tileSize = Math.min(tileSize + 16, 240) }
     function zoomOut() { tileSize = Math.max(tileSize - 16, 48) }
     function zoomReset() { tileSize = Math.round(96 * Tokens.spacingScale) }
-    // Columns per row, so Up/Down move a full row rather than one tile.
-    function columns() { return Math.max(1, Math.floor(grid.width / grid.cellWidth)) }
-
+    /// File tiles per line, or folders where there are only folders.
+    function columns() {
+        const s = places.sections
+        return s.length > 0 ? s[s.length - 1].cols : 1
+    }
+    /// The row Up (-1) or Down (1) leads to, or a page of them.
+    function neighbour(row, direction, page) {
+        return page ? places.page(row, direction, grid.height) : places.step(row, direction)
+    }
     function pageDistance() {
         return Math.max(1, Math.floor(grid.height / grid.cellHeight) - 1) * root.columns()
     }
@@ -92,9 +103,8 @@ FocusScope {
     // Rows on screen, so details are read for what is visible (RowsView).
     function reportRows() {
         if (!root.visible || !root.model || grid.count === 0) return
-        const first = Math.max(0, Math.floor((grid.contentY - grid.originY) / grid.cellHeight) * root.columns())
-        const perScreen = root.columns() * (Math.ceil(grid.height / grid.cellHeight) + 1)
-        root.model.want_rows(first, perScreen)
+        const [first, last] = places.range(grid.contentY, grid.contentY + grid.height)
+        if (first >= 0) root.model.want_rows(first, last - first + 1)
     }
     Timer { id: gridReport; interval: 40; onTriggered: root.reportRows() }
     onVisibleChanged: if (visible) gridReport.restart()
@@ -117,61 +127,202 @@ FocusScope {
             }
         }
 
-        GridView {
+        TileLayout {
+            id: places
+            readonly property real tile: Math.max(1, Math.min(root.tileSize, width - Tokens.spaceXl))
+            count: rows.count
+            leadDirs: root.model && root.model.lead_dirs || 0
+            pictures: !!root.model && root.model.all_pictures === true
+            // Pictures reach the edge, so the scrollbar gets room beside them.
+            width: Math.max(0, grid.width - (pictures ? Tokens.spaceLg : 0))
+            // The folder's drawing, its name, its size and the room around.
+            folderWidth: Math.min(width, tile * 1.7)
+            folderHeight: Math.ceil(tile * 0.9 + nameMetrics.height + captionMetrics.height + Tokens.spaceXl * 3)
+            tileWidth: tile + Tokens.spaceXl
+            tileHeight: Math.ceil(tile * 0.84 + labelMetrics.height * 2 + Tokens.spaceXl * 2)
+            photoWidth: tile * 1.9
+            headingHeight: Math.ceil(Tokens.fontHeading * 2.4)
+            sectionGap: Tokens.spaceXxl
+        }
+        FontMetrics { id: nameMetrics; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontSubtitle }
+        FontMetrics { id: labelMetrics; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontSmall }
+        FontMetrics { id: captionMetrics; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontCaption }
+
+        Flickable {
             id: grid
             objectName: "iconGrid"
             anchors.fill: parent
             anchors.margins: Tokens.spaceLg
-            model: root.visible ? root.model : null
+            property var model: root.visible ? root.model : null
+            readonly property int count: rows.count
+            readonly property real cellWidth: places.sections.length > 0 ? places.sections[places.sections.length - 1].w : 1
+            readonly property real cellHeight: places.sections.length > 0 ? places.sections[places.sections.length - 1].h : 1
             clip: true
             focus: true
-            currentIndex: model ? root.model.cursor : -1
-            highlightMoveDuration: 0
+            contentWidth: width
+            contentHeight: places.height
+            boundsBehavior: Flickable.StopAtBounds
+            property int currentIndex: model ? root.model.cursor : -1
+            property Item currentItem: null
+            WheelScroll { view: grid }
+            onContentYChanged: { grid.realise(); nameTip.dismiss(); gridReport.restart() }
+            onHeightChanged: { grid.realise(); gridReport.restart() }
+            onWidthChanged: { grid.realise(); gridReport.restart() }
+            onCountChanged: gridReport.restart()
+            onCurrentIndexChanged: {
+                positionViewAtIndex(currentIndex, ListView.Contain)
+                currentItem = tileOf(currentIndex)
+                gridReport.restart()
+            }
+            Connections {
+                target: places
+                function onSectionsChanged() { grid.realise(); gridReport.restart() }
+            }
+
+            // The parts of GridView's interface the rest of Gust relies on.
+            function indexAt(x, y) { return places.indexAt(x, y) }
+            function itemAtIndex(i) {
+                if (i < 0 || i >= count) return null
+                // A model that has just arrived is laid out a moment later.
+                const [first, last] = made()
+                if (i >= first && i <= last && rows.itemAtIndex(i) === null) realise()
+                return tileOf(i)
+            }
+            function tileOf(i) {
+                const slot = i >= 0 ? rows.itemAtIndex(i) : null
+                return slot ? slot.tile : null
+            }
+            /// The rows that should have a tile now.
+            function made() {
+                const spare = cellHeight * 2
+                return places.range(contentY - spare, contentY + height + spare)
+            }
+            /// The first row at least partly in view, though a heading may
+            /// be what is at the very top.
+            function firstRow() { return places.range(contentY, contentY + 1)[0] }
+            function positionViewAtBeginning() { contentY = 0; realise() }
+            function positionViewAtIndex(i, mode) {
+                if (i < 0 || i >= count) return
+                const place = places.rect(i)
+                const s = places.sectionOf(i)
+                // The first line brings its heading along.
+                const top = place.y === s.top && s.head >= 0 ? s.head : place.y
+                const bottom = place.y + place.height
+                let y = contentY
+                if (mode === ListView.Beginning) y = top
+                else if (mode === ListView.End) y = bottom - height
+                else if (mode === ListView.Center) y = (top + bottom - height) / 2
+                else if (top < y || bottom - top > height) y = top
+                else if (bottom > y + height) y = bottom - height
+                contentY = Math.max(0, Math.min(y, contentHeight - height))
+                realise()
+            }
+            /// Have tiles for what is in view, and two lines either side.
+            function realise() {
+                const [first, last] = made()
+                if (first < 0 || height <= 0) return
+                if (rows.contentY !== rows.originY + first) rows.contentY = rows.originY + first
+                rows.height = last - first + 1
+                rows.forceLayout()
+                // A new height alone waits for the next frame, and a caller
+                // may want the tile now; moving creates rows at once. Half a
+                // row changes nothing about which ones are in view.
+                if (rows.itemAtIndex(first) === null || rows.itemAtIndex(last) === null) {
+                    const y = rows.contentY
+                    rows.contentY = y - 0.5
+                    rows.contentY = y
+                }
+                currentItem = tileOf(currentIndex)
+            }
+
+            // Headings name the two kinds when a folder holds both.
+            Repeater {
+                model: { return places.sections.filter(s => s.head >= 0) }
+                delegate: Item {
+                    id: heading
+                    required property var modelData
+                    y: modelData.head
+                    width: grid.width
+                    height: places.headingHeight
+                    Rectangle {
+                        visible: heading.modelData.head > 0
+                        width: parent.width
+                        height: Tokens.borderWidth
+                        color: Tokens.line
+                    }
+                    Row {
+                        x: Tokens.spaceLg
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Tokens.spaceLg
+                        Text {
+                            objectName: "gridHeading"
+                            textFormat: Text.PlainText
+                            text: heading.modelData.kind === "folder" ? qsTr("Folders")
+                                : heading.modelData.kind === "photo" ? qsTr("Pictures") : qsTr("Files")
+                            color: Tokens.foreground
+                            font.family: Tokens.fontFamily
+                            font.pixelSize: Tokens.fontHeading
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: heading.modelData.to - heading.modelData.from
+                            color: Tokens.foregroundDim
+                            font.family: Tokens.fontFamily
+                            font.pixelSize: Tokens.fontSmall
+                        }
+                    }
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: (kind === "folder" ? qsTr("Folders") : qsTr("Files")) + " " + (modelData.to - modelData.from)
+                    readonly property string kind: modelData.kind
+                }
+            }
+        }
+
+        ListView {
+            id: rows
+            width: 1
+            interactive: false
+            model: grid.model
             // Recycle delegates so a huge folder cannot create one
             // QQuickItem per entry (see RowsView).
             reuseItems: true
-            cacheBuffer: Math.round((root.tileSize + Tokens.spaceXxl) * 4)
-            boundsBehavior: Flickable.StopAtBounds
-            keyNavigationEnabled: false
-            WheelScroll { view: grid }
-            onContentYChanged: { nameTip.dismiss(); gridReport.restart() }
-            onHeightChanged: gridReport.restart()
-            onWidthChanged: gridReport.restart()
-            onCellWidthChanged: gridReport.restart()
-            onCellHeightChanged: gridReport.restart()
-            onCountChanged: gridReport.restart()
-            onCurrentIndexChanged: gridReport.restart()
-
-            // Fixed cell geometry for every tile. Deriving the label height
-            // from the font rather than leaving it implicit keeps rows aligned
-            // — a taller selected tile used to push its row out of line.
-            FontMetrics {
-                id: labelMetrics
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSmall
-            }
-            readonly property real labelHeight: Math.ceil(labelMetrics.height) * 2
-            readonly property real tile: Math.max(1, Math.min(root.tileSize, width - Tokens.spaceXl))
-            cellWidth: tile + Tokens.spaceXl
-            cellHeight: tile + labelHeight + Tokens.spaceLg
-
+            cacheBuffer: 0
+            // Grid moves it; a new cursor row must not.
+            currentIndex: -1
+            highlightFollowsCurrentItem: false
+            onCountChanged: grid.realise()
             delegate: Item {
+                id: slot
+                width: 1
+                height: 1
+                readonly property Item tile: cell
+                ListView.onPooled: cell.visible = false
+                ListView.onReused: cell.visible = true
+
+            Item {
                 id: cell
+                parent: grid.contentItem
                 property bool iconShown: tileIcon.visible || thumb.status === Image.Ready
-                width: grid.cellWidth
-                height: grid.cellHeight
+                readonly property bool isCurrent: index === grid.currentIndex
+                readonly property string kind: { return places.kindOf(index) }
+                readonly property bool photo: kind === "photo"
+                readonly property bool big: kind === "folder"
+                readonly property rect place: { return places.rect(index) }
+                x: place.x
+                y: place.y
+                width: place.width
+                height: place.height
 
                 Rectangle {
                     anchors.fill: parent
                     anchors.margins: Tokens.spaceXs
                     color: isSelected
                            ? Tokens.withAlpha(Tokens.accent, 0.22)
-                           : (cell.GridView.isCurrentItem
+                           : (cell.isCurrent
                               ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.14))
                               : (hover.hovered ? Tokens.withAlpha(Tokens.foreground, 0.05) : "transparent"))
-                    border.width: (isSelected || cell.GridView.isCurrentItem)
-                                  ? Math.max(1, Tokens.borderWidth) : 0
-                    border.color: Tokens.accent
                     radius: Tokens.radius
 
                     HoverHandler {
@@ -190,32 +341,28 @@ FocusScope {
                         z: 5
                     }
 
-                    // Placeholder tile: real thumbnails arrive through the
-                    // sandboxed thumbnailer, never decoded in this process.
-                    Rectangle {
+                    // Real thumbnails arrive through the sandboxed
+                    // thumbnailer, never decoded in this process.
+                    Item {
                         id: preview
-                        width: Math.max(0, grid.tile - Tokens.spaceLg)
-                        height: width
+                        width: cell.photo ? parent.width : Math.max(0, Math.min(parent.width - Tokens.spaceLg, places.tile * 1.2))
+                        height: cell.photo ? parent.height : Math.round(places.tile * (cell.big ? 0.9 : 0.84))
                         anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.top: parent.top
-                        anchors.topMargin: Tokens.spaceSm
-                        // A thumbnail sits in a frame; a drawn icon is bare.
-                        readonly property bool bare: thumb.status !== Image.Ready
-                        color: bare ? "transparent" : Tokens.withAlpha(Tokens.foreground, 0.06)
-                        border.width: bare ? 0 : Tokens.borderWidth
-                        border.color: Tokens.outline
-                        radius: Tokens.radius
+                        y: cell.photo ? 0 : cell.big ? Tokens.spaceXl : Tokens.spaceLg
+                        clip: cell.photo
 
                         // The drawn icon (DESIGN §6.21) is what a tile shows
                         // until a thumbnail exists, and what it keeps forever
                         // for anything we will not preview.
                         FileIcon {
                             id: tileIcon
-                            anchors.centerIn: parent
-                            size: Math.round(parent.width * 0.62)
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottom: cell.photo ? undefined : parent.bottom
+                            anchors.verticalCenter: cell.photo ? parent.verticalCenter : undefined
+                            size: Math.round(Math.min(parent.width, places.tile * (cell.big ? 1.12 : 0.76)))
                             visible: thumb.status !== Image.Ready
                             look: Tokens.iconLook(iconKey)
-                            open: hover.hovered || isSelected || cell.GridView.isCurrentItem
+                            open: hover.hovered || isSelected || cell.isCurrent
                             opacity: clipMark === "cut" || isHidden ? 0.55 : 1
                         }
 
@@ -229,17 +376,17 @@ FocusScope {
                         GridThumbnail {
                             id: thumb
                             anchors.centerIn: parent
-                            inset: Tokens.borderWidth
+                            cover: cell.photo
                             source: thumbUrl
+                            opacity: clipMark === "cut" || isHidden ? 0.55 : 1
                         }
 
                         // Read-only, no access, mount point, link: square
                         // badges on the icon's bottom-right corner.
                         Row {
                             anchors.bottom: tileIcon.visible ? tileIcon.bottom : parent.bottom
-                            anchors.bottomMargin: -Tokens.spaceXs
                             anchors.right: tileIcon.visible ? tileIcon.right : parent.right
-                            anchors.rightMargin: -Tokens.spaceSm
+                            anchors.rightMargin: tileIcon.visible ? -Tokens.spaceSm : 0
                             spacing: Tokens.spaceXs
                             visible: emblems !== ""
                             Repeater {
@@ -247,10 +394,63 @@ FocusScope {
                                 delegate: Emblem {
                                     required property string modelData
                                     kind: modelData
-                                    size: Math.round(grid.tile * 0.24)
+                                    size: Math.round(places.tile * 0.24)
                                 }
                             }
                         }
+                    }
+
+                    // Thousands of plain file tiles pass through here, so what
+                    // only a picture or a folder needs is made only for them.
+                    Loader {
+                        id: photoParts
+                        anchors.fill: parent
+                        active: cell.photo
+                        sourceComponent: Item {
+                            // How wide the name's label is. Measured apart: a
+                            // Text whose width follows its own implicit width
+                            // goes round in circles once it elides.
+                            readonly property real nameWidth: Math.ceil(measure.advanceWidth)
+                            TextMetrics {
+                                id: measure
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.fontSmall
+                                text: name
+                            }
+                            // A picture still being read holds its place.
+                            Rectangle {
+                                anchors.fill: parent
+                                visible: thumb.status !== Image.Ready
+                                color: Tokens.withAlpha(Tokens.foreground, 0.05)
+                            }
+                            // It fills its tile, so what is chosen is framed
+                            // and named on top of it.
+                            Rectangle {
+                                anchors.fill: parent
+                                visible: isSelected || cell.isCurrent
+                                color: isSelected ? Tokens.withAlpha(Tokens.accent, 0.22) : "transparent"
+                                border.width: Tokens.borderWidth * (isSelected ? 4 : 2)
+                                border.color: isSelected ? Tokens.accent : Tokens.foreground
+                                radius: Tokens.radius
+                            }
+                            Rectangle {
+                                visible: fileName.visible
+                                x: fileName.x
+                                y: fileName.y
+                                width: fileName.width
+                                height: fileName.height
+                                color: Tokens.background
+                            }
+                        }
+                    }
+
+                    // Where the cursor is, without a box around it.
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: Tokens.borderWidth * 3
+                        visible: !cell.photo && (isSelected || cell.isCurrent)
+                        color: Tokens.accent
                     }
 
                     // Colour tags on the icon's top-left corner (§6.25).
@@ -258,22 +458,26 @@ FocusScope {
                         anchors.top: preview.top
                         anchors.left: preview.left
                         anchors.margins: Tokens.spaceXs
-                        dot: Math.max(Math.round(Tokens.fontBody * 0.6), Math.round(grid.tile * 0.09))
+                        dot: Math.max(Math.round(Tokens.fontBody * 0.6), Math.round(places.tile * 0.09))
                         keys: tagKeys
                         z: 2
                     }
 
                     Text {
                         textFormat: Text.PlainText
-                        anchors.top: preview.bottom
-                        anchors.topMargin: Tokens.spaceSm
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.leftMargin: Tokens.spaceXs
-                        anchors.rightMargin: Tokens.spaceXs
                         id: fileName
                         objectName: "fileName"
-                        height: grid.labelHeight
+                        z: 2
+                        visible: !cell.photo || hover.hovered || isSelected || cell.isCurrent
+                        x: cell.photo ? Tokens.borderWidth * 4 : Tokens.spaceSm
+                        y: cell.photo ? parent.height - height - x : preview.y + preview.height + Tokens.spaceMd
+                        width: cell.photo ? Math.min((photoParts.item ? photoParts.item.nameWidth : 0) + padding * 2 + 1, parent.width - x * 2)
+                                          : parent.width - x * 2
+                        // Two lines for a file; a folder has room beside it
+                        // for one, and its size below.
+                        height: cell.photo ? Math.ceil(labelMetrics.height) + Tokens.spaceSm * 2
+                              : cell.big ? Math.ceil(nameMetrics.height) : Math.ceil(labelMetrics.height) * 2
+                        padding: cell.photo ? Tokens.spaceSm : 0
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignTop
                         // Break long names after _ . - rather than mid-word.
@@ -281,11 +485,26 @@ FocusScope {
                         color: isHidden ? Tokens.foregroundDim
                                         : (isDir ? Tokens.foregroundBright : Tokens.foreground)
                         font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontSmall
+                        font.pixelSize: cell.big ? Tokens.fontSubtitle : Tokens.fontSmall
                         // Qt supports multi-line elision only at the end.
                         elide: Text.ElideRight
-                        maximumLineCount: 2
-                        wrapMode: Text.Wrap
+                        maximumLineCount: cell.big || cell.photo ? 1 : 2
+                        wrapMode: cell.big || cell.photo ? Text.NoWrap : Text.Wrap
+                    }
+                    Loader {
+                        active: cell.big
+                        x: fileName.x
+                        y: fileName.y + fileName.height
+                        width: fileName.width
+                        sourceComponent: Text {
+                            textFormat: Text.PlainText
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
+                            text: sizeText
+                            color: Tokens.foregroundDim
+                            font.family: Tokens.fontFamily
+                            font.pixelSize: Tokens.fontCaption
+                        }
                     }
 
                     // Copied / cut, on the tile's corner (Flea #169).
@@ -296,6 +515,7 @@ FocusScope {
                         anchors.right: parent.right
                         anchors.topMargin: Tokens.spaceXs
                         anchors.rightMargin: Tokens.spaceSm
+                        z: 2
                         text: clipMark === "cut" ? qsTr("cut") : qsTr("copied")
                         color: clipMark === "cut" ? Tokens.warn : Tokens.accent
                         font.family: Tokens.fontFamily
@@ -382,11 +602,12 @@ FocusScope {
 
                 Accessible.role: Accessible.ListItem
                 Accessible.name: name + (isDir ? ", folder" : ", file")
-                Accessible.selected: isSelected || cell.GridView.isCurrentItem
+                Accessible.selected: isSelected || cell.isCurrent
+            }
             }
         }
 
-        // Sibling of the GridView so it does not scroll with the content.
+        // Sibling of the Flickable so it does not scroll with the content.
         ScrollIndicator { target: grid }
 
         RubberBand {
@@ -401,6 +622,7 @@ FocusScope {
             cellWidth: grid.cellWidth
             cellHeight: grid.cellHeight
             columns: root.columns()
+            rangesIn: places.uniform ? null : places.rangesIn
         }
         EmptyState {
             id: emptyState

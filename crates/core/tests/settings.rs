@@ -13,6 +13,7 @@ fn defaults_are_the_safe_ones() {
     assert!(!s.show_hidden);
     assert!(s.folders_first);
     assert!(s.sidebar);
+    assert_eq!(s.view, gust_core::views::ViewMode::Grid);
     assert_eq!(s.density, Density::Normal);
     assert_eq!(s.renderer, RendererChoice::Auto);
 }
@@ -25,6 +26,7 @@ fn a_round_trip_keeps_every_value() {
         folders_first: false,
         sidebar: false,
         sidebar_width: 260,
+        view: gust_core::views::ViewMode::Columns,
         density: Density::Compact,
         renderer: RendererChoice::Software,
         restore_tabs: true,

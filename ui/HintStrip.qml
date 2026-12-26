@@ -1,11 +1,11 @@
 import QtQuick
 import com.gust.app
 
-// Compact hint strip. Shows the keys for the ACTIVE preset only — Vim hints
-// must never be presented as mandatory to a Standard-preset user.
+// Status strip: what the folder holds, what is selected, what just happened.
+// Keys are listed only where they are not the usual ones — in a dialog and in
+// an Open or Save window. The rest are in the menus, the tips and F1.
 Rectangle {
     id: root
-    property string preset: "standard"
     /// The folder's own status ("12 items"), bound to the model.
     property string status: ""
     property string searchNotice: ""
@@ -41,10 +41,10 @@ Rectangle {
     /// Replaces the preset's list where the general keys do not apply: in an
     /// Open or Save dialog Enter chooses, and half the list is not there.
     property var pickerKeys: []
+    readonly property var keys: root.dialog ? root.dialogKeys : root.pickerKeys
     /// The key labels shown now, for tests.
     readonly property string shownKeys: {
-        const m = root.dialog ? root.dialogKeys : hintRep.model
-        return m.map(x => x.k + " " + x.d).join(" · ")
+        return root.keys.map(x => x.k + " " + x.d).join(" · ")
     }
 
     readonly property string displayText:
@@ -90,27 +90,7 @@ Rectangle {
 
         Repeater {
             id: hintRep
-            model: root.dialog ? root.dialogKeys
-                : root.pickerKeys.length > 0 ? root.pickerKeys
-                : root.preset === "vim"
-                ? [
-                    { k: "j k", d: "move" },
-                    { k: "l", d: "open" },
-                    { k: "h", d: "up" },
-                    { k: "Space", d: "quick look" },
-                    { k: "/", d: "filter" },
-                    { k: ":", d: "commands" },
-                    { k: "?", d: "shortcuts" }
-                  ]
-                : [
-                    { k: "↑ ↓", d: "move" },
-                    { k: "Enter", d: "open" },
-                    { k: "Backspace", d: "up" },
-                    { k: "Space", d: "quick look" },
-                    { k: "/", d: "filter" },
-                    { k: ":", d: "commands" },
-                    { k: "F1", d: "shortcuts" }
-                  ]
+            model: root.keys
 
             delegate: Row {
                 spacing: Tokens.spaceSm
@@ -139,14 +119,14 @@ Rectangle {
     Text {
         textFormat: Text.PlainText
         id: statusText
-        anchors.right: parent.right
-        anchors.rightMargin: Tokens.rowPaddingX
+        // Beside keys it keeps to the right; alone it starts the line.
+        x: root.keys.length > 0 ? parent.width - width - Tokens.rowPaddingX : Tokens.rowPaddingX
         anchors.verticalCenter: parent.verticalCenter
         // A search limit matters more than a repeated query or key hints.
-        width: Math.min(implicitWidth, root.alertAction !== "" || root.showingSearchNotice
+        width: Math.min(implicitWidth, root.alertAction !== "" || root.showingSearchNotice || root.keys.length === 0
                         ? root.width - 2 * Tokens.rowPaddingX : Math.round(root.width * 0.66))
         elide: root.showingSearchNotice ? Text.ElideLeft : Text.ElideMiddle
-        horizontalAlignment: Text.AlignRight
+        horizontalAlignment: root.keys.length > 0 ? Text.AlignRight : Text.AlignLeft
         text: root.displayText
         // An alert is the one thing here the user must actually read.
         color: root.alert !== "" ? Tokens.danger : Tokens.foregroundDim
@@ -171,5 +151,5 @@ Rectangle {
     }
 
     Accessible.role: Accessible.StaticText
-    Accessible.name: "Keyboard hints and status: " + root.displayText
+    Accessible.name: "Status: " + root.displayText
 }

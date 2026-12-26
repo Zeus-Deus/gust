@@ -25,6 +25,8 @@ SortFilterProxyModel {
     property string empty_reason: ""
     property string empty_scope: ""
     property bool settled: true
+    property int lead_dirs: 0
+    property bool all_pictures: false
     property bool finding: false
     property bool find_pending: false
     property string find_notice: ""
@@ -237,6 +239,7 @@ SortFilterProxyModel {
     function drop_link_on_row(r) { note("drop_link_on_row", [r, fake.dragHold]); return "" }
     function band_begin(additive) { note("band_begin", [additive]) }
     function band_update(r1, r2, c1, c2, columns) { note("band_update", [r1, r2]) }
+    function band_rows(ranges) { note("band_rows", [ranges]) }
     function drag_count() { return 1 }
     function drag_preview(r, mode) { note("drag_preview", [r, mode]); return "" }
     function drag_drop_on_row(r, mode) { note("drag_drop_on_row", [r, mode]); return "" }

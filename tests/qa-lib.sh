@@ -152,7 +152,7 @@ launch_gust() {
   vm env HOME="$FIXTURE" XDG_DATA_HOME="$FIXTURE/.local/share" \
     XDG_CACHE_HOME="$FIXTURE/.cache" XDG_CONFIG_HOME="$FIXTURE/.config" \
     XDG_STATE_HOME="$FIXTURE/.local/state" GUST_OMARCHY_STATE="$REAL_STATE" \
-    GUST_QA_STATE="$snapshot" PATH="${QA_PATH_PREPEND:+$QA_PATH_PREPEND:}$PATH" \
+    GUST_QA_STATE="$snapshot" GUST_QA_VIEW=rows PATH="${QA_PATH_PREPEND:+$QA_PATH_PREPEND:}$PATH" \
     "${qa_launch_env[@]}" "$BIN" "$@"
 }
 

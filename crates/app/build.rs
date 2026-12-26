@@ -13,6 +13,7 @@ fn main() {
         "ui/QuickLook.qml",
         "ui/RowsView.qml",
         "ui/IconGridView.qml",
+        "ui/TileLayout.qml",
         "ui/GridThumbnail.qml",
         "ui/ColumnsView.qml",
         "ui/Sidebar.qml",

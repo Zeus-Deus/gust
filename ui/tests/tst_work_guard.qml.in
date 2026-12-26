@@ -189,6 +189,8 @@ TestCase {
         property bool defaultShowHidden: false
         function applySettings() {}
         function applyRememberedView() {}
+        property string defaultView: "grid"
+        function adoptView(view) {}
         function refreshPanes() {}
         property var job: null
         property string alertText: ""

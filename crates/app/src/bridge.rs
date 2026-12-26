@@ -55,6 +55,10 @@ pub mod qobject {
         /// Fixed personal Home root, independent of the folder being browsed.
         #[qproperty(QString, home_path)]
         #[qproperty(i32, count)]
+        /// Folders before the first file, or -1 when folders and files mix;
+        /// and whether every file is a picture (Grid's layout, §6.29).
+        #[qproperty(i32, lead_dirs)]
+        #[qproperty(bool, all_pictures)]
         #[qproperty(bool, settled)]
         #[qproperty(bool, show_hidden)]
         #[qproperty(QString, status)]
@@ -1028,6 +1032,10 @@ pub mod qobject {
         /// `cols` items per row (1 for Rows). Index = row * cols + col.
         #[qinvokable]
         fn band_update(self: Pin<&mut DirModel>, r1: i32, r2: i32, c1: i32, c2: i32, cols: i32);
+        /// The same for tiles of different sizes: the covered rows as
+        /// inclusive [from, to, from, to, …] pairs.
+        #[qinvokable]
+        fn band_rows(self: Pin<&mut DirModel>, ranges: &QVector_i32);
         /// What a key press means under a preset ("standard", "vim", "mac",
         /// "windows"): an action name, "tab-N", or "" when the window's own
         /// handler decides. One table drives this and the `?` key map.
@@ -1293,6 +1301,8 @@ pub struct DirModelRust {
     tab_disclosure_path: QString,
     home_path: QString,
     count: i32,
+    lead_dirs: i32,
+    all_pictures: bool,
     settled: bool,
     show_hidden: bool,
     status: QString,
@@ -1432,7 +1442,7 @@ pub struct DirModelRust {
     /// What was selected when the current rubber band started.
     band_base: Option<std::sync::Arc<crate::projection::BandBase>>,
     band_active: bool,
-    band_rectangle: Option<crate::projection::BandRect>,
+    band_rectangle: Option<Vec<crate::projection::BandRect>>,
     jump_rev: i32,
     jump_completion: QString,
     places_json: QString,
@@ -1766,6 +1776,8 @@ impl DirModelRust {
             tab_disclosure_path: QString::from(&frame.all.key.tab_path()),
             home_path: QString::from(&std::env::var("HOME").unwrap_or_default()),
             count: 0,
+            lead_dirs: 0,
+            all_pictures: false,
             settled: false,
             show_hidden: chooser_show_hidden().unwrap_or(false),
             status: QString::from("starting"),
@@ -2515,6 +2527,7 @@ impl qobject::DirModel {
             reuse,
             live: false,
             thumbnail_names: Vec::new(),
+            thumbnail_size: gust_thumbs::ThumbSize::Normal,
         });
     }
 
@@ -2585,6 +2598,7 @@ impl qobject::DirModel {
 
         let cancel = CancelToken::new();
         self.as_mut().rust_mut().thumb_cancel = cancel.clone();
+        let size = self.as_ref().frame.shape.thumbnail_size();
 
         let Some(thread) = self.as_ref().qt_thread_handle() else {
             self.as_mut().rust_mut().thumb_work.finish();
@@ -2610,7 +2624,7 @@ impl qobject::DirModel {
                         Self::publish_thumbnails(model, gen, listing, &publish_cancel, batch);
                     });
                 };
-                crate::thumbnails::run(&dir, want, &cancel, &publish);
+                crate::thumbnails::run(&dir, want, size, &cancel, &publish);
                 let mut detected = Vec::new();
                 for name in unknown {
                     if cancel.is_cancelled() {
@@ -2624,7 +2638,7 @@ impl qobject::DirModel {
                     }
                 }
                 if !detected.is_empty() {
-                    crate::thumbnails::run(&dir, detected, &cancel, &publish);
+                    crate::thumbnails::run(&dir, detected, size, &cancel, &publish);
                 }
                 let _ = thread.queue(move |mut model| {
                     if model.as_mut().rust_mut().thumb_work.finish() {
@@ -3672,7 +3686,7 @@ impl qobject::DirModel {
             "key_preset": st.key_preset_name(),
             "show_hidden": chooser_show_hidden().unwrap_or(st.show_hidden),
             "folders_first": st.folders_first,
-            "sidebar": st.sidebar, "sidebar_width": st.sidebar_width, "density": st.density_name(),
+            "sidebar": st.sidebar, "sidebar_width": st.sidebar_width, "view": st.view.as_str(), "density": st.density_name(),
             "renderer": st.renderer_name(), "restore_tabs": st.restore_tabs,
             "spacing": st.density.spacing(), "is_default": integration.is_default,
             "omarchy_keys": integration.omarchy_keys, "file_dialogs": integration.file_dialogs,
@@ -7183,6 +7197,7 @@ impl qobject::DirModel {
             sort: r.sort_spec(),
             reuse: false,
             live: true,
+            thumbnail_size: r.frame.shape.thumbnail_size(),
             thumbnail_names: r
                 .frame
                 .visible
@@ -9784,39 +9799,46 @@ impl qobject::DirModel {
         state.band_active = true;
         state.band_rectangle = None;
     }
-    fn band_update(mut self: Pin<&mut Self>, r1: i32, r2: i32, c1: i32, c2: i32, cols: i32) {
+    fn band_update(self: Pin<&mut Self>, r1: i32, r2: i32, c1: i32, c2: i32, cols: i32) {
+        let cols = cols.max(1) as usize;
+        self.submit_band(vec![crate::projection::BandRect {
+            lo: r1.min(r2).max(0) as usize,
+            hi: r1.max(r2).max(0) as usize,
+            left: c1.min(c2).clamp(0, cols as i32 - 1) as usize,
+            right: c1.max(c2).clamp(0, cols as i32 - 1) as usize,
+            cols,
+        }]);
+    }
+
+    fn band_rows(self: Pin<&mut Self>, ranges: &cxx_qt_lib::QVector<i32>) {
+        let ends: Vec<_> = ranges.iter().map(|&row| row.max(0) as usize).collect();
+        let rectangles = ends
+            .chunks_exact(2)
+            .map(|pair| crate::projection::BandRect {
+                lo: 0,
+                hi: 0,
+                left: pair[0].min(pair[1]),
+                right: pair[0].max(pair[1]),
+                cols: 1,
+            })
+            .collect();
+        self.submit_band(rectangles);
+    }
+
+    fn submit_band(mut self: Pin<&mut Self>, rectangles: Vec<crate::projection::BandRect>) {
         if !self.as_ref().band_active {
             return;
         }
-        if cols > 4096 {
+        let covered = rectangles.iter().try_fold(0usize, |total, r| {
+            total.checked_add((r.hi - r.lo + 1).checked_mul(r.right - r.left + 1)?)
+        });
+        if rectangles.iter().any(|r| r.cols > 4096) || covered.is_none_or(|n| n > 4096) {
             self.as_mut().set_status(QString::from(
                 "Selection rectangle is too large; narrow it and try again.",
             ));
             return;
         }
-        let cols = cols.max(1) as usize;
-        let (lo, hi) = (r1.min(r2).max(0) as usize, r1.max(r2).max(0) as usize);
-        let (left, right) = (
-            c1.min(c2).clamp(0, cols as i32 - 1) as usize,
-            c1.max(c2).clamp(0, cols as i32 - 1) as usize,
-        );
-        if (hi - lo + 1)
-            .checked_mul(right - left + 1)
-            .is_none_or(|n| n > 4096)
-        {
-            self.as_mut().set_status(QString::from(
-                "Selection rectangle is too large; narrow it and try again.",
-            ));
-            return;
-        }
-        let rectangle = crate::projection::BandRect {
-            lo,
-            hi,
-            left,
-            right,
-            cols,
-        };
-        if self.as_ref().band_rectangle == Some(rectangle) {
+        if self.as_ref().band_rectangle.as_ref() == Some(&rectangles) {
             return;
         }
         let Some(base) = self.as_ref().band_base.clone() else {
@@ -9830,10 +9852,10 @@ impl qobject::DirModel {
                 base,
                 all,
                 visible,
-                rectangle,
+                rectangles: rectangles.clone(),
             })
         {
-            self.as_mut().rust_mut().band_rectangle = Some(rectangle);
+            self.as_mut().rust_mut().band_rectangle = Some(rectangles);
         }
     }
 

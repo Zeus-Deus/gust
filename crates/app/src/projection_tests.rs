@@ -505,6 +505,7 @@ fn clone_frame_for_test(frame: &Frame) -> Frame {
         publication: frame.publication,
         marks_revision: frame.marks_revision,
         validated_thumbnail_count: frame.validated_thumbnail_count,
+        shape: frame.shape,
     }
 }
 #[test]
@@ -676,6 +677,7 @@ fn an_old_risky_reader_cannot_occupy_fresh_local_admission_for_the_same_pane() {
         reuse: false,
         live: false,
         thumbnail_names: Vec::new(),
+        thumbnail_size: gust_thumbs::ThumbSize::Normal,
     });
     let next = receive(&runtime);
     assert_eq!(next.all.key, LocationKey::local(&path));
@@ -904,6 +906,7 @@ fn same_generation_load_retires_candidate_and_completion_before_replacement_io()
             reuse: false,
             live: true,
             thumbnail_names: Vec::new(),
+            thumbnail_size: gust_thumbs::ThumbSize::Normal,
         });
         assert!(runtime.take(false).is_none());
         cleanup.wait_entered();
@@ -946,6 +949,7 @@ fn same_generation_load_cancels_running_projection_and_recovers() {
         reuse: false,
         live: true,
         thumbnail_names: Vec::new(),
+        thumbnail_size: gust_thumbs::ThumbSize::Normal,
     });
     checkpoint.release();
     let next = receive(&runtime);
@@ -1062,13 +1066,13 @@ fn trailing_band_replacements_preserve_running_events_and_toggle_barriers() {
         base: base.clone(),
         all: original.all.clone(),
         visible: original.visible.clone(),
-        rectangle: BandRect {
+        rectangles: vec![BandRect {
             lo: 0,
             hi,
             left: 0,
             right: 0,
             cols: 1,
-        },
+        }],
     };
     let r = |revision| {
         let mut r = request(1, "");
@@ -1428,6 +1432,7 @@ fn live_preflight_validates_full_source_stamp_before_frame_publication() {
         reuse: false,
         live: true,
         thumbnail_names: vec!["photo.png".into(), "removed.png".into()],
+        thumbnail_size: gust_thumbs::ThumbSize::Normal,
     };
     runtime.load(live());
     let next = receive(&runtime);
@@ -1615,6 +1620,7 @@ fn explicit_same_origin_load_still_supersedes_search_ticket() {
         reuse: false,
         live: false,
         thumbnail_names: Vec::new(),
+        thumbnail_size: gust_thumbs::ThumbSize::Normal,
     });
     assert!(!runtime.has_current_search(1));
     assert!(cancel.is_cancelled());
@@ -1842,4 +1848,84 @@ fn newest_chooser_filter_supersedes_a_held_completion() {
     assert_eq!(next.visible.len(), 2_000);
     install(&runtime, &mut current, next);
     wait_retired(&runtime);
+}
+
+fn shape_of(rows: &[(&str, bool)]) -> Shape {
+    let mut snapshot = DirectorySnapshot::empty(LocationKey::local("/shape"), 1);
+    snapshot.entries = rows
+        .iter()
+        .map(|(name, dir)| {
+            let kind = if *dir {
+                gust_core::entry::EntryKind::Dir
+            } else {
+                gust_core::entry::EntryKind::File
+            };
+            Entry::new(OsString::from(*name), kind)
+        })
+        .collect();
+    let entries = Entries::new(snapshot, 1);
+    let visible: Vec<_> = (0..rows.len()).collect();
+    Shape::of(&entries, &visible, &|| false).unwrap()
+}
+#[test]
+fn shape_counts_leading_folders_and_recognises_a_picture_folder() {
+    let (d, f) = (true, false);
+    let photos = [("Trip", d), ("a.jpg", f), ("b.PNG", f), ("c.webp", f)];
+    assert_eq!(
+        shape_of(&photos),
+        Shape {
+            lead_dirs: 1,
+            pictures: true
+        }
+    );
+    // One document, a video or too few pictures: ordinary tiles.
+    assert!(!shape_of(&[("a.jpg", f), ("b.jpg", f), ("c.jpg", f), ("x.pdf", f)]).pictures);
+    assert!(!shape_of(&[("a.jpg", f), ("b.jpg", f), ("c.mp4", f)]).pictures);
+    assert!(!shape_of(&[("a.jpg", f), ("b.jpg", f)]).pictures);
+    assert!(!shape_of(&[("Trip", d)]).pictures);
+    // Folders among files (folders-first off, a reversed sort, a search).
+    let mixed = shape_of(&[("a.jpg", f), ("Trip", d), ("b.jpg", f), ("c.jpg", f)]);
+    assert_eq!((mixed.lead_dirs, mixed.pictures), (-1, false));
+    assert_eq!(shape_of(&[]), Shape::default());
+    assert_eq!(
+        shape_of(&photos).thumbnail_size(),
+        gust_thumbs::ThumbSize::XLarge
+    );
+}
+#[test]
+fn a_band_over_tiles_of_different_sizes_selects_exactly_those_rows() {
+    let original = frame(40);
+    let run = |from: usize, to: usize| BandRect {
+        lo: 0,
+        hi: 0,
+        left: from,
+        right: to,
+        cols: to + 1,
+    };
+    let mut retired = Retirement::default();
+    let mut wanted = request(1, "");
+    wanted.selection_revision = 1;
+    let picked = prepare(
+        &original,
+        original.all.clone(),
+        &wanted,
+        Some(&Gesture::Band {
+            base: Arc::new(BandBase { selection: None }),
+            all: original.all.clone(),
+            visible: original.visible.clone(),
+            rectangles: vec![run(2, 3), run(9, 9), run(38, 45)],
+        }),
+        None,
+        &mut retired,
+        &|| false,
+    )
+    .unwrap();
+    let rows: Vec<_> = (0..40)
+        .filter(|&row| {
+            picked
+                .selection
+                .contains(&original.all[original.visible[row]].name)
+        })
+        .collect();
+    assert_eq!(rows, [2, 3, 9, 38, 39]);
 }

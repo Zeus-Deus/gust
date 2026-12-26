@@ -409,6 +409,109 @@ Item {
             verify(!tip.visible, "the old name cannot follow the reused delegate")
         }
 
+        // --- Grid: big folders, then files, or a mosaic of pictures --------
+        function gridOf(folders, files, pictures, opts) {
+            const s = setup(views()[1], 0, 0, Object.assign({ width: 900, height: 600 }, opts || {}))
+            const rows = makeRows(folders + files, "a")
+            for (let i = 0; i < folders; i++) rows.setProperty(i, "isDir", true)
+            s.fake.lead_dirs = folders
+            s.fake.all_pictures = pictures
+            s.fake.publish(rows, 0, 0, ({}))
+            settle(s.list)
+            return s
+        }
+        function headings(s) {
+            const out = []
+            function walk(item) {
+                if (item.objectName === "gridHeading") out.push(item.text)
+                for (const child of item.children) walk(child)
+            }
+            walk(s.list.contentItem)
+            return out
+        }
+        function test_grid_puts_big_folders_above_file_tiles() {
+            const s = gridOf(4, 30, false)
+            compare(headings(s), ["Folders", "Files"])
+            const folder = s.list.itemAtIndex(3), file = s.list.itemAtIndex(4)
+            verify(folder.width > file.width && folder.y < file.y)
+            verify(folder.height !== file.height)
+            // A tile is exactly where the view says it is.
+            for (const i of [0, 3, 4, 20]) {
+                const it = s.list.itemAtIndex(i)
+                compare(s.list.indexAt(it.x + it.width / 2, it.y + it.height / 2), i)
+            }
+            // One kind needs no name, nor do folders among the files.
+            s.fake.lead_dirs = 0
+            tryVerify(() => headings(s).length === 0)
+            compare(s.list.itemAtIndex(0).width, s.list.itemAtIndex(4).width)
+        }
+        function test_grid_mosaic_fills_its_tiles_and_names_the_chosen_one() {
+            const s = gridOf(0, 30, true)
+            compare(headings(s), [])
+            const large = s.list.itemAtIndex(0), small = s.list.itemAtIndex(1), wide = s.list.itemAtIndex(2)
+            fuzzyCompare(large.width, small.width * 2, 1)
+            fuzzyCompare(large.height, small.height * 2, 1)
+            fuzzyCompare(wide.width, small.width * 2, 1)
+            verify(findChild(large, "fileName").visible, "the cursor's picture is named")
+            verify(!findChild(small, "fileName").visible)
+            mouseMove(small, small.width / 2, small.height / 2)
+            tryVerify(() => findChild(small, "fileName").visible)
+        }
+        function test_grid_arrows_cross_from_folders_to_files() {
+            const s = gridOf(7, 40, false)
+            const v = s.view, at = i => s.list.itemAtIndex(i)
+            const below = v.neighbour(1, 1, false)
+            verify(at(below).y > at(1).y)
+            const last = v.neighbour(6, 1, false)
+            verify(last >= 7, "from the last folders into the files")
+            verify(v.neighbour(last, -1, false) < 7, "and back")
+            compare(v.neighbour(0, -1, false), 0)
+            verify(v.neighbour(0, 1, true) >= 7, "a page goes further than a line")
+        }
+        function test_grid_heading_comes_along_with_the_first_line() {
+            const s = gridOf(12, 300, false)
+            s.fake.cursor = 200
+            verify(s.list.contentY > 0 && onScreen(s.list, 200))
+            s.fake.cursor = 0
+            compare(s.list.contentY, 0, "back at the top, not just below the heading")
+        }
+        function test_grid_band_across_sections_names_each_row() {
+            const s = gridOf(4, 30, false)
+            const folder = s.list.itemAtIndex(3)
+            // From the empty space right of the last folder, down and left.
+            mousePress(s.list, folder.x + folder.width + 20, folder.y + folder.height / 2, Qt.LeftButton)
+            verify(s.view.bandActive)
+            const file = s.list.itemAtIndex(5)
+            const y = file.y + file.height / 2
+            mouseMove(s.list, folder.x + folder.width / 2, y - 30, -1, Qt.LeftButton)
+            mouseMove(s.list, 10, y, -1, Qt.LeftButton)
+            const calls = namedCalls(s.fake, "band_rows")
+            verify(calls.length > 0)
+            const ranges = calls[calls.length - 1][1], rows = []
+            for (let k = 0; k < ranges.length; k += 2)
+                for (let i = ranges[k]; i <= ranges[k + 1]; i++) rows.push(i)
+            compare(rows.slice(0, 5), [0, 1, 2, 3, 4], "folders and the files under them")
+            compare(namedCalls(s.fake, "band_update"), [])
+            mouseRelease(s.list, 10, y, Qt.LeftButton)
+        }
+        function test_grid_makes_only_the_tiles_in_reach() {
+            const s = gridOf(500, 5000, true)
+            const made = () => {
+                let n = 0
+                for (let i = 0; i < s.list.count; i++) if (s.list.tileOf(i)) n++
+                return n
+            }
+            verify(made() < 200, made())
+            s.list.positionViewAtIndex(5400, ListView.Center)
+            settle(s.list)
+            verify(onScreen(s.list, 5400))
+            verify(made() < 200, made())
+            // Tiles left behind are put away, not left drawn on the surface.
+            compare(s.list.tileOf(0), null)
+            const shown = s.list.contentItem.children.filter(c => c.visible && c.place !== undefined)
+            for (const tile of shown) verify(tile.y + tile.height > s.list.contentY - s.list.height)
+        }
+
         function test_grid_uses_two_measured_lines() {
             const s = setup(views()[1], 12, 0)
             const label = findChild(s.list.itemAtIndex(0), "fileName")
@@ -482,7 +585,8 @@ Item {
             s.view.emptyAction.connect(a => actions.push(a))
             function click(action) {
                 tryVerify(() => button.visible && button.width > 0)
-                waitForPolish(s.view)
+                // The message is laid out below the view, not by it.
+                waitForPolish(top.Window.window)
                 mouseClick(button)
                 compare(actions.pop(), action)
             }

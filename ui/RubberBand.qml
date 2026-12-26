@@ -19,6 +19,9 @@ MouseArea {
     property real cellHeight: 1
     property int columns: 1
     property real leadingGutter: 0
+    /// For items of different sizes: (x1, y1, x2, y2) in content coordinates
+    /// to the rows touched, as [from, to, …]. Null when all are one size.
+    property var rangesIn: null
 
     readonly property bool active: dragging
     property bool dragging: false
@@ -56,6 +59,12 @@ MouseArea {
     }
 
     function updateSelection(now) {
+        if (rangesIn) {
+            model.band_rows(rangesIn(Math.min(startContent.x, now.x), Math.min(startContent.y, now.y),
+                                     Math.max(startContent.x, now.x), Math.max(startContent.y, now.y)))
+            band.bandChanged()
+            return
+        }
         const r1 = Math.floor(Math.min(startContent.y, now.y) / cellHeight)
         const r2 = Math.floor(Math.max(startContent.y, now.y) / cellHeight)
         const c1 = Math.floor(Math.min(startContent.x, now.x) / cellWidth)

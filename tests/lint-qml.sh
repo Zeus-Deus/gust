@@ -182,6 +182,19 @@ else
 fi
 
 echo
+echo "== every QML file ships =="
+# A file build.rs does not list loads in the tests, which read ui/ directly,
+# and leaves the built app without a window.
+UNLISTED=0
+for f in "$UI"/*.qml; do
+  if ! grep -qF "\"ui/$(basename "$f")\"" "$UI/../crates/app/build.rs"; then
+    echo "    not in crates/app/build.rs: ui/$(basename "$f")"
+    UNLISTED=1; FAIL=1
+  fi
+done
+[[ "$UNLISTED" == 0 ]] && echo "  ok: build.rs lists every file"
+
+echo
 if [[ "$FAIL" == 0 ]]; then
   echo "QML lint: PASS"
 else
