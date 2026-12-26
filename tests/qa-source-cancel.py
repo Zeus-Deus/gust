@@ -333,9 +333,12 @@ def exercise(binary, out, flags):
         time.sleep(0.7)
         navigate(home / "Documents")
         for mode in ["grid", "columns", "rows"]:
+            if mode != "columns" and state().get("view") == "columns":
+                key("F4")
+                wait(lambda: state().get("view") != "columns", "Browse closes")
             run(["wtype", ":"])
             wait(lambda: state().get("paletteOpen"), "view palette")
-            run(["wtype", "View: " + mode])
+            run(["wtype", "View: " + ("browse" if mode == "columns" else mode)])
             time.sleep(0.2)
             key("Return")
             wait(lambda mode=mode: state().get("view") == mode, "view switch")

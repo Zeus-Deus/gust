@@ -72,9 +72,9 @@ def main():
     columns = (source / "ui/ColumnsView.qml").read_text()
     pane = (source / "ui/Pane.qml").read_text()
     window = (source / "ui/Main.qml").read_text()
-    current = block(columns[columns.index("// Current column."):], "onClicked:")
-    parent = block(columns[columns.index("id: pMouse"):], "onClicked:")
-    peek = block(columns[columns.index("id: kMouse"):], "onClicked:")
+    current = block(columns[columns.index("// The folder you are in."):], "onClicked:")
+    # FolderPreview says which entry was clicked; Browse decides.
+    peek = "onClicked: { const entry = modelData\n" + block(columns, "onChosen:").split("{", 1)[1]
     forward_lines = pane[pane.index("ColumnsView {"):].splitlines()
     forward = next(line.split(":", 1)[1].strip() for line in forward_lines if "onSelectionTouched:" in line)
     left = pane_selection_handler(window, left=True)
@@ -82,7 +82,7 @@ def main():
     names = ["paneTabs", "paneModel", "paneViewMode", "refreshPanes", "refreshPaneTabCount", "refreshActiveModel", "refreshTabLabels", "focusPane"]
     functions = "\n".join(block(window, "function " + name + "(") for name in names)
     replacements = {
-        "@CURRENT_CLICK@": current, "@PARENT_CLICK@": parent, "@PEEK_CLICK@": peek,
+        "@CURRENT_CLICK@": current, "@PEEK_CLICK@": peek,
         "@PANE_FORWARD@": forward, "@MAIN_LEFT_HANDLER@": left[left.index("{") + 1 : -1],
         "@MAIN_RIGHT_HANDLER@": right[right.index("{") + 1 : -1], "@FUNCTIONS@": functions,
     }

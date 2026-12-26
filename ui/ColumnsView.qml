@@ -1,12 +1,19 @@
 import QtQuick
 import com.gust.app
 
-// Columns — parents stay visible, with a preview pane at the right.
-// Selecting a file PREVIEWS it; it never launches automatically.
+// Browse — the folder you are in as a narrow list, and beside it what the
+// chosen entry holds: a folder's contents, or a file's picture, text and
+// facts (DESIGN §6.30). Choosing an entry PREVIEWS it; nothing is launched.
 FocusScope {
     id: root
     required property var model
     readonly property bool bandActive: columnBand.pressed
+    /// Width the list was dragged to; 0 is the theme's own width.
+    property real columnWidth: 0
+    signal columnDragged(real width, bool done)
+    signal columnReset()
+    /// A previewed folder is drawn as tiles or as rows, as it would open.
+    property bool tiles: false
     signal activated(int row)
     signal emptyAction(string action)
     function emptyActionPoint() { return emptyState.actionPoint() }
@@ -38,25 +45,19 @@ FocusScope {
     /// A plain click selects the row as well as moving the cursor. A folder
     /// dialog answers with the selection, so there a click has to be a choice.
     property bool clickSelects: false
-    /// Where to click each folder or file shown in the parent and preview
-    /// columns, keyed by its raw path token, in window coordinates, with the
+    /// Where to click each folder or file shown in the preview, keyed by its raw path token, in window coordinates, with the
     /// revision of the response that drew them (qa). Only delegates that
     /// exist and are on screen; null while this view is hidden.
     function columnsPreviewPoints() {
         const s = root.side
         if (!root.visible || !s) return null
-        const out = { revision: s.revision || "", parent: {}, peek: {} }
-        for (const [key, view, names] of [["parent", parentList, s.parent ? s.parent.names : []],
-                                          ["peek", peekList, s.peek && s.peek.kind === "dir" ? s.peek.names : []]]) {
-            if (!view.visible) continue
-            for (let i = 0; i < Math.min(view.count, names.length); i++) {
-                const it = view.itemAtIndex(i)
-                if (!it || !it.modelData || !it.modelData.token) continue
-                const c = it.mapToItem(view, it.width / 2, it.height / 2)
-                if (c.y < 0 || c.y >= view.height) continue
-                const g = it.mapToItem(null, it.width / 2, it.height / 2)
-                out[key][it.modelData.token] = [Math.round(g.x), Math.round(g.y)]
-            }
+        const out = { revision: s.revision || "", peek: {} }
+        if (!folder.visible) return out
+        for (const { entry, item } of folder.shown()) {
+            const c = item.mapToItem(folder, item.width / 2, item.height / 2)
+            if (c.y < 0 || c.y >= folder.height) continue
+            const g = item.mapToItem(null, item.width / 2, item.height / 2)
+            out.peek[entry.token] = [Math.round(g.x), Math.round(g.y)]
         }
         return out
     }
@@ -92,7 +93,7 @@ FocusScope {
     // Keep the viewport on the same files after a sort, filter or live update.
     ViewportAnchor { view: list }
 
-    // Parent and preview columns, filled on a worker (see request_columns).
+    // What the preview shows, filled on a worker (see request_columns).
     readonly property var side: {
         const s = root.model ? root.model.columns_side : ""
         if (!s) return null
@@ -120,8 +121,8 @@ FocusScope {
     /// How far the list is scrolled, in pixels (qa).
     function scrollTop() { return Math.round(list.contentY - list.originY) }
     function scrollbarMetrics() {
-        return { current: currentScroll.geometry(), parent: parentScroll.geometry(),
-                 preview: peekList.visible ? peekScroll.geometry() : textScroll.geometry() }
+        return { current: currentScroll.geometry(),
+                 preview: folder.visible ? folder.scrollGeometry() : textScroll.geometry() }
     }
     function bandGutterX() { return list.mapToItem(null, Tokens.spaceXs / 2, 0).x }
     /// What each of the first rows shows for an icon (qa).
@@ -166,142 +167,63 @@ FocusScope {
         Row {
             anchors.fill: parent
 
-            // Parent column: where we came from, kept in view.
-            Rectangle {
-                id: parentCol
-                // Keep the current folder usable in narrow tiled and split windows.
-                width: parent.width >= Tokens.fontBody * 40 ? Math.round(parent.width * 0.26) : 0
-                visible: width > 0
-                height: parent.height
-                color: Tokens.backgroundDark
-
-                // The folder above, with this one marked. Click a sibling to
-                // go there — the column is navigation, not a label.
-                ListView {
-                    id: parentList
-                    WheelScroll { view: parentList }
-                    objectName: "columnsParent"
-                    anchors.fill: parent
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    model: root.side && root.side.parent ? root.side.parent.names : []
-                    // The path bar already names this folder. A heading here
-                    // would push every row out of line with the columns
-                    // beside it, so there is one only when reading failed.
-                    header: Text {
-                        textFormat: Text.PlainText
-                        readonly property string failure: root.side && root.side.parent
-                                                          ? root.side.parent.error || "" : ""
-                        width: parentList.width
-                        height: failure === "" ? 0 : Tokens.controlHeight
-                        visible: failure !== ""
-                        verticalAlignment: Text.AlignVCenter
-                        leftPadding: Tokens.rowPaddingX
-                        rightPadding: Tokens.rowPaddingX
-                        text: failure
-                        color: Tokens.foregroundDim
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontCaption
-                        elide: Text.ElideRight
-                    }
-                    delegate: Rectangle {
-                        required property var modelData
-                        width: parentList.width
-                        height: Tokens.rowHeight
-                        color: modelData.cur
-                               ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.14))
-                               : pMouse.containsMouse ? Tokens.withAlpha(Tokens.foreground, 0.06) : "transparent"
-                        // Same drawn icons as the main list. These rows
-                        // carry only a name and a folder bit, so the look
-                        // comes from the name (no metadata, no emblems).
-                        FileIcon {
-                            id: pIcon
-                            x: Tokens.rowPaddingX
-                            anchors.verticalCenter: parent.verticalCenter
-                            size: Math.round(Tokens.rowHeight * 0.6)
-                            look: Tokens.iconLook(modelData.d ? "d:" + root.side.parent.path + "/" + modelData.n
-                                                              : "f:" + modelData.n.toLowerCase())
-                        }
-                        Text {
-                            textFormat: Text.PlainText
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: pIcon.right
-                            anchors.leftMargin: Tokens.spaceLg
-                            anchors.right: pIconChevron.left
-                            anchors.rightMargin: Tokens.spaceLg
-                            text: modelData.n
-                            color: modelData.cur ? Tokens.foregroundBright
-                                   : modelData.d ? Tokens.foreground : Tokens.foregroundDim
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
-                            elide: Text.ElideMiddle
-                        }
-                        Text {
-                            id: pIconChevron
-                            textFormat: Text.PlainText
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.right: parent.right
-                            anchors.rightMargin: Tokens.spaceLg
-                            text: modelData.d ? "›" : ""
-                            color: Tokens.foregroundDim
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontBody
-                        }
-                        MouseArea {
-                            id: pMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: modelData.d ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: {
-                                const side = root.side
-                                root.selectionTouched()
-                                if (!modelData.d || modelData.cur || !side) return
-                                // The folder's own byte token, never its label
-                                // joined to a path. The revision names the
-                                // response that drew this row, so a column
-                                // left over from another cursor row or folder
-                                // is refused rather than followed (§2.2.1).
-                                root.model.columns_navigate(modelData.token, side.revision)
-                            }
-                        }
-                    }
-                    footer: Text {
-                        textFormat: Text.PlainText
-                        visible: root.side && root.side.parent && root.side.parent.more > 0
-                        width: parentList.width
-                        leftPadding: Tokens.rowPaddingX
-                        text: root.side && root.side.parent ? qsTr("and %1 more").arg(root.side.parent.more) : ""
-                        color: Tokens.foregroundDim
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontCaption
-                    }
-                }
-
-                Rectangle {
-                    anchors.right: parent.right
-                    width: Tokens.borderWidth
-                    height: parent.height
-                    color: Tokens.line
-                }
-                ScrollIndicator {
-                    id: parentScroll
-                    target: parentList
-                    onOffsetChanged: root.scrollObserved()
-                }
-            }
-
-            // Current column.
+            // The folder you are in.
             Rectangle {
                 id: currentCol
+                readonly property real ownWidth: Math.round(240 * Tokens.spacingScale)
+                readonly property real most: parent.width * 0.45
+                // Too narrow for both: the list, which is what opens things.
                 width: parent.width < Tokens.fontBody * 25 ? parent.width
-                       : Math.round((parent.width - parentCol.width) / 2)
+                       : Math.round(Math.max(Math.min(ownWidth * 0.7, most), Math.min(root.columnWidth || ownWidth, most)))
                 height: parent.height
-                color: Tokens.background
+                color: Tokens.withAlpha(Tokens.foreground, 0.02)
+
+                // Names the list, so the preview beside it is never taken
+                // for the place you are in.
+                Item {
+                    id: columnHead
+                    width: parent.width
+                    height: Math.round(Tokens.controlHeight * 1.3)
+                    Text {
+                        id: columnTitle
+                        objectName: "browseTitle"
+                        textFormat: Text.PlainText
+                        anchors.left: parent.left
+                        anchors.leftMargin: Tokens.rowPaddingX
+                        anchors.right: columnCount.left
+                        anchors.rightMargin: Tokens.spaceLg
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: {
+                            const m = root.model
+                            if (!m) return ""
+                            if (m.location === m.home_path) return qsTr("Home")
+                            const shown = m.location_display || m.location || ""
+                            return shown.slice(shown.lastIndexOf("/") + 1) || shown
+                        }
+                        color: Tokens.foregroundBright
+                        font.family: Tokens.fontFamily
+                        font.pixelSize: Tokens.fontSubtitle
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideMiddle
+                    }
+                    Text {
+                        id: columnCount
+                        textFormat: Text.PlainText
+                        anchors.right: parent.right
+                        anchors.rightMargin: Tokens.rowPaddingX
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: list.count
+                        color: Tokens.foregroundDim
+                        font.family: Tokens.fontFamily
+                        font.pixelSize: Tokens.fontSmall
+                    }
+                }
 
                 ListView {
                     id: list
                     objectName: "columnsList"
                     anchors.fill: parent
+                    anchors.topMargin: columnHead.height
                     model: root.visible ? root.model : null
                     reuseItems: true
                     clip: true
@@ -317,14 +239,22 @@ FocusScope {
                     onCurrentIndexChanged: colsReport.restart()
 
                     delegate: Rectangle {
-                        property bool iconShown: colIcon.visible
+                        property bool iconShown: colIcon.visible || colThumb.visible
+                        /// What the preview shows until its own render is in.
+                        readonly property string smallPicture: isDir ? "" : thumbUrl
                         x: Tokens.spaceXs
                         width: list.width - x
                         height: Tokens.rowHeight
-                        color: isSelected ? Tokens.withAlpha(Tokens.selectedBackground, Tokens.selectedAlpha)
-                               : ListView.isCurrentItem
-                               ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.14))
-                               : "transparent"
+                        color: isSelected ? Tokens.withAlpha(Tokens.accent, 0.22)
+                               : ListView.isCurrentItem ? Tokens.withAlpha(Tokens.accent, 0.14)
+                               : rowHover.hovered ? Tokens.withAlpha(Tokens.foreground, 0.05) : "transparent"
+
+                        Rectangle {
+                            width: Tokens.borderWidth * 3
+                            height: parent.height
+                            visible: parent.ListView.isCurrentItem
+                            color: Tokens.accent
+                        }
 
                         // The folder a held drag would land in (DESIGN §6.1).
                         Rectangle {
@@ -338,6 +268,7 @@ FocusScope {
                         }
 
                         HoverHandler {
+                            id: rowHover
                             onHoveredChanged: nameTip.hover(fileName, hovered && !root.dragActive)
                         }
                         Row {
@@ -346,12 +277,28 @@ FocusScope {
                             anchors.rightMargin: Tokens.spaceLg
                             spacing: Tokens.spaceLg
 
-                            FileIcon {
-                                id: colIcon
+                            // A picture is its own icon, once it is rendered.
+                            Item {
+                                id: colArt
                                 anchors.verticalCenter: parent.verticalCenter
-                                size: Math.round(Tokens.rowHeight * 0.7)
-                                look: Tokens.iconLook(iconKey)
+                                width: Math.round(Tokens.rowHeight * 0.8)
+                                height: Math.round(Tokens.rowHeight * 0.7)
+                                clip: colThumb.visible
                                 opacity: clipMark === "cut" || isHidden ? 0.55 : 1
+                                FileIcon {
+                                    id: colIcon
+                                    anchors.centerIn: parent
+                                    size: parent.height
+                                    visible: !colThumb.visible
+                                    look: Tokens.iconLook(iconKey)
+                                }
+                                GridThumbnail {
+                                    id: colThumb
+                                    anchors.centerIn: parent
+                                    cover: true
+                                    decode: 128
+                                    source: isDir ? "" : thumbUrl
+                                }
                             }
 
                             Text {
@@ -368,23 +315,28 @@ FocusScope {
                                 font.pixelSize: Tokens.fontBody
                                 elide: Text.ElideMiddle
                                 width: Math.max(0, parent.width - chevron.width - Tokens.spaceLg
-                                                - (colIcon.visible ? colIcon.width + Tokens.spaceLg : 0))
+                                                - colArt.width - Tokens.spaceLg)
                             }
                             Text {
                                 textFormat: Text.PlainText
                                 id: chevron
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: isDir ? "›" : ""
-                                color: Tokens.foregroundDim
+                                color: rowMouse.overChevron ? Tokens.accent : Tokens.foregroundDim
                                 font.family: Tokens.fontFamily
                                 font.pixelSize: Tokens.fontBody
                             }
                         }
 
                         MouseArea {
+                            id: rowMouse
                             anchors.fill: parent
                             acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                             preventStealing: true
+                            hoverEnabled: true
+                            /// Over a folder's arrow, which goes in at once.
+                            readonly property bool overChevron: isDir && containsMouse
+                                && mouseX >= width - chevron.width - Tokens.spaceLg * 2
                             property point pressPos: Qt.point(0, 0)
                             property bool armed: false
                             onPressed: (mouse) => {
@@ -445,7 +397,11 @@ FocusScope {
                                     root.model.sel_toggle(index)
                                 else if (mouse.modifiers & Qt.ShiftModifier)
                                     root.model.sel_range_to(index)
-                                else if (root.clickSelects)
+                                else if (overChevron) {
+                                    root.selectionTouched()
+                                    root.activated(index)
+                                    return
+                                } else if (root.clickSelects)
                                     root.model.sel_only(index)
                                 else {
                                     root.model.sel_clear()
@@ -495,15 +451,24 @@ FocusScope {
                 }
             }
 
-            // Preview column: a folder's first entries, or a file's kind,
-            // size and (for text) its first lines — from a bounded read on
-            // a worker. Nothing is decoded here and nothing is run.
+            // The chosen entry, from bounded reads on a worker. Nothing is
+            // decoded here and nothing is run.
             Rectangle {
-                width: parent.width - parentCol.width - currentCol.width
+                id: preview
+                width: parent.width - currentCol.width
                 visible: width > 0
                 height: parent.height
                 color: Tokens.backgroundDark
                 readonly property var peek: root.side ? root.side.peek : null
+                /// `peek` when it is a folder. One value, not a flag beside
+                /// it: the two would change one after the other.
+                readonly property var dir: peek && peek.kind === "dir" ? peek : null
+                readonly property bool isFolder: dir !== null
+                /// Several chosen: one entry's contents would be misleading.
+                readonly property bool many: {
+                    const words = root.model ? root.model.selection_text : ""
+                    return !!words && root.model.sel_count() > 1
+                }
                 /// The picture for THIS file: one still on its way for the
                 /// file before it carries another token and is not shown.
                 readonly property var picture: {
@@ -514,181 +479,313 @@ FocusScope {
                         return p.token === peek.token && p.image ? p : null
                     } catch (e) { return null }
                 }
+                /// Likewise the folder's thumbnails.
+                readonly property var thumbs: {
+                    const json = root.model ? root.model.columns_thumbs || "" : ""
+                    if (json === "" || !dir) return ({})
+                    try {
+                        const p = JSON.parse(json)
+                        return p.token === dir.token ? p.urls : ({})
+                    } catch (e) { return ({}) }
+                }
+                function open() {
+                    root.selectionTouched()
+                    if (preview.isFolder) root.model.columns_navigate(peek.token, root.side.revision)
+                    else if (root.model) root.activated(root.model.cursor)
+                }
 
-                Column {
+                Item {
                     id: prevHead
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: Tokens.spaceXl
-                    spacing: Tokens.spaceSm
-                    Text {
-                        textFormat: Text.PlainText
-                        width: parent.width
-                        text: parent.parent.peek ? parent.parent.peek.name : ""
-                        color: Tokens.foregroundBright
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontSubtitle
-                        wrapMode: Text.Wrap
-                    }
-                    Text {
-                        textFormat: Text.PlainText
-                        width: parent.width
-                        readonly property var p: parent.parent.peek
-                        text: !p ? qsTr("Nothing selected")
-                              : p.kind === "dir"
-                                ? (p.error !== "" ? p.error
-                                   : (p.names.length + p.more) === 0 ? qsTr("Empty folder")
-                                   : (p.names.length + p.more === 1 ? qsTr("Folder · 1 item")
-                                                      : qsTr("Folder · %1 items").arg(p.names.length + p.more)))
-                              : [p.kindWords, p.sizeText, p.mode].filter(x => x).join("  ·  ")
-                        color: Tokens.foregroundDim
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontSmall
-                        wrapMode: Text.Wrap
+                    anchors.margins: Tokens.spaceXxl
+                    height: headWords.height + Tokens.spaceXl
+                    Column {
+                        id: headWords
+                        anchors.left: parent.left
+                        anchors.right: openButton.visible ? openButton.left : parent.right
+                        anchors.rightMargin: openButton.visible ? Tokens.spaceXl : 0
+                        spacing: Tokens.spaceSm
+                        // Says what this side is, beside a list that names
+                        // where you are.
+                        Row {
+                            spacing: Tokens.spaceMd
+                            Glyph {
+                                visible: drawn
+                                name: "preview"
+                                size: Tokens.fontSubtitle
+                                color: Tokens.foregroundDim
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Text {
+                                objectName: "browseEyebrow"
+                                textFormat: Text.PlainText
+                                text: preview.many ? qsTr("Selection") : qsTr("Preview")
+                                color: Tokens.foregroundDim
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.fontSmall
+                            }
+                        }
+                        Text {
+                            objectName: "browseName"
+                            textFormat: Text.PlainText
+                            width: parent.width
+                            text: preview.many ? root.model.selection_text
+                                : preview.peek ? preview.peek.name : qsTr("Nothing selected")
+                            color: Tokens.foregroundBright
+                            font.family: Tokens.fontFamily
+                            font.pixelSize: Math.round(Tokens.fontHeading * 1.25)
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideMiddle
+                            maximumLineCount: 2
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            width: parent.width
+                            readonly property var p: preview.peek
+                            readonly property int held: preview.dir ? preview.dir.names.length + preview.dir.more : 0
+                            visible: text !== ""
+                            text: !p || preview.many ? ""
+                                : p.kind !== "dir" ? [p.kindWords, p.sizeText].filter(x => x).join("  ·  ")
+                                : p.error !== "" ? p.error
+                                : held === 0 ? qsTr("Empty folder")
+                                : held === 1 ? qsTr("1 item") : qsTr("%1 items").arg(held)
+                            color: Tokens.foregroundDim
+                            font.family: Tokens.fontFamily
+                            font.pixelSize: Tokens.fontSmall
+                            wrapMode: Text.Wrap
+                        }
                     }
                     Rectangle {
+                        id: openButton
+                        objectName: "browseOpen"
+                        visible: !!preview.peek && !preview.many && parent.width > Tokens.fontBody * 16
+                        anchors.right: parent.right
+                        anchors.verticalCenter: headWords.verticalCenter
+                        width: openWords.implicitWidth + Tokens.rowPaddingX * 2
+                        height: Tokens.controlHeight
+                        radius: Tokens.radius
+                        color: openMouse.containsMouse ? Tokens.accent : Tokens.foreground
+                        Text {
+                            id: openWords
+                            textFormat: Text.PlainText
+                            anchors.centerIn: parent
+                            text: qsTr("Open")
+                            color: Tokens.background
+                            font.family: Tokens.fontFamily
+                            font.pixelSize: Tokens.fontBody
+                            font.weight: Font.DemiBold
+                        }
+                        MouseArea {
+                            id: openMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: preview.open()
+                        }
+                        Accessible.role: Accessible.Button
+                        Accessible.name: preview.peek ? qsTr("Open %1").arg(preview.peek.name) : qsTr("Open")
+                        Accessible.onPressAction: preview.open()
+                    }
+                    Rectangle {
+                        anchors.bottom: parent.bottom
                         width: parent.width
                         height: Tokens.borderWidth
                         color: Tokens.line
                     }
                 }
 
-                // Folder: its entries (click one to go straight there).
-                ListView {
-                    id: peekList
-                    WheelScroll { view: peekList }
-                    objectName: "columnsPeek"
-                    visible: parent.peek && parent.peek.kind === "dir"
+                // Folder: its entries. One click goes there.
+                FolderPreview {
+                    id: folder
+                    visible: preview.isFolder && !preview.many
                     anchors.top: prevHead.bottom
-                    anchors.topMargin: Tokens.spaceSm
+                    anchors.topMargin: Tokens.spaceLg
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    model: visible ? parent.peek.names : []
-                    delegate: Rectangle {
-                        required property var modelData
-                        width: peekList.width
-                        height: Tokens.rowHeight
-                        color: kMouse.containsMouse ? Tokens.withAlpha(Tokens.foreground, 0.06) : "transparent"
-                        FileIcon {
-                            id: kIcon
-                            x: Tokens.rowPaddingX
-                            anchors.verticalCenter: parent.verticalCenter
-                            size: Math.round(Tokens.rowHeight * 0.6)
-                            look: Tokens.iconLook(modelData.d ? "d:" + root.side.peek.path + "/" + modelData.n
-                                                              : "f:" + modelData.n.toLowerCase())
-                        }
-                        Text {
+                    anchors.leftMargin: Tokens.spaceLg
+                    names: preview.dir ? preview.dir.names : []
+                    more: preview.dir ? preview.dir.more : 0
+                    dirs: preview.dir ? preview.dir.dirs || 0 : 0
+                    pictures: !!preview.dir && preview.dir.pictures === true
+                    path: preview.dir ? preview.dir.path : ""
+                    urls: preview.thumbs
+                    tiles: root.tiles
+                    onScrollObserved: root.scrollObserved()
+                    onChosen: (entry) => {
+                        const side = root.side
+                        root.selectionTouched()
+                        if (!side || !side.peek) return
+                        // The entry's own byte token, never its label joined
+                        // to a path. The revision names the response that
+                        // drew it, so a preview left over from another cursor
+                        // row or folder is refused, not followed (§2.2.1).
+                        if (entry.d) root.model.columns_navigate(entry.token, side.revision)
+                        else root.model.columns_reveal(entry.token, side.revision)
+                    }
+                }
+
+                // File: what it says about itself, under its picture or text.
+                Grid {
+                    id: facts
+                    objectName: "browseFacts"
+                    readonly property var rows_: {
+                        const p = preview.peek
+                        if (!p || p.kind !== "file" || preview.many) return []
+                        const folderPath = p.path.slice(0, p.path.lastIndexOf("/")) || "/"
+                        return [[qsTr("Kind"), p.kindWords], [qsTr("Size"), p.sizeText],
+                                [qsTr("Modified"), p.modified > 0
+                                 ? new Date(p.modified * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat) : ""],
+                                [qsTr("Permissions"), p.mode], [qsTr("Location"), folderPath]].filter(r => r[1])
+                    }
+                    // The picture comes first: short windows leave this out.
+                    visible: rows_.length > 0 && preview.height > Tokens.rowHeight * 16
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.margins: Tokens.spaceXxl
+                    columns: 2
+                    columnSpacing: Tokens.spaceXl
+                    rowSpacing: Tokens.spaceMd
+                    readonly property real nameWidth: Math.round(Tokens.fontSmall * 8)
+                    Repeater {
+                        model: facts.rows_.length * 2
+                        delegate: Text {
+                            required property int index
+                            readonly property var fact: facts.rows_[Math.floor(index / 2)] || ["", ""]
                             textFormat: Text.PlainText
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: kIcon.right
-                            anchors.leftMargin: Tokens.spaceLg
-                            anchors.right: kIconChevron.left
-                            anchors.rightMargin: Tokens.spaceLg
-                            text: modelData.n
-                            color: modelData.d ? Tokens.foreground : Tokens.foregroundDim
+                            width: index % 2 === 0 ? facts.nameWidth
+                                                   : Math.max(0, facts.width - facts.nameWidth - facts.columnSpacing)
+                            text: fact[index % 2]
+                            color: index % 2 === 0 ? Tokens.foregroundDim : Tokens.foreground
                             font.family: Tokens.fontFamily
                             font.pixelSize: Tokens.fontSmall
                             elide: Text.ElideMiddle
                         }
-                        Text {
-                            id: kIconChevron
-                            textFormat: Text.PlainText
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.right: parent.right
-                            anchors.rightMargin: Tokens.spaceLg
-                            text: modelData.d ? "›" : ""
-                            color: Tokens.foregroundDim
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontBody
-                        }
-                        MouseArea {
-                            id: kMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            onClicked: {
-                                const side = root.side
-                                root.selectionTouched()
-                                if (!side || !side.peek) return
-                                // A folder opens; a file opens the folder that
-                                // holds it. Tokens and revision as above.
-                                root.model.columns_navigate(modelData.d ? modelData.token : side.peek.token,
-                                                            side.revision)
-                            }
-                        }
                     }
                 }
-                ScrollIndicator {
-                    id: peekScroll
-                    target: peekList
-                    onOffsetChanged: root.scrollObserved()
-                }
-
-                // File: its picture, PDF page or video frame, from the same
-                // sandboxed render Quick Look uses. Never enlarged.
-                Image {
-                    id: peekImage
-                    objectName: "columnsPeekImage"
-                    visible: parent.picture !== null
+                Item {
+                    id: fileArea
+                    visible: !!preview.peek && preview.peek.kind === "file" && !preview.many
                     anchors.top: prevHead.bottom
-                    anchors.topMargin: Tokens.spaceXl
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    readonly property real room: Math.max(1, parent.width - Tokens.spaceXl * 2)
-                    readonly property real tall: Math.max(1, parent.height - y - Tokens.spaceXl)
-                    readonly property real fit: implicitWidth > 0 && implicitHeight > 0
-                        ? Math.min(1, room / implicitWidth, tall / implicitHeight) : 0
-                    width: implicitWidth * fit
-                    height: implicitHeight * fit
-                    source: visible ? "file://" + parent.picture.image : ""
-                    fillMode: Image.PreserveAspectFit
-                    asynchronous: true
-                    cache: false
-                    smooth: true
-                    mipmap: true
-                    Accessible.role: Accessible.Graphic
-                    Accessible.name: qsTr("Preview")
-                }
-
-                // File: first lines of text, or why there is no preview.
-                Flickable {
-                    id: peekTextScroll
-                    visible: parent.peek && parent.peek.kind === "file" && !peekImage.visible
-                    anchors.top: prevHead.bottom
-                    anchors.topMargin: Tokens.spaceSm
+                    anchors.bottom: facts.visible ? facts.top : parent.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    anchors.leftMargin: Tokens.spaceXl
-                    anchors.rightMargin: Tokens.spaceXl
-                    clip: true
-                    contentHeight: peekText.implicitHeight
-                    boundsBehavior: Flickable.StopAtBounds
-                    Text {
-                        id: peekText
+                    anchors.margins: Tokens.spaceXxl
+
+                    // Its picture, PDF page or video frame, from the same
+                    // sandboxed render Quick Look uses. Never enlarged.
+                    Image {
+                        id: peekImage
+                        objectName: "columnsPeekImage"
+                        visible: preview.picture !== null && fileArea.visible
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        readonly property real fit: implicitWidth > 0 && implicitHeight > 0
+                            ? Math.min(1, Math.max(1, parent.width) / implicitWidth,
+                                       Math.max(1, parent.height) / implicitHeight) : 0
+                        width: implicitWidth * fit
+                        height: implicitHeight * fit
+                        source: preview.picture !== null ? "file://" + preview.picture.image : ""
+                        fillMode: Image.PreserveAspectFit
+                        asynchronous: true
+                        cache: false
+                        smooth: true
+                        mipmap: true
+                        Accessible.role: Accessible.Graphic
+                        Accessible.name: qsTr("Preview")
+                    }
+
+                    // A large render takes a moment the first time. The list
+                    // already has this file's thumbnail: show that meanwhile,
+                    // at the size the picture will have.
+                    Image {
+                        id: standIn
+                        objectName: "browseStandIn"
+                        visible: status === Image.Ready && peekImage.status !== Image.Ready
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        readonly property real longest: Math.max(implicitWidth, implicitHeight)
+                        // Smaller than the box it was rendered for, it is the
+                        // whole picture and is not enlarged either.
+                        readonly property real fit: longest <= 0 ? 0
+                            : Math.min(longest === 128 || longest === 512 ? 1024 / longest : 1,
+                                       Math.max(1, parent.width) / implicitWidth,
+                                       Math.max(1, parent.height) / implicitHeight)
+                        width: implicitWidth * fit
+                        height: implicitHeight * fit
+                        source: fileArea.visible && !fileArea.hasText && list.currentItem
+                                ? list.currentItem.smallPicture || "" : ""
+                        asynchronous: true
+                        sourceSize.width: 512
+                        sourceSize.height: 512
+                        smooth: true
+                    }
+
+                    readonly property bool hasText: !!preview.peek && !!preview.peek.lines && preview.peek.lines.length > 0
+                    // Its first lines, if it is text.
+                    Flickable {
+                        id: peekTextScroll
+                        visible: fileArea.hasText && !peekImage.visible
+                        anchors.fill: parent
+                        clip: true
+                        contentHeight: peekText.implicitHeight
+                        boundsBehavior: Flickable.StopAtBounds
+                        Text {
+                            id: peekText
+                            width: parent.width
+                            text: fileArea.hasText ? preview.peek.lines.join("\n") : ""
+                            color: Tokens.foreground
+                            font.family: Tokens.monoFamily
+                            font.pixelSize: Tokens.fontSmall
+                            textFormat: Text.PlainText
+                            wrapMode: Text.NoWrap
+                        }
+                    }
+                    ScrollIndicator {
+                        id: textScroll
+                        target: peekTextScroll
+                        onOffsetChanged: root.scrollObserved()
+                    }
+                    // Otherwise its icon, and why there is no preview.
+                    Column {
+                        visible: !fileArea.hasText && !standIn.visible && peekImage.status !== Image.Ready
+                        anchors.centerIn: parent
                         width: parent.width
-                        readonly property var p: parent.parent.peek
-                        text: !p || p.kind !== "file" ? ""
-                              : p.lines && p.lines.length > 0 ? p.lines.join("\n")
-                              : p.noPreview
-                        color: p && p.lines && p.lines.length > 0 ? Tokens.foreground : Tokens.foregroundDim
-                        font.family: Tokens.monoFamily
-                        font.pixelSize: Tokens.fontCaption
-                        textFormat: Text.PlainText
-                        wrapMode: p && p.lines && p.lines.length > 0 ? Text.NoWrap : Text.Wrap
+                        spacing: Tokens.spaceXl
+                        FileIcon {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            size: Math.min(Math.round(Tokens.rowHeight * 4), fileArea.height * 0.6)
+                            look: preview.peek && preview.peek.kind === "file"
+                                  ? Tokens.iconLook("f:" + preview.peek.name.toLowerCase()) : ""
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                            text: preview.peek && preview.peek.noPreview || ""
+                            color: Tokens.foregroundDim
+                            font.family: Tokens.fontFamily
+                            font.pixelSize: Tokens.fontSmall
+                        }
                     }
                 }
-                ScrollIndicator {
-                    id: textScroll
-                    target: peekTextScroll
-                    onOffsetChanged: root.scrollObserved()
-                }
             }
+        }
+        EdgeGrip {
+            objectName: "browseGrip"
+            visible: preview.visible
+            column: currentCol
+            // Over the column's edge, not in its Row, which would place it.
+            anchors.right: undefined
+            x: currentCol.width - width
+            onDragged: (width, done) => root.columnDragged(width, done)
+            onDoubleClicked: root.columnReset()
         }
     }
 
     Accessible.role: Accessible.List
-    Accessible.name: "File list, columns view with preview"
+    Accessible.name: "File list with preview"
 }

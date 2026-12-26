@@ -238,44 +238,12 @@ FocusScope {
             // Headings name the two kinds when a folder holds both.
             Repeater {
                 model: { return places.sections.filter(s => s.head >= 0) }
-                delegate: Item {
-                    id: heading
+                delegate: TileHeading {
                     required property var modelData
+                    section: modelData
                     y: modelData.head
                     width: grid.width
                     height: places.headingHeight
-                    Rectangle {
-                        visible: heading.modelData.head > 0
-                        width: parent.width
-                        height: Tokens.borderWidth
-                        color: Tokens.line
-                    }
-                    Row {
-                        x: Tokens.spaceLg
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Tokens.spaceLg
-                        Text {
-                            objectName: "gridHeading"
-                            textFormat: Text.PlainText
-                            text: heading.modelData.kind === "folder" ? qsTr("Folders")
-                                : heading.modelData.kind === "photo" ? qsTr("Pictures") : qsTr("Files")
-                            color: Tokens.foreground
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontHeading
-                            font.weight: Font.DemiBold
-                        }
-                        Text {
-                            textFormat: Text.PlainText
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: heading.modelData.to - heading.modelData.from
-                            color: Tokens.foregroundDim
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
-                        }
-                    }
-                    Accessible.role: Accessible.Heading
-                    Accessible.name: (kind === "folder" ? qsTr("Folders") : qsTr("Files")) + " " + (modelData.to - modelData.from)
-                    readonly property string kind: modelData.kind
                 }
             }
         }

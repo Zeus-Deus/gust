@@ -283,6 +283,24 @@ pub struct Shape {
 impl Shape {
     /// Fewer pictures than this read better as ordinary tiles.
     const MOSAIC_MIN: usize = 3;
+    /// Whether files of these thumbnail types make a mosaic.
+    pub fn is_mosaic(files: impl Iterator<Item = Option<&'static str>>) -> bool {
+        let mut count = 0;
+        for mime in files {
+            if !mime.is_some_and(|m| m.starts_with("image/")) {
+                return false;
+            }
+            count += 1;
+        }
+        count >= Self::MOSAIC_MIN
+    }
+    pub fn size_for(pictures: bool) -> gust_thumbs::ThumbSize {
+        if pictures {
+            gust_thumbs::ThumbSize::XLarge
+        } else {
+            gust_thumbs::ThumbSize::Normal
+        }
+    }
     fn of(
         entries: &Entries,
         visible: &[usize],
@@ -310,11 +328,7 @@ impl Shape {
         })
     }
     pub fn thumbnail_size(self) -> gust_thumbs::ThumbSize {
-        if self.pictures {
-            gust_thumbs::ThumbSize::XLarge
-        } else {
-            gust_thumbs::ThumbSize::Normal
-        }
+        Self::size_for(self.pictures)
     }
 }
 impl Frame {

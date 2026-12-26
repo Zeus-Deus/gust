@@ -44,8 +44,8 @@ pub enum RendererChoice {
     Gpu,
 }
 
-/// Wider than any sidebar is useful; a larger saved value is a broken one.
-pub const MAX_SIDEBAR_WIDTH: u32 = 1000;
+/// Wider than any side column is useful; a larger saved value is a broken one.
+pub const MAX_COLUMN_WIDTH: u32 = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -58,6 +58,10 @@ pub struct Settings {
     pub sidebar: bool,
     /// Width the sidebar was dragged to, in pixels; 0 follows the theme.
     pub sidebar_width: u32,
+    /// Browse, the file column with a preview beside it, was left open.
+    pub browse: bool,
+    /// Width its column was dragged to, as `sidebar_width`.
+    pub browse_width: u32,
     pub density: Density,
     /// Takes effect at the next start: the renderer is chosen before Qt.
     pub renderer: RendererChoice,
@@ -75,6 +79,8 @@ impl Default for Settings {
             view: ViewMode::Grid,
             sidebar: true,
             sidebar_width: 0,
+            browse: false,
+            browse_width: 0,
             density: Density::Normal,
             renderer: RendererChoice::Auto,
             restore_tabs: false,
@@ -130,13 +136,25 @@ impl Settings {
                     }
                 }
                 "view" => {
-                    if let Some(view) = ViewMode::parse(v) {
-                        s.view = view
+                    // Browse is a switch of its own, not a way to open.
+                    match ViewMode::parse(v) {
+                        Some(view) if view != ViewMode::Columns => s.view = view,
+                        _ => {}
                     }
                 }
                 "sidebar_width" => {
-                    if let Some(w) = v.parse().ok().filter(|w| *w <= MAX_SIDEBAR_WIDTH) {
+                    if let Some(w) = v.parse().ok().filter(|w| *w <= MAX_COLUMN_WIDTH) {
                         s.sidebar_width = w
+                    }
+                }
+                "browse" => {
+                    if let Ok(b) = v.parse() {
+                        s.browse = b
+                    }
+                }
+                "browse_width" => {
+                    if let Some(w) = v.parse().ok().filter(|w| *w <= MAX_COLUMN_WIDTH) {
+                        s.browse_width = w
                     }
                 }
                 "density" => match v {
@@ -177,6 +195,8 @@ impl Settings {
                 | "view"
                 | "sidebar"
                 | "sidebar_width"
+                | "browse"
+                | "browse_width"
                 | "density"
                 | "renderer"
                 | "restore_tabs"
@@ -195,7 +215,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         format!(
             "# Gust settings. Edited from Settings in the command palette (:settings).\n\
-             key_preset = \"{}\"\nshow_hidden = {}\nfolders_first = {}\nview = \"{}\"\nsidebar = {}\nsidebar_width = {}\ndensity = \"{}\"\nrenderer = \"{}\"\nrestore_tabs = {}\n",
+             key_preset = \"{}\"\nshow_hidden = {}\nfolders_first = {}\nview = \"{}\"\nsidebar = {}\nsidebar_width = {}\nbrowse = {}\nbrowse_width = {}\ndensity = \"{}\"\nrenderer = \"{}\"\nrestore_tabs = {}\n",
             match self.key_preset {
                 KeyPreset::Standard => "standard",
                 KeyPreset::Vim => "vim",
@@ -207,6 +227,8 @@ impl Settings {
             self.view.as_str(),
             self.sidebar,
             self.sidebar_width,
+            self.browse,
+            self.browse_width,
             match self.density {
                 Density::Compact => "compact",
                 Density::Normal => "normal",

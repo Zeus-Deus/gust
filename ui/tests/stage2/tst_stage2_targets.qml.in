@@ -71,6 +71,10 @@ Item {
         property int activeTab: 0
         property var paneTab: [0, -1]
         property var tabViews: ["rows"]
+        property string paneALook: "grid"
+        property string shownLook: "grid"
+        property bool browse: false
+        property string defaultView: "grid"
         property var dirModel: null
         property string alertText: ""
         property var dumps: []

@@ -91,6 +91,9 @@ pub mod qobject {
         /// The picture for the Columns preview pane, as JSON
         /// {"token":..,"image":..,"video":..}, or "" (DESIGN §6.9.1).
         #[qproperty(QString, columns_visual)]
+        /// Thumbnails for the folder Browse previews, as they are rendered:
+        /// JSON {token: the folder's, urls: {entry token: file URL}}.
+        #[qproperty(QString, columns_thumbs)]
         #[qproperty(QString, template_items)]
         #[qproperty(QString, peek_visual)]
         /// Facts for the tracked Quick Look file, filled on a worker.
@@ -270,7 +273,8 @@ pub mod qobject {
         fn trash_restore(self: Pin<&mut DirModel>, token: &QString) -> QString;
         #[qsignal]
         fn trash_restore_done(self: Pin<&mut DirModel>, label: QString, message: QString);
-        /// Columns view: fill `columns_side` for the cursor row, on a worker.
+        /// Browse: fill `columns_side` with what the cursor row is, on a
+        /// worker: a folder's first entries, or a file's facts and text.
         #[qinvokable]
         fn request_columns(self: Pin<&mut DirModel>);
         /// Settings as JSON, plus whether Gust is the default file manager.
@@ -775,6 +779,10 @@ pub mod qobject {
         fn navigate_token(self: Pin<&mut DirModel>, token: &QString);
         #[qinvokable]
         fn columns_navigate(self: Pin<&mut DirModel>, token: &QString, revision: &QString) -> bool;
+        /// The same for a file shown in the preview: open the folder it is
+        /// in, with the cursor on it.
+        #[qinvokable]
+        fn columns_reveal(self: Pin<&mut DirModel>, token: &QString, revision: &QString) -> bool;
         #[qinvokable]
         fn published_row(self: &DirModel, old: i32) -> i32;
         #[qsignal]
@@ -1263,6 +1271,7 @@ pub struct DirModelRust {
     empty_scope: QString,
     columns_side: QString,
     columns_visual: QString,
+    columns_thumbs: QString,
     columns_visual_cancel: CancelToken,
     columns_gen: u64,
     template_items: QString,
@@ -1787,6 +1796,7 @@ impl DirModelRust {
             empty_scope: QString::default(),
             columns_side: QString::from(""),
             columns_visual: QString::from(""),
+            columns_thumbs: QString::from(""),
             columns_visual_cancel: CancelToken::new(),
             columns_gen: 0,
             template_items: QString::from("[]"),
@@ -2311,6 +2321,10 @@ fn open_refusal_reason(refusal: gust_core::open::OpenRefusal) -> String {
         other => other.to_string(),
     }
 }
+
+/// Entries Browse shows of the folder under the cursor. A glance: the rest is
+/// one click away.
+const PREVIEW_ENTRIES: usize = 60;
 
 impl qobject::DirModel {
     /// The Qt thread handle, or None before the object is fully constructed.
@@ -3491,47 +3505,137 @@ impl qobject::DirModel {
         let Some(thread) = self.as_ref().qt_thread_handle() else {
             return;
         };
-        std::thread::Builder::new().name("gust-columns".into()).spawn(move||{
-            let token=|path:&Path|LocationKey::local(path).to_token();
-            let mut tokens=std::collections::HashSet::new();
-            let mut names=|dir:&Path,cap,mark:Option<&std::ffi::OsStr>|{
-                let bounded=gust_core::columns::list_names_bounded(dir,cap,hidden,std::time::Duration::from_secs(2));
-                let rows:Vec<_>=bounded.names.iter().map(|(name,is_dir)|{let child=token(&dir.join(name));tokens.insert(child.clone());
-                    serde_json::json!({"n":gust_core::location::escape_for_display(name),"d":is_dir,"cur":mark.is_some_and(|m|m==name),"token":child})}).collect();
-                serde_json::json!({"names":rows,"more":bounded.more,"error":bounded.error.unwrap_or_default()})
+        let work = move || {
+            let token = |path: &Path| LocationKey::local(path).to_token();
+            let shown = |name: &std::ffi::OsStr| gust_core::location::escape_for_display(name);
+            let mut tokens = std::collections::HashSet::new();
+            // What to render for a previewed folder once its names are shown.
+            let mut wanted = Vec::new();
+            let mut size = gust_thumbs::ThumbSize::Normal;
+            let path = cursor.as_ref().map(|(name, _)| here.join(name));
+            let mut peek = match (&cursor, &path) {
+                (Some((_, true)), Some(path)) => {
+                    let listed = gust_core::columns::list_names_bounded(
+                        path,
+                        PREVIEW_ENTRIES,
+                        hidden,
+                        std::time::Duration::from_secs(2),
+                    );
+                    let files = listed.names.iter().filter(|(_, is_dir)| !is_dir);
+                    let mimes: Vec<_> = files
+                        .map(|(name, _)| (name.clone(), gust_core::mime::thumbnail_mime(name)))
+                        .collect();
+                    let pictures =
+                        crate::projection::Shape::is_mosaic(mimes.iter().map(|(_, mime)| *mime));
+                    size = crate::projection::Shape::size_for(pictures);
+                    let names: Vec<_> = listed
+                        .names
+                        .iter()
+                        .map(|(name, is_dir)| {
+                            let child = token(&path.join(name));
+                            tokens.insert(child.clone());
+                            serde_json::json!({"n": shown(name), "d": is_dir, "token": child})
+                        })
+                        .collect();
+                    let dirs = listed.names.len() - mimes.len();
+                    wanted = mimes
+                        .into_iter()
+                        .filter_map(|(name, mime)| Some((name, mime?)))
+                        .collect();
+                    serde_json::json!({
+                        "kind": "dir", "names": names, "more": listed.more, "dirs": dirs,
+                        "pictures": pictures, "error": listed.error.unwrap_or_default(),
+                    })
+                }
+                (Some(_), Some(path)) if gust_core::stall::needs_probe(path) => serde_json::json!({
+                    "kind": "file", "kindWords": "", "sizeText": "", "lines": [],
+                    "noPreview": "Previews are off on network places",
+                }),
+                (Some(_), Some(path)) => {
+                    let peek = gust_core::peek::peek(path);
+                    let modified = path
+                        .symlink_metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_secs());
+                    serde_json::json!({
+                        "kind": "file", "kindWords": peek.kind_words,
+                        "sizeText": human_size(peek.size), "mode": peek.mode_line,
+                        "modified": modified,
+                        "lines": peek.text.into_iter().take(40).collect::<Vec<_>>(),
+                        "noPreview": peek.no_preview_reason.unwrap_or_default(),
+                    })
+                }
+                _ => serde_json::Value::Null,
             };
-            let parent=match(here.parent(),here.file_name()){
-                (Some(dir),Some(me))=>{let mut value=names(dir,200,Some(me));value["path"]=serde_json::json!(gust_core::location::escape_for_display(dir.as_os_str()));value["token"]=serde_json::json!(token(dir));value},
-                _=>serde_json::Value::Null,
-            };
-            let peek=match &cursor {
-                Some((name,true))=>{let path=here.join(name);let mut value=names(&path,60,None);value["kind"]=serde_json::json!("dir");value["name"]=serde_json::json!(gust_core::location::escape_for_display(name));value["token"]=serde_json::json!(token(&path));value["path"]=serde_json::json!(gust_core::location::escape_for_display(path.as_os_str()));value},
-                Some((name,false))=>{let path=here.join(name);let mut value=if gust_core::stall::needs_probe(&path){serde_json::json!({"kindWords":"","sizeText":"","lines":[],"noPreview":"Previews are off on network places"})}else{
-                    let peek=gust_core::peek::peek(&path);serde_json::json!({"kindWords":peek.kind_words,"sizeText":human_size(peek.size),"mode":peek.mode_line,"lines":peek.text.into_iter().take(40).collect::<Vec<_>>(),"noPreview":peek.no_preview_reason.unwrap_or_default()})};
-                    value["kind"]=serde_json::json!("file");value["name"]=serde_json::json!(gust_core::location::escape_for_display(name));value["token"]=serde_json::json!(token(&path));value["path"]=serde_json::json!(gust_core::location::escape_for_display(path.as_os_str()));value},
-                None=>serde_json::Value::Null,
-            };
-            let picture=cursor.as_ref().filter(|(_,is_dir)|!is_dir).map(|(name,_)|here.join(name));
-            for value in [&parent,&peek]{if let Some(token)=value["token"].as_str(){tokens.insert(token.to_string());}}
-            let revision=format!("{listing}:{display_revision}:{gen}");
-            let json=serde_json::json!({"parent":parent,"peek":peek,"revision":revision}).to_string();
-            let _=thread.queue(move|mut model|{
-                let same_cursor=model.as_ref().entry_at(model.as_ref().cursor).map(|e|&e.name)==cursor.as_ref().map(|(name,_)|name);
-                if model.as_ref().columns_gen==gen && model.as_ref().frame.display_revision==display_revision && same_cursor{
-                    {let mut r=model.as_mut().rust_mut();r.columns_revision=revision;r.columns_cursor=cursor.map(|(name,_)|name);r.columns_tokens=tokens;}
+            let peek_token = path.as_deref().map(token).unwrap_or_default();
+            if let (Some((name, _)), Some(path)) = (&cursor, &path) {
+                peek["name"] = serde_json::json!(shown(name));
+                peek["path"] = serde_json::json!(shown(path.as_os_str()));
+                peek["token"] = serde_json::json!(peek_token);
+                tokens.insert(peek_token.clone());
+            }
+            let is_dir = cursor.as_ref().is_some_and(|(_, is_dir)| *is_dir);
+            let revision = format!("{listing}:{display_revision}:{gen}");
+            let json = serde_json::json!({"peek": peek, "revision": revision}).to_string();
+            let _ = thread.queue(move |mut model| {
+                let same_cursor = model
+                    .as_ref()
+                    .entry_at(model.as_ref().cursor)
+                    .map(|e| &e.name)
+                    == cursor.as_ref().map(|(name, _)| name);
+                if model.as_ref().columns_gen == gen
+                    && model.as_ref().frame.display_revision == display_revision
+                    && same_cursor
+                {
+                    {
+                        let mut r = model.as_mut().rust_mut();
+                        r.columns_revision = revision;
+                        r.columns_cursor = cursor.map(|(name, _)| name);
+                        r.columns_tokens = tokens;
+                    }
                     model.as_mut().set_columns_side(QString::from(&json));
                 }
             });
-            // The names and facts above are already on screen; a picture may
-            // take a render, so it follows on its own. Only this worker's
-            // sandboxed PNG is ever decoded by the window.
-            let Some(visual)=picture.and_then(|path|Self::columns_visual_json(&path,&visual_cancel)) else{return};
-            let _=thread.queue(move|mut model|{
-                if model.as_ref().columns_gen==gen && !visual_cancel.is_cancelled(){
-                    model.as_mut().set_columns_visual(QString::from(&visual));
+            // The names and facts above are already on screen; pictures may
+            // take a render, so they follow on their own. Only this worker's
+            // sandboxed PNGs are ever decoded by the window.
+            let Some(path) = path else { return };
+            if !is_dir {
+                let Some(visual) = Self::columns_visual_json(&path, &visual_cancel) else {
+                    return;
+                };
+                let _ = thread.queue(move |mut model| {
+                    if model.as_ref().columns_gen == gen && !visual_cancel.is_cancelled() {
+                        model.as_mut().set_columns_visual(QString::from(&visual));
+                    }
+                });
+                return;
+            }
+            if wanted.is_empty() || admin_session() || gust_core::stall::needs_probe(&path) {
+                return;
+            }
+            // Waits out a held arrow key, as the single picture does.
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            let mut urls = serde_json::Map::new();
+            crate::thumbnails::run(&path, wanted, size, &visual_cancel, |batch| {
+                for (name, url) in batch.into_iter().filter(|(_, url)| !url.is_empty()) {
+                    urls.insert(token(&path.join(name)), url.into());
                 }
+                let json = serde_json::json!({"token": peek_token, "urls": urls}).to_string();
+                let cancel = visual_cancel.clone();
+                let _ = thread.queue(move |mut model| {
+                    if model.as_ref().columns_gen == gen && !cancel.is_cancelled() {
+                        model.as_mut().set_columns_thumbs(QString::from(&json));
+                    }
+                });
             });
-        }).ok();
+        };
+        std::thread::Builder::new()
+            .name("gust-columns".into())
+            .spawn(work)
+            .ok();
     }
 
     /// The Columns preview picture for one file, or None when it has none.
@@ -3560,8 +3664,34 @@ impl qobject::DirModel {
         Some(value.to_string())
     }
     fn columns_navigate(mut self: Pin<&mut Self>, token: &QString, revision: &QString) -> bool {
-        if self.as_mut().refuse_pending_selection() {
+        let Some(path) = self.as_mut().columns_admit(token, revision) else {
             return false;
+        };
+        self.as_mut().navigate_path(path);
+        true
+    }
+
+    fn columns_reveal(mut self: Pin<&mut Self>, token: &QString, revision: &QString) -> bool {
+        let Some(path) = self.as_mut().columns_admit(token, revision) else {
+            return false;
+        };
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return false;
+        };
+        self.as_mut()
+            .navigate_path_focusing(dir.to_path_buf(), Some(name.to_owned()));
+        true
+    }
+
+    /// The path a preview entry stands for, if the preview it was drawn from
+    /// is still the one for this folder and cursor row.
+    fn columns_admit(
+        mut self: Pin<&mut Self>,
+        token: &QString,
+        revision: &QString,
+    ) -> Option<PathBuf> {
+        if self.as_mut().refuse_pending_selection() {
+            return None;
         }
         let same_cursor = self
             .as_ref()
@@ -3584,13 +3714,9 @@ impl qobject::DirModel {
                 "That preview changed; choose the item again.",
             ));
             self.as_mut().request_columns();
-            return false;
+            return None;
         }
-        let Some(path) = gust_core::location::PathToken::parse(&token) else {
-            return false;
-        };
-        self.as_mut().navigate_path(path.as_path().to_path_buf());
-        true
+        gust_core::location::PathToken::parse(&token).map(|path| path.as_path().to_path_buf())
     }
 
     fn preferences_subscribe(mut self: Pin<&mut Self>) {
@@ -3686,7 +3812,7 @@ impl qobject::DirModel {
             "key_preset": st.key_preset_name(),
             "show_hidden": chooser_show_hidden().unwrap_or(st.show_hidden),
             "folders_first": st.folders_first,
-            "sidebar": st.sidebar, "sidebar_width": st.sidebar_width, "view": st.view.as_str(), "density": st.density_name(),
+            "sidebar": st.sidebar, "sidebar_width": st.sidebar_width, "view": st.view.as_str(), "browse": st.browse, "browse_width": st.browse_width, "density": st.density_name(),
             "renderer": st.renderer_name(), "restore_tabs": st.restore_tabs,
             "spacing": st.density.spacing(), "is_default": integration.is_default,
             "omarchy_keys": integration.omarchy_keys, "file_dialogs": integration.file_dialogs,

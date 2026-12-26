@@ -10,7 +10,7 @@ and their prerequisites.
 
 ## Current source scope
 
-- Rows, Grid and Columns views; tabs, two panes, keyboard navigation,
+- Rows and Grid views, and Browse: a file column with a live preview; tabs, two panes, keyboard navigation,
   type-ahead, filtering and scoped filename/content search.
 - Copy, move, duplicate, rename and bulk rename; conflict choices including
   directory merge; drag and drop and file clipboard integration.

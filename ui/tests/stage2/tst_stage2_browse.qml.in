@@ -1,0 +1,159 @@
+import QtQuick
+import QtTest
+import com.gust.app
+
+// Main.qml's own view switching (extracted, not copied) over stand-ins for
+// tabs, model and settings. What is under test is one promise: Browse opens
+// and closes when its button or F4 says so, and never otherwise.
+Item {
+    width: 100
+    height: 100
+
+    QtObject { id: hints; property string message: "" }
+    QtObject {
+        id: tabList
+        property var panes: [0, 0]
+        property int count: panes.length
+        function get(i) { return { pane: panes[i] } }
+    }
+    component TabModel: QtObject {
+        property bool thumbnails: false
+        property string remembered: ""
+        property var saved: []
+        property var views: []
+        function request_thumbnails(on) { thumbnails = on }
+        function view_for_here() { return remembered }
+        function remember_view(v) { views.push(v) }
+        function settings_set(k, v) { saved.push(k + "=" + v); return "" }
+    }
+    TabModel { id: first }
+    TabModel { id: second }
+    QtObject { id: tabs; function objectAt(i) { return i === 0 ? first : i === 1 ? second : null } }
+
+    Item {
+        id: win
+        property bool browse: false
+        property real browseWidth: 0
+        property real sidebarWidth: 0
+        property bool sidebarVisible: true
+        property bool defaultShowHidden: false
+        property string keyPreset: "standard"
+        property string qaView: ""
+        property string defaultView: "grid"
+        property string chooserMode: ""
+        property string viewMode: "grid"
+        property string shownLook: "grid"
+        property string paneAView: "grid"
+        property string paneBView: "grid"
+        property string paneALook: "grid"
+        property var paneAModel: null
+        property var paneBModel: null
+        property var tabViews: ["grid", "rows"]
+        property var paneTab: [0, 1]
+        property int paneCount: 1
+        property int activePane: 0
+        property int activeTab: 0
+        property var prefs: ({})
+        property var appliedSettings: ({})
+        readonly property var dirModel: activeTab === 0 ? first : second
+        function focusList() {}
+        function sessionChanged() {}
+        function qaDump(tag) {}
+@FUNCTIONS@
+    }
+    // The functions name the window's own model.
+    readonly property var dirModel: win.dirModel
+
+    TestCase {
+        name: "Stage2Browse"
+        function init() {
+            win.browse = false; win.chooserMode = ""; win.paneCount = 1; win.activeTab = 0
+            win.paneTab = [0, 1]; win.tabViews = ["grid", "rows"]; win.appliedSettings = {}
+            win.defaultView = "grid"; hints.message = ""
+            for (const m of [first, second]) { m.remembered = ""; m.saved = []; m.views = [] }
+            win.refreshPanes()
+            win.viewMode = win.paneViewMode(0)
+        }
+        function shows(view) {
+            compare(win.viewMode, view)
+            compare(win.paneAView, view, "the pane shows what the switcher says")
+        }
+
+        function test_on_and_off_brings_the_same_view_back() {
+            win.setBrowse(true)
+            shows("columns")
+            verify(first.thumbnails, "pictures are drawn beside their names")
+            win.setBrowse(false)
+            shows("grid")
+            compare(first.saved, ["browse=true", "browse=false"], "remembered for the next start")
+            compare(first.views, [], "and not as this folder's view")
+        }
+        function test_choosing_a_view_does_not_close_it() {
+            win.setBrowse(true)
+            win.setView("rows")
+            shows("columns")
+            compare(win.paneALook, "rows", "it is how a previewed folder is drawn")
+            compare(win.shownLook, "rows")
+            compare(first.views, ["rows"])
+            win.setBrowse(false)
+            shows("rows")
+        }
+        function test_visiting_folders_neither_opens_nor_closes_it() {
+            for (const remembered of ["rows", "grid", "columns", ""]) {
+                first.remembered = remembered
+                win.applyRememberedView()
+                verify(!win.browse && win.viewMode !== "columns", "closed at " + remembered)
+            }
+            win.setBrowse(true)
+            for (const remembered of ["rows", "grid", "columns", ""]) {
+                first.remembered = remembered
+                win.applyRememberedView()
+                shows("columns")
+            }
+            compare(win.tabLook(0), "grid", "the last folder's own view waits underneath")
+        }
+        function test_another_window_turning_it_on_does_not_open_it_here() {
+            win.prefs = { ready: true, browse: false, view: "grid", sidebar: true, spacing: 1 }
+            win.applySettings()
+            win.prefs = { ready: true, browse: true, view: "grid", sidebar: true, spacing: 1 }
+            win.applySettings()
+            verify(!win.browse)
+            shows("grid")
+        }
+        function test_a_window_opens_the_way_the_last_one_was_left() {
+            win.prefs = { ready: true, browse: true, browse_width: 310, view: "grid", sidebar: true, spacing: 1 }
+            win.applySettings()
+            shows("columns")
+            compare(win.browseWidth, 310)
+        }
+        function test_a_dialog_neither_inherits_nor_changes_it() {
+            win.chooserMode = "open"
+            win.prefs = { ready: true, browse: true, view: "grid", sidebar: true, spacing: 1 }
+            win.applySettings()
+            verify(!win.browse)
+            win.setBrowse(true)
+            shows("columns")
+            compare(first.saved, [])
+        }
+        function test_two_panes_put_it_away_and_one_brings_it_back() {
+            win.setBrowse(true)
+            win.paneCount = 2
+            win.refreshPanes()
+            compare(win.paneAView, "grid")
+            compare(win.paneBView, "rows")
+            verify(win.browse, "put away, not turned off")
+            win.paneCount = 1
+            win.refreshPanes()
+            compare(win.paneAView, "columns")
+            // F4 while split: it says why nothing happens, and nothing does.
+            win.paneCount = 2
+            for (const was of [true, false]) {
+                win.browse = was
+                hints.message = ""
+                win.setBrowse(!was)
+                compare(win.browse, was)
+                verify(hints.message.indexOf("F3") >= 0)
+            }
+        }
+    }
+}

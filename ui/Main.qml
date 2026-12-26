@@ -611,10 +611,19 @@ Window {
         if (s.ready !== true) return
         const was = win.appliedSettings
         win.appliedSettings = { key_preset: s.key_preset, sidebar: s.sidebar, sidebar_width: s.sidebar_width,
+                                browse: s.browse === true, browse_width: s.browse_width,
                                 view: s.view, spacing: s.spacing, show_hidden: s.show_hidden }
         if (was.key_preset !== s.key_preset)
             win.keyPreset = ["vim", "mac", "windows"].includes(s.key_preset) ? s.key_preset : "standard"
         if (was.sidebar !== s.sidebar) win.sidebarVisible = s.sidebar !== false
+        // Once, as the window opens: another window turning Browse on must
+        // not open it here.
+        if (was.browse === undefined && s.browse === true && win.chooserMode === "") {
+            win.browse = true
+            win.refreshPanes()
+            win.viewMode = win.paneViewMode(win.activePane)
+        }
+        if (was.browse_width !== s.browse_width) win.browseWidth = s.browse_width || 0
         if (was.sidebar_width !== s.sidebar_width) win.sidebarWidth = s.sidebar_width || 0
         if (was.view !== s.view && s.view) win.defaultView = win.chooserMode !== "" ? "rows" : win.qaView || s.view
         if (was.spacing !== s.spacing) Tokens.density = s.spacing > 0 ? s.spacing : 1.0
@@ -998,7 +1007,7 @@ Window {
             }
             const m = win.tabModelAt(index)
             if (!m) return
-            const err = m.detach_here(win.tabViews[index] || win.viewMode)
+            const err = m.detach_here(win.tabLook(index))
             if (err !== "") {
                 win.alertText = err
                 win.qaDump("tab-detach-refused")
@@ -1647,7 +1656,36 @@ Window {
         return (t >= 0 && t < tabList.count) ? tabs.objectAt(t) : null
     }
     /// A pane's view mode is the view of the tab it is showing.
+    /// Browse is on for the window, not for a folder or a tab: only its
+    /// button and F4 change it, so it never opens or closes by itself
+    /// (DESIGN §6.30). Two panes leave no room for it; it returns with one.
+    property bool browse: false
+    property real browseWidth: 0
+    function setBrowse(on) {
+        // Neither on nor off: a key that seems to do nothing must not decide
+        // what the window looks like once the split is gone.
+        if (win.paneCount > 1) {
+            hints.message = qsTr("Browse needs the whole window. F3 closes the second pane.")
+            win.qaDump("view")
+            return
+        }
+        win.browse = on
+        // A dialog's choice is for that dialog.
+        if (win.chooserMode === "") dirModel.settings_set("browse", String(on))
+        hints.message = ""
+        win.refreshPanes()
+        win.viewMode = win.paneViewMode(win.activePane)
+        win.focusList()
+        win.qaDump("view")
+    }
+    /// How a tab lists its folder, whether or not Browse covers it. An older
+    /// Gust could remember "columns" here; that is Browse's business now.
+    function tabLook(t) {
+        const look = t >= 0 && t < tabViews.length ? tabViews[t] : ""
+        return look === "rows" || look === "grid" ? look : win.defaultView
+    }
     function paneViewMode(p) {
+        if (win.browse && win.paneCount === 1) return "columns"
         const t = win.paneTab[p]
         return (t >= 0 && t < tabViews.length) ? (tabViews[t] || "rows") : "rows"
     }
@@ -1686,7 +1724,7 @@ Window {
             // The only tab stays put; the new pane opens where it is, so the
             // split shows something immediately rather than an empty half.
             tabList.append({ startPath: win.hereTarget(win.dirModel), label: "…", pane: 1 })
-            tabViews.push(win.paneViewMode(0))
+            tabViews.push(win.tabLook(win.paneTab[0]))
             win.paneTab = [win.paneTab[0], tabList.count - 1]
             win.splitMadeModel = win.tabModelAt(tabList.count - 1)
         }
@@ -1784,7 +1822,7 @@ Window {
         // A token's hex is never a label.
         const shown = label ? label : path.startsWith("token:") ? "…" : win.lastSegment(path)
         tabList.append({ startPath: path, label: shown, pane: 1 })
-        tabViews.push(win.paneViewMode(0))
+        tabViews.push(win.tabLook(win.paneTab[0]))
         const at = tabList.count - 1
         win.paneCount = 2
         win.paneTab = [win.paneTab[0], at]
@@ -2015,6 +2053,9 @@ Window {
     property var paneBModel: null
     property string paneAView: "rows"
     property string paneBView: "rows"
+    property string paneALook: "grid"
+    /// Rows or Grid for the active tab, for the switcher and the menus.
+    property string shownLook: "grid"
 
     function refreshPanes() {
         const a = win.paneModel(0)
@@ -2022,11 +2063,14 @@ Window {
         win.paneBModel = win.paneCount > 1 ? win.paneModel(1) : null
         win.paneAView = win.paneViewMode(0)
         win.paneBView = win.paneViewMode(1)
+        win.paneALook = win.tabViews[win.paneTab[0]] || "grid"
+        win.shownLook = win.tabViews[win.activeTab] || "grid"
         // Restored/same-view tabs never pass through setView(). The pane
         // owners, including the inactive split, decide which models render.
         for (let i = 0; i < tabList.count; i++) {
             const m = tabs.objectAt(i)
-            if (m) m.request_thumbnails((m === win.paneAModel && win.paneAView === "grid")
+            // Browse draws a picture's thumbnail beside its name.
+            if (m) m.request_thumbnails((m === win.paneAModel && (win.paneAView === "grid" || win.browse))
                                         || (m === win.paneBModel && win.paneBView === "grid"))
         }
     }
@@ -2156,7 +2200,7 @@ Window {
             else if (p && p !== "") it.navigate(p)
             else it.reload()
         }
-        win.viewMode = tabViews[i] || "rows"
+        win.viewMode = win.paneViewMode(win.activePane)
         // activeTab's synchronous handler ran before paneTab was updated.
         // Publish the final pane owner even when the tab/view did not change.
         win.refreshPaneTabCount()
@@ -2182,11 +2226,13 @@ Window {
     }
     function currentView() { return win.activePaneItem().currentView() }
     function setView(m) {
-        viewMode = m
+        if (m === "columns") { win.setBrowse(true); return }
         // Each tab keeps its own view, so switching tabs restores what that
         // tab was showing rather than what the last one chose.
         if (win.activeTab >= 0) win.tabViews[win.activeTab] = m
         win.refreshPanes()
+        // While Browse is on this is how it draws a previewed folder.
+        viewMode = win.paneViewMode(win.activePane)
         // Transient feedback must not outlive what it describes.
         hints.message = ""
         // An EXPLICIT choice, so it is remembered for this location.
@@ -2204,12 +2250,12 @@ Window {
     // as though the user had chosen it.
     function applyRememberedView() { win.adoptView(dirModel.view_for_here()) }
     function adoptView(want) {
-        if (want !== "" && want !== viewMode) {
-            viewMode = want
+        if ((want === "rows" || want === "grid") && want !== win.tabLook(win.activeTab)) {
             // The pane shows tabViews, not viewMode: update both, or the
             // switcher says one view while the pane shows another.
             if (win.activeTab >= 0) win.tabViews[win.activeTab] = want
             win.refreshPanes()
+            viewMode = win.paneViewMode(win.activePane)
             qaDump("view")
         }
     }
@@ -2621,6 +2667,7 @@ Window {
             else win.splitPane()
             return true
         }
+        if (a === "toggle-browse") { win.setBrowse(!win.browse); return true }
         if (a === "toggle-sidebar") { win.sidebarVisible = !win.sidebarVisible; return true }
         if (a === "zoom-in" || a === "zoom-out" || a === "zoom-reset") {
             win.zoom(a)
@@ -3315,7 +3362,8 @@ Window {
                 : { label: qsTr("Search"), hint: "Ctrl+F", action: "search" }]),
             { label: qsTr("Sort by %1").arg(sortButton.word), action: "sort-menu" },
             ...viewSwitches.model.map(v => ({
-                label: v.nm, hint: win.viewMode === v.m ? "✓" : "", action: "view-" + v.m
+                label: v.nm, hint: v.m === "columns" ? (win.browse ? "✓  F4" : "F4") : win.shownLook === v.m ? "✓" : "",
+                action: v.m === "columns" ? "toggle-browse" : "view-" + v.m
             })),
             sep
         ]
@@ -3468,7 +3516,7 @@ Window {
             if (m && (m.everActivated || sp === "")) tok = m.location_token()
             else if (sp.startsWith("token:")) tok = sp.substring(6)
             else tok = dirModel.token_for(sp)
-            lines.push(tok + " " + (win.tabViews[i] || "rows"))
+            lines.push(tok + " " + win.tabLook(i))
         }
         // "" is admitted (or deliberately not kept); otherwise the refusal.
         const err = dirModel.session_save(lines.join("\n"), win.activeTab)
@@ -3492,7 +3540,7 @@ Window {
         }
         win.refreshPaneTabCount()
         if (s.active > 0 && s.active < tabList.count) Qt.callLater(() => win.activateTab(s.active))
-        else { win.viewMode = win.tabViews[0]; win.refreshPanes() }
+        else { win.refreshPanes(); win.viewMode = win.paneViewMode(0) }
         hints.message = qsTr("Reopened ") + s.tabs.length + qsTr(" tabs from last time")
         return true
     }
@@ -4048,7 +4096,7 @@ Window {
 
                 // Leave room for the path on small tiles. Large windows
                 // can name both actions directly, without waiting for a tip.
-                readonly property bool captions: headerBar.width >= Tokens.fontBody * 74 + Tokens.controlHeight * 3
+                readonly property bool captions: headerBar.width >= Tokens.fontBody * 79 + Tokens.controlHeight * 3
 
                 // The everyday actions, one click away: they were reachable
                 // only by key or by right-clicking empty space, which a full
@@ -4134,15 +4182,20 @@ Window {
                     model: [
                         { m: "rows",    nm: qsTr("Rows view") },
                         { m: "grid",    nm: qsTr("Grid view") },
-                        { m: "columns", nm: qsTr("Columns view") }
+                        { m: "columns", nm: qsTr("Browse") }
                     ]
                     delegate: BarButton {
                         height: windowLayout.controlHeight
                         objectName: "viewswitch-" + modelData.m
                         icon: modelData.m
                         label: modelData.nm
-                        active: win.viewMode === modelData.m
-                        onClicked: win.setView(modelData.m)
+                        // Browse is a switch beside the two views, and named:
+                        // it adds a column, which no icon says by itself.
+                        readonly property bool isBrowse: modelData.m === "columns"
+                        showLabel: isBrowse && primaryTools.captions
+                        keys: isBrowse ? "F4" : ""
+                        active: isBrowse ? win.browse && win.paneCount === 1 : win.shownLook === modelData.m
+                        onClicked: if (isBrowse) win.setBrowse(!win.browse); else win.setView(modelData.m)
                     }
                 }
             }
@@ -4516,6 +4569,13 @@ Window {
                     height: paneArea.height
                     model: win.paneAModel
                     viewMode: win.paneAView
+                    look: win.paneALook
+                    browseWidth: win.browseWidth
+                    onBrowseDragged: (width, done) => {
+                        win.browseWidth = Math.round(width)
+                        if (done) dirModel.settings_set("browse_width", String(win.browseWidth))
+                    }
+                    onBrowseReset: { win.browseWidth = 0; dirModel.settings_set("browse_width", "0") }
                     dropAsMove: win.dropAsMove
                     onActivated: (r) => { win.focusPane(0); win.activateRow(r) }
                     onEmptyAction: (action) => { win.focusPane(0); win.runAction(action) }
@@ -5134,8 +5194,7 @@ Window {
                 case Qt.Key_L: win.activateRow(dirModel.cursor); event.accepted = true; return
                 case Qt.Key_H: dirModel.navigate_up(); event.accepted = true; return
                 case Qt.Key_G: dirModel.focus_row(0); event.accepted = true; return
-                case Qt.Key_V: win.setView(win.viewMode === "rows" ? "grid"
-                                        : win.viewMode === "grid" ? "columns" : "rows")
+                case Qt.Key_V: win.setView(win.shownLook === "rows" ? "grid" : "rows")
                                event.accepted = true; return
                 case Qt.Key_R:
                     // Shift+R is bulk rename over the selection (mockup C);
@@ -6234,6 +6293,7 @@ Window {
             keyPreset: win.keyPreset,
             sidebarVisible: win.sidebarVisible,
             sidebarWidth: sidebar.width, sidebarCompact: sidebar.compact,
+            browse: win.browse, browseWidth: win.browseWidth, look: win.shownLook,
             density: Tokens.density,
             spacingScale: Tokens.spacingScale,
             bookmarks: win.bookmarkList.map(b => b.label + "=" + b.path),
@@ -6330,6 +6390,8 @@ Window {
                 up: win.qaPoint(upButton), settings: win.qaPoint(settingsButton),
                 upEnd: win.qaPoint(upButton, upButton.width),
                 moreStart: win.qaPoint(moreButton, 0),
+                rows: win.qaPoint(viewSwitches.itemAt(0)), grid: win.qaPoint(viewSwitches.itemAt(1)),
+                browse: win.qaPoint(viewSwitches.itemAt(2)),
                 more: win.qaPoint(moreButton), search: win.qaPoint(searchButton),
                 newFolder: win.qaPoint(newFolderButton),
                 searchStart: win.qaPoint(searchButton, 0),
@@ -6390,7 +6452,7 @@ Window {
                 hints.message = ""
             win.refreshTabLabels()
             // A tab's view follows the location it is showing.
-            if (win.activeTab >= 0) win.tabViews[win.activeTab] = win.viewMode
+            if (win.activeTab >= 0) win.tabViews[win.activeTab] = win.tabLook(win.activeTab)
             // Adopt this location's remembered view before anything else
             // reacts to the new folder.
             win.applyRememberedView()

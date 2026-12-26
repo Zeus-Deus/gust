@@ -107,7 +107,7 @@ Rectangle {
         { id: "sort-size",    label: "Sort by size",          hint: "", picker: true },
         { id: "sort-modified",label: "Sort by date",          hint: "", picker: true },
         { id: "view-grid",    label: "View: Grid",            hint: "", picker: true },
-        { id: "view-columns", label: "View: Columns",         hint: "", picker: true },
+        { id: "view-columns", label: "View: Browse",          hint: "F4", picker: true },
         { id: "toggle-sidebar", label: "Sidebar on / off",    hint: "F8", picker: true },
         { id: "toggle-hidden",label: "Toggle hidden files",   hint: "Ctrl+H", picker: true },
         { id: "new-folder",   label: "New folder",            hint: "Ctrl+N", picker: true },

@@ -13,8 +13,10 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import zlib
 
 THEME = '''    property QtObject tokens: QtObject {
         property int revision: 0
@@ -40,7 +42,7 @@ MAIN_FUNCTIONS = ["selectionSettling", "askBulkRename", "askBulkPattern", "askRe
                   "askTrash", "cancelDeletePlan", "showDeletePlan", "openContextMenu", "popupContextMenu", "chooserAccept", "activateRow"]
 TARGET_FUNCTIONS = ["navigateTarget", "rowTarget", "hereTarget", "rowGone", "openPathInPane", "newTab",
                     "openRowInBackgroundTab", "armSplitTab", "noteSplitTabMoved", "splitPane", "sendToOtherPane",
-                    "lastSegment", "firstTabOf", "paneModel", "paneViewMode", "paneTabs", "tabModelAt"]
+                    "lastSegment", "firstTabOf", "paneModel", "paneViewMode", "tabLook", "paneTabs", "tabModelAt"]
 
 
 def mask(text):
@@ -74,7 +76,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--source", type=Path, required=True)
     ap.add_argument("--output", type=Path, required=True)
-    ap.add_argument("--only", choices=["views", "main", "pane_focus", "targets", "qa_probe", "menu", "release", "preferences"], default=None)
+    ap.add_argument("--only", choices=["views", "main", "pane_focus", "targets", "qa_probe", "menu", "release", "preferences", "browse"], default=None)
     args = ap.parse_args()
     source, out = args.source.resolve(), args.output.resolve()
     if out.exists():
@@ -240,9 +242,9 @@ def main():
     names = ["paneTabs", "paneModel", "paneViewMode", "refreshPanes", "refreshPaneTabCount",
              "refreshActiveModel", "refreshTabLabels", "focusPane"]
     replacements = {
-        "@CURRENT_CLICK@": app_block(columns[columns.index("// Current column."):], "onClicked:"),
-        "@PARENT_CLICK@": app_block(columns[columns.index("id: pMouse"):], "onClicked:"),
-        "@PEEK_CLICK@": app_block(columns[columns.index("id: kMouse"):], "onClicked:"),
+        "@CURRENT_CLICK@": app_block(columns[columns.index("// The folder you are in."):], "onClicked:"),
+        # FolderPreview says which entry was clicked; Browse decides.
+        "@PEEK_CLICK@": "onClicked: { const entry = modelData\n" + app_block(columns, "onChosen:").split("{", 1)[1],
         "@PANE_FORWARD@": forward,
         "@MAIN_LEFT_HANDLER@": left[left.index("{") + 1:-1],
         "@MAIN_RIGHT_HANDLER@": right[right.index("{") + 1:-1],
@@ -252,6 +254,23 @@ def main():
     for key, value in replacements.items():
         focus = replace_once(focus, key, value)
     (tests / "tst_stage2_pane_focus.qml").write_text(focus)
+
+    # Two real pictures, for the preview's hand-over from small to large.
+    for name, side in (("small", 128), ("large", 900)):
+        row = b"\0" + b"\x60\x90\xc0" * side
+        chunk = lambda kind, data: (struct.pack(">I", len(data)) + kind + data
+                                    + struct.pack(">I", zlib.crc32(kind + data)))
+        (tests / (name + ".png")).write_bytes(
+            b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(row * side)) + chunk(b"IEND", b""))
+
+    # Browse: the window's own switching code over plain stand-ins.
+    browse = (source / "ui/tests/stage2/tst_stage2_browse.qml.in").read_text()
+    browse = replace_once(browse, "@FUNCTIONS@", "\n".join(
+        app_block(main_qml, "function " + n + "(")
+        for n in ["setBrowse", "tabLook", "paneViewMode", "setView", "adoptView", "applyRememberedView",
+                  "refreshPanes", "paneModel", "applySettings"]))
+    (tests / "tst_stage2_browse.qml").write_text(browse)
 
     for d in ["home", "tmp", "runtime", "config", "data", "cache", "state"]:
         (out / d).mkdir(mode=0o700)
@@ -263,7 +282,7 @@ def main():
            "QSG_RENDER_LOOP": "basic", "QT_FORCE_STDERR_LOGGING": "1",
            "QT_ASSUME_STDERR_HAS_CONSOLE": "1"}
     results = {}
-    names = ["views", "main", "pane_focus", "targets", "qa_probe", "menu", "release", "preferences"] if not args.only else [args.only]
+    names = ["views", "main", "pane_focus", "targets", "qa_probe", "menu", "release", "preferences", "browse"] if not args.only else [args.only]
     for name in names:
         qml = tests / f"tst_stage2_{name}.qml"
         argv = ["/usr/lib/qt6/bin/qmltestrunner", "-import", str(out / "imports"), "-input", str(qml)]

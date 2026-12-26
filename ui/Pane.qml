@@ -14,7 +14,7 @@ Item {
     /// The model this pane is currently showing. May be null for the frames
     /// between tab rebuilds; every binding below tolerates that.
     property var model: null
-    /// "rows" | "grid" | "columns" — this pane's own choice.
+    /// "rows" | "grid" | "columns" (Browse) — what this pane shows.
     property string viewMode: "rows"
     /// A plain click selects as well as moving the cursor (folder dialogs).
     property bool clickSelects: false
@@ -132,8 +132,17 @@ Item {
         onMiddleClicked: (r) => pane.openInNewTab(r)
     }
 
+    /// Browse: how a previewed folder is drawn, and the list's width.
+    property string look: "grid"
+    property real browseWidth: 0
+    signal browseDragged(real width, bool done)
+    signal browseReset()
     ColumnsView {
         id: columnsView
+        tiles: pane.look !== "rows"
+        columnWidth: pane.browseWidth
+        onColumnDragged: (width, done) => pane.browseDragged(width, done)
+        onColumnReset: pane.browseReset()
         clickSelects: pane.clickSelects
         anchors.fill: parent
         visible: pane.viewMode === "columns"

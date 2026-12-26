@@ -216,7 +216,12 @@ class Lab:
             self.key("Return")
 
     def view(self, label):
-        self.palette(f"view: {label.lower()}", f"View: {label}")
+        # Rows and Grid are chosen beside Browse, which only F4 closes.
+        shown = {"Columns": "Browse"}.get(label, label)
+        if label != "Columns" and self.state().get("view") == "columns":
+            self.key("F4")
+            wait(lambda: self.state().get("view") != "columns", "Browse closes")
+        self.palette(f"view: {shown.lower()}", f"View: {shown}")
         wait(lambda: self.state().get("view") == label.lower(), f"{label} view shown")
 
     def jump(self, path):

@@ -1065,21 +1065,23 @@ sys.exit(0 if (w and w[0].get("floating")) else 1)'; then
   RIGHT=$((WX + WW))
   HDR=$((WY + 21))
 
-  # The three view buttons, right-aligned in the header, left of the
-  # Settings button (one control width plus a small gap further left).
-  # Measured on screen: gear R-24, columns R-60, grid R-91, rows R-123.
+  # Rows and Grid are a choice; Browse beside them is a switch. Points come
+  # from the window, since captions and font size move them.
+  view_click() {
+    local at
+    at="$(state "' '.join(str(round(v)) for v in d['toolbarPoints']['$1'])")"
+    mouse click $((WX + ${at% *})) $((WY + ${at#* }))
+    sleep 1.2
+  }
   SET=$((RIGHT - 24))
-  mouse click $((RIGHT - 91)) "$HDR"
-  sleep 1.2
+  view_click grid
   expect "the Grid button switches view by mouse" "d['view']" "grid"
-
-  mouse click $((RIGHT - 60)) "$HDR"
-  sleep 1.2
-  expect "the Columns button switches view by mouse" "d['view']" "columns"
-
-  mouse click $((RIGHT - 123)) "$HDR"
-  sleep 1.2
-  expect "the Rows button switches view by mouse" "d['view']" "rows"
+  view_click browse
+  expect "the Browse button opens the list and preview" "d['view']" "columns"
+  view_click rows
+  expect "choosing Rows does not close Browse" "d['view']" "columns"
+  view_click browse
+  expect "the Browse button closes it, and Rows was kept" "d['view']" "rows"
 
   # The Settings button opens Settings; Escape closes it.
   mouse click "$SET" "$HDR"

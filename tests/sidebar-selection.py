@@ -50,7 +50,7 @@ QtObject {
     function withAlpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
 }
 ''')
-    for name in ["Sidebar.qml", "Glyph.qml", "DragTarget.qml", "WheelScroll.qml"]:
+    for name in ["Sidebar.qml", "Glyph.qml", "DragTarget.qml", "EdgeGrip.qml", "WheelScroll.qml"]:
         shutil.copyfile(source / "ui" / name, output / name)
     shutil.copyfile(source / "ui/tests/tst_sidebar.qml", output / "tst_sidebar.qml")
     (output / "home").mkdir()

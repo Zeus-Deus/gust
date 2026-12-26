@@ -681,35 +681,12 @@ Rectangle {
     onCompactChanged: rowTip.hover(rowTip.row, false)
 
     // Drag the edge to make the sidebar wider or narrower.
-    MouseArea {
-        id: grip
+    EdgeGrip {
         objectName: "sidebarGrip"
+        column: root
         visible: !root.compact
-        anchors.right: parent.right
-        width: Tokens.spaceLg
-        height: parent.height
-        hoverEnabled: true
-        preventStealing: true
-        cursorShape: Qt.SplitHCursor
-        property real grabbed: 0
-        property bool moved: false
-        // Measured from the sidebar: this strip moves along with the edge.
-        function at(mouse) { return mapToItem(root, mouse.x, 0).x }
-        onPressed: (mouse) => { grabbed = root.width - at(mouse); moved = false }
-        onPositionChanged: (mouse) => {
-            if (!pressed) return
-            moved = true
-            root.widthDragged(at(mouse) + grabbed, false)
-        }
-        onReleased: if (moved) root.widthDragged(root.width, true)
+        onDragged: (width, done) => root.widthDragged(width, done)
         onDoubleClicked: root.widthReset()
-        Rectangle {
-            anchors.right: parent.right
-            width: Tokens.borderWidth * 3
-            height: parent.height
-            color: Tokens.accent
-            visible: grip.pressed || grip.containsMouse
-        }
     }
 
     Accessible.role: Accessible.Pane

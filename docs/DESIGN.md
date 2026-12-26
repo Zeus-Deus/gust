@@ -365,7 +365,7 @@ Sort permutations use Qt layout notifications with persistent-index remapping.
 Qualify `VerticalSortHint` behavior on the selected Qt version; do not assume
 its delegate/scroll behavior from memory. Structural signals bracket mutations
 on the GUI thread. Reset fallback cannot substitute `dataChanged` for structure.
-Columns previews navigate with byte tokens, never appended escaped labels, and
+Browse previews navigate with byte tokens, never appended escaped labels, and
 stale preview responses cannot act as targets for a different displayed row.
 Internal new-tab/split navigation and cross-pane transfer/drop destinations use
 the same rule. `entry_token(row)` and existing `location_token()` expose the
@@ -1600,7 +1600,7 @@ never decodes an untrusted byte in Gust's own process.
 - A file named like audio that is not audio says "Cannot play: …" and
   shows no controls.
 
-The Columns preview pane shows the same sandboxed picture for an image, a PDF's
+Browse's preview shows the same sandboxed picture for an image, a PDF's
 first page or a video frame (`columns_visual`, D97). Names and facts publish
 first. The render starts after the cursor has rested for 80 ms, belongs to one
 file token and is dropped when the cursor moves. Network places and the
@@ -1862,8 +1862,8 @@ pane. The header and delegates use the same measured column widths. When
 space runs out, Kind, Modified and Size can collapse in that order. Sorting
 remains available from the toolbar or the folder menu.
 Grid reserves two measured lines for filenames. Long names in each view
-can be read in full by resting the pointer on them. A narrow Columns pane
-gives space to the current folder before the preview and parent.
+can be read in full by resting the pointer on them. A narrow Browse
+gives space to the current folder before the preview.
 The path bar keeps the current folder and as many whole parent names as
 fit. An ellipsis replaces earlier folders. Omitted folders accept no clicks
 or drops. If needed, the current folder's own label elides in the middle.
@@ -3372,6 +3372,38 @@ pointed at, chosen or under the cursor.
   "Folders open as" (`view`) changes that. Open and Save dialogs start in
   Rows. `GUST_QA_VIEW` overrides it for the desktop suite, which starts in
   Rows.
+
+## 6.30 Browse
+
+**Browse** (F4, or its button) puts the folder you are in into a narrow column
+and shows, beside it, what the entry under the cursor holds. It replaces the
+Columns view and keeps its name in code (`viewMode === "columns"`,
+`ColumnsView.qml`, `columns_side`).
+
+- **It is a switch, not a view.** Only F4, its button and "View: Browse" change
+  it. A remembered folder view, another tab, another window or choosing Rows or
+  Grid never open or close it. It is saved (`browse`) and read once as a window
+  opens; Open and Save dialogs neither inherit nor change it.
+- **Rows and Grid still apply while it is on**: they are how a previewed folder
+  is drawn, and what comes back when it closes.
+- **It needs the whole window.** Two panes put it away and one brings it back;
+  turning it on while split says so instead of closing a pane.
+- **The column names where you are**, with its count; the other side is headed
+  *Preview*, so the two are not confused. Several chosen entries show the
+  selection's summary, since no single entry stands for them. Its edge drags
+  between 70% of the default and 45% of the width (`browse_width`); a double
+  click on the edge resets it.
+- **A previewed folder** shows its first 60 entries with the Grid's layout
+  (§6.29), including the mosaic, or as rows. One click opens a folder, or shows
+  a file in its folder with the cursor on it (`columns_reveal`); nothing is
+  launched. A **file** shows its picture or first lines, and its facts.
+- **Everything comes from a bounded worker read** for one cursor row. Names and
+  facts publish first (`columns_side`); thumbnails follow (`columns_thumbs`)
+  after the cursor has rested for 80 ms, through the same sandboxed renderer,
+  tagged with the folder's token and dropped when the cursor moves. Network
+  places and the administrator window get none.
+- → enters the folder under the cursor and ← goes to the parent; a folder's
+  arrow in the column does the same as →.
 
 ## 7. Undo journal
 

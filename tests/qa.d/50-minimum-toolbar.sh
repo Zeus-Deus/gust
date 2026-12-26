@@ -111,10 +111,14 @@ compact_toolbar_actions() {
   toolbar_menu_click "Sort by Name" || return 1
   toolbar_click menuPoints "Size" || return 1
   expect "the Sort submenu applies the chosen field" "d['model']['sort_field']" "size"
-  for view in Grid Columns Rows; do
+  for view in Grid Rows; do
     toolbar_menu_click "$view view" || return 1
     expect "$view from More switches the view" "d['view']" "${view,,}"
   done
+  toolbar_menu_click "Browse" || return 1
+  expect "Browse from More opens it" "d['view']" "columns"
+  toolbar_menu_click "Browse" || return 1
+  expect "and closes it again" "d['view']" "rows"
 }
 
 hover_tab() {

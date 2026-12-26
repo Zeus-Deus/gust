@@ -58,7 +58,7 @@ Item {
           options: [["true", qsTr("On")], ["false", qsTr("Off")]],
           note: "" },
         { key: "view", title: qsTr("Folders open as"),
-          options: [["grid", qsTr("Grid")], ["rows", qsTr("Rows")], ["columns", qsTr("Columns")]],
+          options: [["grid", qsTr("Grid")], ["rows", qsTr("Rows")]],
           note: qsTr("A folder you switch keeps its own view") },
         { key: "sidebar", title: qsTr("Sidebar"),
           options: [["true", qsTr("Show")], ["false", qsTr("Hide")]],

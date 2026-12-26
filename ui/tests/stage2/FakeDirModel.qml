@@ -34,6 +34,11 @@ SortFilterProxyModel {
     property string sort_field: "name"
     property bool sort_ascending: true
     property string columns_side: ""
+    property string columns_thumbs: ""
+    property string columns_visual: ""
+    property string selection_text: ""
+    property string home_path: "/home/fixture"
+    property string location_display: location
     property bool show_hidden: false
     property string places_json: ""
 
@@ -171,6 +176,10 @@ SortFilterProxyModel {
         const ok = revision !== "" && revision === fake.admittedRevision
         if (ok) fake.navigations.push(token)
         return ok
+    }
+    function columns_reveal(token, revision) {
+        note("columns_reveal", [token, revision])
+        return revision !== "" && revision === fake.admittedRevision
     }
     /// A waiting publication (a function that publishes real rows: reset or
     /// layout). Like the bridge, letting go of the live hold installs it

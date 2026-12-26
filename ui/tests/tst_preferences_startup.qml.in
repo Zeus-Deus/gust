@@ -105,9 +105,9 @@ TestCase {
     }
 
     function test_the_default_view_is_for_new_windows_not_restored_tabs() {
-        win.defaultView = "columns"
+        win.defaultView = "rows"
         win.startWithPrefs(true)
-        compare(win.adopted, ["columns"])
+        compare(win.adopted, ["rows"])
         compare(win.rememberedViews, 1, "a folder's own view still has the last word")
         init()
         win.hasSession = true

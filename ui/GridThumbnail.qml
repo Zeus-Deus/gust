@@ -9,6 +9,8 @@ Image {
     property real inset: 0
     /// Fill the parent, which clips the overhang, instead of fitting in it.
     property bool cover: false
+    /// The box to decode inside: a small tile has no use for the large one.
+    property int decode: cover ? 512 : 128
     readonly property real fitScale: parent && implicitWidth > 0 && implicitHeight > 0
         ? Math.max(0, (cover ? Math.max : Math.min)((parent.width - inset * 2) / implicitWidth,
                                                     (parent.height - inset * 2) / implicitHeight))
@@ -20,6 +22,6 @@ Image {
     // The worker versions URLs by source identity, including subsecond edits.
     cache: true
     fillMode: Image.Stretch
-    sourceSize.width: cover ? 512 : 128
-    sourceSize.height: cover ? 512 : 128
+    sourceSize.width: decode
+    sourceSize.height: decode
 }

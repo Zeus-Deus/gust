@@ -26,7 +26,9 @@ fn a_round_trip_keeps_every_value() {
         folders_first: false,
         sidebar: false,
         sidebar_width: 260,
-        view: gust_core::views::ViewMode::Columns,
+        view: gust_core::views::ViewMode::Rows,
+        browse: true,
+        browse_width: 300,
         density: Density::Compact,
         renderer: RendererChoice::Software,
         restore_tabs: true,
@@ -50,6 +52,18 @@ fn one_bad_line_only_resets_that_line() {
     assert_eq!(s.density, Density::Normal);
     assert!(!s.show_hidden);
     assert!(!s.sidebar);
+}
+
+#[test]
+fn browse_is_its_own_switch_and_not_a_way_folders_open() {
+    let mut s = Settings::default();
+    assert!(!s.browse);
+    s.set("browse", "true").unwrap();
+    s.set("browse_width", "300").unwrap();
+    assert_eq!((s.browse, s.browse_width), (true, 300));
+    assert!(s.set("view", "columns").is_err());
+    s.set("view", "rows").unwrap();
+    assert!(s.browse, "choosing a view does not close Browse");
 }
 
 #[test]

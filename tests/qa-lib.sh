@@ -213,9 +213,17 @@ palette_open() {
 }
 
 # Run one palette entry: open, type, confirm.
+# Browse is a switch beside Rows and Grid: choosing one of those leaves it on,
+# so a section that wants to SEE Rows or Grid turns it off first (F4).
 palette_run() {
+  local command="$1"
+  case "$command" in
+    "View: Columns") command="View: Browse" ;;
+    "View: Rows"|"View: Grid")
+      if [[ "$(state "d['view']")" == "columns" ]]; then key F4; sleep 0.6; fi ;;
+  esac
   palette_open || return 1
-  typ "$1"
+  typ "$command"
   sleep 0.5
   key Return
   sleep 0.9

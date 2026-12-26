@@ -39,6 +39,7 @@ pub mod key {
     pub const F1: u32 = 0x0100_0030;
     pub const F2: u32 = 0x0100_0031;
     pub const F3: u32 = 0x0100_0032;
+    pub const F4: u32 = 0x0100_0033;
     pub const F8: u32 = 0x0100_0037;
     pub const PLUS: u32 = 0x2b;
     pub const MINUS: u32 = 0x2d;
@@ -124,7 +125,7 @@ const COMMON: &[Binding] = &[
         0,
         "columns-up",
         "←",
-        "Go to the parent in Columns",
+        "Go to the parent in Browse",
         "Navigate",
     ),
     b(
@@ -132,7 +133,7 @@ const COMMON: &[Binding] = &[
         0,
         "columns-enter",
         "→",
-        "Enter the folder in Columns",
+        "Enter the folder in Browse",
         "Navigate",
     ),
     b(
@@ -168,6 +169,7 @@ const COMMON: &[Binding] = &[
         "Two panes on / off",
         "View",
     ),
+    b(key::F4, 0, "toggle-browse", "F4", "Browse on / off", "View"),
     b(
         key::F8,
         0,
