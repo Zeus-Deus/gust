@@ -1,0 +1,180 @@
+import QtQuick
+import QtTest
+import com.gust.app as Gust
+
+// The search box over a stand-in for the worker side: answers arrive when a
+// test says so, as they do from the real one.
+Item {
+    id: top
+    width: 900
+    height: 700
+
+    Item {
+        id: fake
+        property string everywhere: ""
+        property string everywhere_thumbs: ""
+        property var calls: []
+        signal everywhere_done(string error)
+        function everywhere_open() { calls.push(["open"]) }
+        function everywhere_close() { calls.push(["close"]) }
+        function everywhere_query(t) { calls.push(["query", t]) }
+        function everywhere_go(token, show) { calls.push(["go", token, show]) }
+        function named(n) { return calls.filter(c => c[0] === n).map(c => c.slice(1)) }
+    }
+    Gust.SearchPanel { id: box; model: fake }
+    SignalSpy { id: closedSpy; target: box; signalName: "closed" }
+    SignalSpy { id: hereSpy; target: box; signalName: "hereRequested" }
+
+    TestCase {
+        name: "Stage2Everywhere"
+        when: windowShown
+
+        readonly property var input: findChild(box, "everywhereInput")
+        readonly property var list: findChild(box, "everywhereList")
+        readonly property var status: findChild(box, "everywhereStatus")
+        readonly property var empty: findChild(box, "everywhereEmpty")
+
+        function init() {
+            top.width = 900
+            box.hide()
+            fake.everywhere = ""
+            fake.everywhere_thumbs = ""
+            fake.calls = []
+            closedSpy.clear(); hereSpy.clear()
+            box.show("")
+            verify(input.activeFocus)
+        }
+        function row(name, extra) {
+            return Object.assign({ token: "local:" + name, name: name, where: "Home/Docs", d: false,
+                                   look: "f:" + name, group: "" }, extra || {})
+        }
+        function answer(query, names, extra) {
+            fake.everywhere = JSON.stringify(Object.assign({ query: query, rows: names.map(n => row(n)),
+                total: names.length, reading: false, known: 9, limited: false }, extra || {}))
+        }
+        function type(text) { for (const c of text) keyClick(c) }
+
+        function test_every_letter_asks_and_enter_opens_the_best() {
+            type("inv")
+            compare(fake.named("query"), [["i"], ["in"], ["inv"]])
+            answer("inv", ["invoice.pdf", "invite.txt"])
+            compare(status.text, "2 matches")
+            keyClick(Qt.Key_Return)
+            compare(fake.named("go"), [["local:invoice.pdf", false]])
+            compare(closedSpy.count, 0, "it closes once the file is known to open")
+            fake.everywhere_done("")
+            verify(!box.open)
+            compare(closedSpy.count, 1)
+            compare(fake.named("close").length, 1)
+        }
+        function test_enter_before_the_answer_opens_what_was_typed() {
+            type("a")
+            answer("a", ["apple"])
+            type("b")
+            keyClick(Qt.Key_Return)
+            compare(fake.named("go"), [], "never a row of the letters before")
+            answer("ab", ["abacus"])
+            compare(fake.named("go"), [["local:abacus", false]])
+            // Typing on takes it back.
+            type("c")
+            keyClick(Qt.Key_Return)
+            type("d")
+            answer("abcd", ["abcd.txt"])
+            compare(fake.named("go").length, 1)
+        }
+        function test_an_early_enter_waits_while_names_are_still_read() {
+            type("z")
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            answer("z", [], { reading: true })
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            compare(fake.named("go"), [])
+            verify(!empty.visible, "not yet a no")
+            answer("z", ["zebra"], { reading: true })
+            compare(fake.named("go"), [["local:zebra", true]], "shown in its folder, as asked")
+        }
+        function test_arrows_choose_and_more_names_keep_the_choice() {
+            type("x")
+            answer("x", ["x1", "x2", "x3"], { reading: true })
+            keyClick(Qt.Key_Down)
+            compare(box.current, 1)
+            compare(status.text, "3 matches · still looking…")
+            answer("x", ["x0", "x1", "x2", "x3"])
+            compare(box.rows[box.current].name, "x2", "the same file, wherever it moved")
+            keyClick(Qt.Key_Up); keyClick(Qt.Key_Up); keyClick(Qt.Key_Up); keyClick(Qt.Key_Up)
+            compare(box.current, 0)
+            keyClick(Qt.Key_Down)
+            type("y")
+            answer("xy", ["xy1", "xy2"])
+            compare(box.current, 0, "a new search starts at the best again")
+        }
+        function test_a_click_opens_and_its_button_shows_the_folder() {
+            type("f")
+            answer("f", ["f1", "f2"])
+            waitForRendering(box)
+            const second = list.itemAtIndex(1)
+            mouseClick(second, 120, second.height / 2)
+            compare(fake.named("go"), [["local:f2", false]])
+            mouseClick(second, second.width - 40, second.height / 2)
+            compare(fake.named("go")[1], ["local:f2", true])
+        }
+        function test_a_file_that_is_gone_says_so_and_stays_open() {
+            type("g")
+            answer("g", ["gone.txt"])
+            keyClick(Qt.Key_Return)
+            fake.everywhere_done('"gone.txt" is no longer there.')
+            verify(box.open)
+            compare(status.text, '"gone.txt" is no longer there.')
+            type("h")
+            verify(status.text !== '"gone.txt" is no longer there.')
+        }
+        function test_nothing_found_and_too_much_found() {
+            type("q")
+            answer("q", [])
+            verify(empty.visible)
+            compare(findChild(box, "everywhereEmptyTitle").text, "No matches")
+            answer("q", ["q1"], { total: 2490 })
+            verify(!empty.visible)
+            compare(status.text, "Best 1 of %1 matches".arg(Number(2490).toLocaleString(Qt.locale(), "f", 0)))
+        }
+        function test_before_typing_it_offers_recent_files_and_pins() {
+            fake.everywhere = JSON.stringify({ query: "", total: 3, rows: [
+                row("a.txt", { group: "recent" }), row("b.txt", { group: "recent" }),
+                row("Projects", { group: "pinned", d: true }) ] })
+            waitForRendering(box)
+            compare([0, 1, 2].map(i => list.itemAtIndex(i).heading), ["Recent files", "", "Pinned folders"])
+            compare(status.text, "")
+        }
+        function test_this_folder_takes_the_words_along() {
+            type("note")
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            verify(!box.open)
+            compare(hereSpy.count, 1)
+            compare(hereSpy.signalArguments[0][0], "note")
+        }
+        function test_escape_and_a_click_outside_close_it() {
+            keyClick(Qt.Key_Escape)
+            verify(!box.open)
+            box.show("")
+            mouseClick(top, 5, 690)
+            verify(!box.open)
+            compare(closedSpy.count, 2)
+        }
+        function test_a_home_on_a_server_is_explained() {
+            fake.everywhere = JSON.stringify({ query: "", rows: [], total: 0, nowhere: true })
+            type("w")
+            answer("w", [], { reading: true })
+            verify(empty.visible)
+            verify(findChild(box, "everywhereEmptyTitle").text.indexOf("another computer") > 0)
+        }
+        function test_it_fits_a_narrow_window() {
+            top.width = 360
+            type("n")
+            answer("n", ["a-rather-long-name-that-cannot-fit-in-a-narrow-window.txt"])
+            waitForRendering(box)
+            verify(input.width > 80, input.width)
+            const scope = findChild(box, "everywhereScope")
+            verify(input.mapToItem(top, input.width, 0).x <= scope.mapToItem(top, 0, 0).x)
+            verify(scope.mapToItem(top, scope.width, 0).x <= 360)
+        }
+    }
+}

@@ -24,6 +24,7 @@ Item {
     QtObject { id: settingsPanel; property bool open: false }
     QtObject { id: trashPanel; property bool open: false }
     QtObject { id: recentPanel; property bool open: false }
+    QtObject { id: everywherePanel; property bool open: false }
     QtObject { id: connectPanel; property bool open: false }
     QtObject { id: deviceSharing; property bool open: false }
     QtObject {

@@ -81,7 +81,8 @@ Rectangle {
     }
 
     readonly property var allActions: [
-        { id: "search",       label: "Search here and below", hint: "Ctrl+F", picker: true },
+        { id: "search",       label: "Search everywhere",     hint: "Ctrl+F" },
+        { id: "search-here",  label: "Search here and below", hint: "Ctrl+Shift+F", picker: true },
         { id: "tag-1",        label: "Tag red",                hint: "Alt+1" },
         { id: "tag-2",        label: "Tag orange",             hint: "Alt+2" },
         { id: "tag-3",        label: "Tag yellow",             hint: "Alt+3" },

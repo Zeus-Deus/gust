@@ -240,7 +240,15 @@ const COMMON: &[Binding] = &[
         CTRL,
         "search",
         "Ctrl+F",
-        "Search this folder and below as you type",
+        "Search everywhere as you type",
+        "Go",
+    ),
+    b(
+        key::F,
+        CTRL | SHIFT,
+        "search-here",
+        "Ctrl+Shift+F",
+        "Search this folder and below",
         "Go",
     ),
 ];

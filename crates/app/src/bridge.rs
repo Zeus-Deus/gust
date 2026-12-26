@@ -94,6 +94,10 @@ pub mod qobject {
         /// Thumbnails for the folder Browse previews, as they are rendered:
         /// JSON {token: the folder's, urls: {entry token: file URL}}.
         #[qproperty(QString, columns_thumbs)]
+        /// The search box's rows, as JSON (`everywhere::results`), and the
+        /// thumbnails that follow them: {token: file URL}.
+        #[qproperty(QString, everywhere)]
+        #[qproperty(QString, everywhere_thumbs)]
         #[qproperty(QString, template_items)]
         #[qproperty(QString, peek_visual)]
         /// Facts for the tracked Quick Look file, filled on a worker.
@@ -273,6 +277,26 @@ pub mod qobject {
         fn trash_restore(self: Pin<&mut DirModel>, token: &QString) -> QString;
         #[qsignal]
         fn trash_restore_done(self: Pin<&mut DirModel>, label: QString, message: QString);
+        /// Search everywhere: bring all names up to date on a worker and
+        /// offer something to start from (DESIGN §6.31).
+        #[qinvokable]
+        fn everywhere_open(self: Pin<&mut DirModel>);
+        /// Search for `text`; `everywhere` follows. Replaces a search still
+        /// under way.
+        #[qinvokable]
+        fn everywhere_query(self: Pin<&mut DirModel>, text: &QString);
+        /// The box closed: stop reading and searching. Names are kept.
+        #[qinvokable]
+        fn everywhere_close(self: Pin<&mut DirModel>);
+        /// Not searched for a while: give the memory back.
+        #[qinvokable]
+        fn everywhere_forget(self: &DirModel);
+        /// Open a row, or show it in its folder. Answers with
+        /// `everywhere_done`: empty when it went, else why not.
+        #[qinvokable]
+        fn everywhere_go(self: Pin<&mut DirModel>, token: &QString, show: bool);
+        #[qsignal]
+        fn everywhere_done(self: Pin<&mut DirModel>, error: QString);
         /// Browse: fill `columns_side` with what the cursor row is, on a
         /// worker: a folder's first entries, or a file's facts and text.
         #[qinvokable]
@@ -1272,6 +1296,19 @@ pub struct DirModelRust {
     columns_side: QString,
     columns_visual: QString,
     columns_thumbs: QString,
+    everywhere: QString,
+    everywhere_thumbs: QString,
+    /// What is typed in the search box.
+    everywhere_text: String,
+    /// Rows for an empty box.
+    everywhere_start: crate::everywhere::Shown,
+    everywhere_paths: std::collections::HashMap<String, PathBuf>,
+    /// The reading of names, and the search now under way.
+    everywhere_read: CancelToken,
+    everywhere_search: CancelToken,
+    everywhere_busy: bool,
+    /// More names came in during that search.
+    everywhere_again: bool,
     columns_visual_cancel: CancelToken,
     columns_gen: u64,
     template_items: QString,
@@ -1515,6 +1552,8 @@ impl Drop for DirModelRust {
         }
         self.peek_visual_cancel.cancel();
         self.columns_visual_cancel.cancel();
+        self.everywhere_read.cancel();
+        self.everywhere_search.cancel();
         self.peek_facts_ticket.cancel();
         self.connect_cancel.cancel();
         self.bookmark_connect_cancel.cancel();
@@ -1797,6 +1836,15 @@ impl DirModelRust {
             columns_side: QString::from(""),
             columns_visual: QString::from(""),
             columns_thumbs: QString::from(""),
+            everywhere: QString::default(),
+            everywhere_thumbs: QString::default(),
+            everywhere_text: String::new(),
+            everywhere_start: Default::default(),
+            everywhere_paths: Default::default(),
+            everywhere_read: CancelToken::new(),
+            everywhere_search: CancelToken::new(),
+            everywhere_busy: false,
+            everywhere_again: false,
             columns_visual_cancel: CancelToken::new(),
             columns_gen: 0,
             template_items: QString::from("[]"),
@@ -3481,6 +3529,223 @@ impl qobject::DirModel {
         }
         self.as_mut().begin_trash_work(paths);
         QString::default()
+    }
+
+    fn everywhere_open(mut self: Pin<&mut Self>) {
+        self.as_mut().everywhere_close();
+        let cancel = CancelToken::new();
+        {
+            let mut r = self.as_mut().rust_mut();
+            r.everywhere_read = cancel.clone();
+            r.everywhere_text.clear();
+            r.everywhere_start = Default::default();
+            r.everywhere_paths.clear();
+        }
+        self.as_mut().set_everywhere(QString::default());
+        self.as_mut().set_everywhere_thumbs(QString::default());
+        let hidden = self.as_ref().frame.hidden;
+        let (Some(thread), Some(home)) = (
+            self.as_ref().qt_thread_handle(),
+            std::env::var_os("HOME").map(PathBuf::from),
+        ) else {
+            return;
+        };
+        let work = move || {
+            let roots = gust_core::everywhere::places::current(&home);
+            let favour = crate::everywhere::favour();
+            let start = crate::everywhere::suggestions(&favour, &roots);
+            let nowhere = roots.is_empty();
+            let open = cancel.clone();
+            let _ = thread.queue(move |mut model| {
+                if open.is_cancelled() {
+                    return;
+                }
+                model.as_mut().rust_mut().everywhere_start = start;
+                if nowhere {
+                    let why = QString::from(&model.as_ref().everywhere_start.json);
+                    model.as_mut().set_everywhere(why);
+                } else if model.as_ref().everywhere_text.is_empty() {
+                    model.everywhere_run(true);
+                }
+            });
+            // Search again as the names grow by half, not at every report: the
+            // two compete for the same disk and processor.
+            let mut next = 0;
+            crate::everywhere::INDEX.refresh(&roots, hidden, &favour, &cancel, |names| {
+                if names.reading && names.items() < next {
+                    return;
+                }
+                next = names.items() * 3 / 2;
+                let open = cancel.clone();
+                let _ = thread.queue(move |model| {
+                    if !open.is_cancelled() {
+                        model.everywhere_run(false);
+                    }
+                });
+            });
+        };
+        std::thread::Builder::new()
+            .name("gust-names".into())
+            .spawn(work)
+            .ok();
+    }
+
+    fn everywhere_query(mut self: Pin<&mut Self>, text: &QString) {
+        self.as_mut().rust_mut().everywhere_text = text.to_string().trim().to_owned();
+        self.everywhere_run(true);
+    }
+
+    /// Search again: for a new text at once, for new names only when the
+    /// search under way is done, so that one always finishes.
+    fn everywhere_run(mut self: Pin<&mut Self>, new_text: bool) {
+        if self.as_ref().everywhere_busy && !new_text {
+            self.as_mut().rust_mut().everywhere_again = true;
+            return;
+        }
+        let text = self.as_ref().everywhere_text.clone();
+        let hidden = self.as_ref().frame.hidden;
+        let cancel = CancelToken::new();
+        let start = text
+            .is_empty()
+            .then(|| self.as_ref().everywhere_start.clone());
+        if start.is_some() && !new_text {
+            return; // names do not change what an empty box offers
+        }
+        {
+            let mut r = self.as_mut().rust_mut();
+            r.everywhere_search.cancel();
+            r.everywhere_search = cancel.clone();
+            r.everywhere_busy = true;
+            r.everywhere_again = false;
+        }
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return;
+        };
+        let work = move || {
+            let shown = match start {
+                Some(shown) => shown,
+                None => {
+                    let names = crate::everywhere::INDEX.snapshot();
+                    let query = gust_core::everywhere::Query::new(&text);
+                    let rows = crate::everywhere::ROWS;
+                    let Some(found) = names.search(&query, hidden, rows, &cancel) else {
+                        return;
+                    };
+                    crate::everywhere::results(&text, &found, &names)
+                }
+            };
+            let (json, paths) = (shown.json, shown.paths);
+            let current = cancel.clone();
+            let _ = thread.queue(move |mut model| {
+                if current.is_cancelled() {
+                    return;
+                }
+                let again = {
+                    let mut r = model.as_mut().rust_mut();
+                    r.everywhere_busy = false;
+                    r.everywhere_paths = paths;
+                    std::mem::take(&mut r.everywhere_again)
+                };
+                model.as_mut().set_everywhere(QString::from(&json));
+                if again {
+                    model.everywhere_run(false);
+                }
+            });
+            // Pictures once typing pauses, from the sandboxed renderer. The
+            // paths are absolute, so the folder they are joined to is moot.
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let mut urls = serde_json::Map::new();
+            let size = gust_thumbs::ThumbSize::Normal;
+            crate::thumbnails::run(Path::new("/"), shown.pictures, size, &cancel, |batch| {
+                for (path, url) in batch.into_iter().filter(|(_, url)| !url.is_empty()) {
+                    urls.insert(LocationKey::local(Path::new(&path)).to_token(), url.into());
+                }
+                let json = serde_json::Value::Object(urls.clone()).to_string();
+                let current = cancel.clone();
+                let _ = thread.queue(move |mut model| {
+                    if !current.is_cancelled() {
+                        model.as_mut().set_everywhere_thumbs(QString::from(&json));
+                    }
+                });
+            });
+        };
+        std::thread::Builder::new()
+            .name("gust-everywhere".into())
+            .spawn(work)
+            .ok();
+    }
+
+    fn everywhere_close(mut self: Pin<&mut Self>) {
+        let mut r = self.as_mut().rust_mut();
+        r.everywhere_read.cancel();
+        r.everywhere_search.cancel();
+        r.everywhere_busy = false;
+        r.everywhere_again = false;
+    }
+
+    fn everywhere_forget(&self) {
+        // Waits for a reading that is just stopping, so not on this thread.
+        std::thread::Builder::new()
+            .name("gust-forget".into())
+            .spawn(crate::everywhere::forget)
+            .ok();
+    }
+
+    fn everywhere_go(self: Pin<&mut Self>, token: &QString, show: bool) {
+        let path = self
+            .as_ref()
+            .everywhere_paths
+            .get(&token.to_string())
+            .cloned();
+        let (Some(path), Some(thread)) = (path, self.as_ref().qt_thread_handle()) else {
+            self.everywhere_done(QString::from("That result changed; choose it again."));
+            return;
+        };
+        let work = move || {
+            use std::os::unix::fs::PermissionsExt;
+            let name = path.file_name().unwrap_or(path.as_os_str()).to_owned();
+            let label = gust_core::location::escape_for_display(&name);
+            // The names may be a moment old: look before going anywhere.
+            let error = match path.symlink_metadata() {
+                Err(_) => format!("\"{label}\" is no longer there."),
+                Ok(_) if show || path.is_dir() => {
+                    let _ = thread.queue(move |mut model| {
+                        if !show {
+                            model.as_mut().navigate_path(path);
+                        } else if let Some(dir) = path.parent() {
+                            if gust_core::location::same_place(&model.as_ref().key, dir) {
+                                model.as_mut().relist_focusing(name);
+                            } else {
+                                model
+                                    .as_mut()
+                                    .navigate_path_focusing(dir.to_path_buf(), Some(name));
+                            }
+                        }
+                        model.everywhere_done(QString::default());
+                    });
+                    return;
+                }
+                Ok(_) if admin_session() => ADMIN_REFUSAL.to_string(),
+                Ok(_) => {
+                    // A link's own mode says nothing: ask about its target.
+                    let mode = path.metadata().ok().map(|m| m.permissions().mode());
+                    if gust_core::mime::needs_trusted_launch(&name, mode) {
+                        "Programs are not started from search. Show it in its folder instead."
+                            .to_string()
+                    } else {
+                        open_reporting(Some(thread.clone()), &path, mode)
+                            .err()
+                            .map(|e| e.to_string())
+                            .unwrap_or_default()
+                    }
+                }
+            };
+            let _ = thread.queue(move |model| model.everywhere_done(QString::from(&error)));
+        };
+        std::thread::Builder::new()
+            .name("gust-everywhere-go".into())
+            .spawn(work)
+            .ok();
     }
 
     fn request_columns(mut self: Pin<&mut Self>) {

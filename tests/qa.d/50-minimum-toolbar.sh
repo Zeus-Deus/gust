@@ -99,7 +99,7 @@ compact_toolbar_navigation() {
 
 compact_toolbar_actions() {
   local view
-  toolbar_menu_click "Search" || return 1
+  toolbar_menu_click "Search this folder" || return 1
   expect "Search from More opens the search bar" "d['searchBarActive']" "True"
   typ "q"
   expect "typing immediately starts the search" "d['findNeedle']" "q"
@@ -266,7 +266,9 @@ second_tab_toolbar() {
   check_more_width
   shot "50-more-second-tab-roomy"
   toolbar_click menuPoints Search || return 1
-  expect "the overflow Search action takes its click" "d['searchBarActive']" "True"
+  expect "the overflow Search action takes its click" "d['everywhereOpen']" "True"
+  ctrl f
+  expect "Ctrl+F again searches this folder" "d['searchBarActive']" "True"
   check_search_query
   shot "50-search-second-tab-roomy"
   key Escape
@@ -367,7 +369,7 @@ minimum_toolbar() {
         "0 < d['navButtonSize'][0] < d['navButtonSize'][1]" "True"
       compact_toolbar_navigation "$folder" || return 1
       shot "50-navigation-$zoom$shot_suffix"
-      toolbar_menu_click "Search" || return 1
+      toolbar_menu_click "Search this folder" || return 1
       expect "Search from More takes its click at doubled spacing" "d['searchBarActive']" "True"
       key Escape
       vm hyprctl dispatch 'hl.dsp.window.resize({ x = 900, y = 320 })' >/dev/null
@@ -393,7 +395,9 @@ minimum_toolbar() {
       expect "the path hitbox ends before Search" \
         "0 < d['toolbarPoints']['pathStart'][0] < d['toolbarPoints']['pathEnd'][0] <= d['toolbarPoints']['searchStart'][0]" "True"
       toolbar_click toolbarPoints search || return 1
-      expect "the adjacent Search button takes its click" "d['searchBarActive']" "True"
+      expect "the adjacent Search button takes its click" "d['everywhereOpen']" "True"
+      ctrl f
+      expect "Ctrl+F again searches this folder" "d['searchBarActive']" "True"
       check_search_query
       expect "the search hint fits at normal spacing" "d['searchHintShown']" "True"
       shot "50-search-$zoom"
@@ -428,7 +432,8 @@ minimum_toolbar() {
       expect "wider client" "d['windowWidth']" "900"
       shot "50-wide-$zoom"
       toolbar_click toolbarPoints search || return 1
-      expect "widening restores the inline Search button" "d['searchBarActive']" "True"
+      expect "widening restores the inline Search button" "d['everywhereOpen']" "True"
+      ctrl f
       check_search_query
       expect "widening leaves room for the search hint" "d['searchHintShown']" "True"
       key Escape

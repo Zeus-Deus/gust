@@ -742,11 +742,12 @@ the rollback is the part that must be right.
 
 ## 6.3 Scoped search (`:find`)
 
-Search is an explicit, scoped, cancellable walk — never a silent recursive
-crawl (plan §2, §4).
+Search in a folder is an explicit, scoped, cancellable walk — never a silent
+recursive crawl (plan §2, §4). Search everywhere (§6.31) is separate: it knows
+names only, never the network, and starts only when its box is opened.
 
 - **Scope is chosen, not assumed.** `:find NAME` searches the current folder
-  and below. Broadening to Home is a separate verb the user picks.
+  and below (Ctrl+Shift+F). Everywhere is a separate verb, Ctrl+F.
 - **Never crosses a device boundary**, so a search cannot wander into a
   network mount or another disk that was merely mounted underneath.
 - Runs on a worker with a cancel token. Escape cancels it. Session callers
@@ -787,7 +788,8 @@ and tags. Query-only errors reset on replay while traversal omissions remain.
 `invalidate()` restarts after directory watch changes. No persistent
 global index or implicit Home crawl is created. Each replay uses fresh no-follow
 metadata/xattrs, so removed/replaced paths and external tag edits are not
-treated as durable cached authority.
+treated as durable cached authority. (Search everywhere has its own index of
+names, in memory only: §6.31.)
 
 Enumeration, candidate metadata, tag reads and cache markers share descriptor
 anchoring. A session retains its root descriptor and caches each candidate's
@@ -3404,6 +3406,50 @@ Columns view and keeps its name in code (`viewMode === "columns"`,
   places and the administrator window get none.
 - → enters the folder under the cursor and ← goes to the parent; a folder's
   arrow in the column does the same as →.
+
+## 6.31 Search everywhere
+
+**Ctrl+F** opens one box over the window (`SearchPanel.qml`) that finds files
+and folders by name, as you type, wherever they are. `core::everywhere` does
+the work; the UI thread neither reads nor matches.
+
+**Where.** Home, local disks mounted inside it, and the mounted drives the
+sidebar shows (`places`). Never a network or cloud mount: filesystems are
+allowed by name, an unknown one is left out, and an `autofs` point is entered
+only when /etc/fstab says it is a local disk. Such places are named in results
+but not entered. A Home that is itself remote is not read; the box says so.
+Open and Save dialogs and the administrator window keep searching only the
+folder they show.
+
+**When.** Nothing is read until the box opens. The first time reads every name,
+nearest folders first, and results appear while it goes on. After that, opening
+the box looks at each folder's time and reads only those that changed; a
+FAT or NTFS drive, whose folder times are not dependable, is read in full.
+Closing the box stops the reading; the next opening goes on from there. Names
+live in memory only, are never written to disk, and are let go five minutes
+after the box was last closed. At most 6,000,000 names are kept, and the box
+says when that is reached.
+
+**Matching** (`matching`). Words in any order; each must be in the name or in
+the name of a folder above it, at least one in the name itself. Capitals and
+accents do not matter. A slip is a wrong, missing, extra or swapped letter: one
+is forgiven in words of 4 to 7 letters, two in longer ones, none in shorter.
+Names that only nearly match are added when fewer than five others (outside
+generated folders) match as typed.
+
+**Order**, most important first: as typed before nearly; generated folders
+(`node_modules`, `__pycache__`, anything holding CACHEDIR.TAG or pyvenv.cfg)
+last; whole name, start of the name, start of a word, inside a word, only in a
+folder above; recently used files; pinned folders and what is in them; Home
+before drives; nearer the top; folders before files; much shorter names. 100 rows
+are shown, all matches are counted. Hidden names follow the pane's setting.
+
+**Rows** carry their raw path token, and only a row on screen can be opened
+(`everywhere_go`). Enter opens, Ctrl+Enter shows it in its folder; programs are
+never started. Enter before the answer to the last letter waits for it. Ctrl+F
+again hands the words to the search of this folder. An empty box offers recent
+files and pinned folders. Thumbnails follow once typing pauses, from the same
+sandboxed renderer as everywhere else.
 
 ## 7. Undo journal
 

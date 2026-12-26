@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Search as you type (Ctrl+F): ranked results while typing, Esc back to the
+# Search this folder as you type (Ctrl+Shift+F): ranked results while typing, Esc back to the
 # folder AND the row you left, Enter keeps the results, build output skipped.
 say "44 · search as you type"
 stop_gust
@@ -18,9 +18,9 @@ wait_for "d['model']['settled']" "True" 15 >/dev/null
 typ "Work"; sleep 1.2
 expect "cursor starts on Work" "d['model']['cursor_name']" "Work"
 
-ctrl f
+ctrl_shift f
 wait_for "d['searchBarActive']" "True" 5 >/dev/null
-expect "Ctrl+F opens the search field" "d['searchBarActive']" "True"
+expect "Ctrl+Shift+F opens the search field" "d['searchBarActive']" "True"
 typ "bench"
 wait_for "d['finding']" "True" 5 >/dev/null
 wait_for "d['hintStatus'].split(' ')[0]" "5" 5 >/dev/null
@@ -38,7 +38,7 @@ expect "Esc closes the field" "d['searchBarActive']" "False"
 expect "Esc returns to the row you were on" "d['model']['cursor_name']" "Work"
 expect_location "Esc returns to the folder you were in" "$SRCH"
 
-ctrl f
+ctrl_shift f
 wait_for "d['searchBarActive']" "True" 5 >/dev/null
 typ "notes"
 wait_for "d['finding']" "True" 5 >/dev/null
@@ -54,7 +54,7 @@ expect "Esc from kept results returns to the row you left" "d['model']['cursor_n
 
 # The two typed in quick succession: the results are for the final text,
 # never a slower earlier search that finished last.
-ctrl f
+ctrl_shift f
 wait_for "d['searchBarActive']" "True" 5 >/dev/null
 typ "b"; typ "ench-2026"
 wait_for "d['findNeedle'] == 'bench-2026' and not d['findPending']" "True" 5 >/dev/null

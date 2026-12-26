@@ -15,6 +15,7 @@ fn main() {
         "ui/IconGridView.qml",
         "ui/TileLayout.qml",
         "ui/TileHeading.qml",
+        "ui/SearchPanel.qml",
         "ui/FolderPreview.qml",
         "ui/EdgeGrip.qml",
         "ui/GridThumbnail.qml",

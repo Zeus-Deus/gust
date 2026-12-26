@@ -43,6 +43,7 @@ Item {
         property var permissionsDialog: ({open: false})
         property var trashPanel: ({open: false})
         property var recentPanel: ({open: false})
+        property var everywherePanel: ({open: false})
         property var filterInput: ({activeFocus: false})
         property var searchInput: ({activeFocus: false})
         property int recoveryOpened: 0

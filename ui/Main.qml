@@ -1361,7 +1361,7 @@ Window {
         if (recovery !== "" && !confirm.visible && !connectionRecovery.visible && !prompt.visible && !prompt.claimingFocus
             && !connectPanel.open && !palette.visible && !quickLook.open && !conflictDialog.visible
             && !contextMenu.open && !settingsPanel.open && !renameCard.open && !permissionsDialog.open && !trashPanel.open
-            && !recentPanel.open && !filterInput.activeFocus && !searchInput.activeFocus
+            && !recentPanel.open && !everywherePanel.open && !filterInput.activeFocus && !searchInput.activeFocus
             && win.runningJobModels().length === 0) {
             connectionRecovery.routeKey = recovery
             connectionRecovery.open(qsTr("Connection lost"),
@@ -1990,7 +1990,7 @@ Window {
     // selection band is in flight, a file created or deleted by another program must not shift the
     // rows under it: the rename would hit the wrong file. Live updates, and
     // finished re-sorts and re-filters, wait and land when it closes.
-    readonly property bool liveHold: palette.visible || confirm.visible || connectionRecovery.visible || settingsPanel.open || trashPanel.open || recentPanel.open || connectPanel.open || deviceSharing.open
+    readonly property bool liveHold: palette.visible || confirm.visible || connectionRecovery.visible || settingsPanel.open || trashPanel.open || recentPanel.open || connectPanel.open || deviceSharing.open || everywherePanel.open
                                      || contextMenu.open || contextMenu.dispatching || conflictDialog.visible || quickLook.open
                                      || prompt.visible || prompt.claimingFocus || renameCard.open
                                      || paneA.dragActive || (paneBLoader.item ? paneBLoader.item.dragActive : false)
@@ -2279,7 +2279,29 @@ Window {
         filterInput.forceActiveFocus()
     }
 
-    /// Ctrl+F edits the same query whose results are on screen.
+    /// Ctrl+F: everywhere (DESIGN §6.31). Results of a search in this folder
+    /// are edited where they are. A dialog and the administrator window
+    /// search only the folder they show.
+    function searchEverywhere() {
+        if (win.chooserMode !== "" || win.adminMode || (dirModel && dirModel.finding)) {
+            win.openSearch()
+            return
+        }
+        hints.message = ""
+        if (filterBar.searchActive) win.closeSearch(false)
+        forgetNames.stop()
+        everywherePanel.show("")
+        win.qaDump("everywhere-open")
+    }
+    // The names of every file take memory. Keep them while they are likely to
+    // be wanted again.
+    Timer {
+        id: forgetNames
+        interval: 5 * 60 * 1000
+        onTriggered: if (dirModel) dirModel.everywhere_forget()
+    }
+
+    /// This folder and below. Edits the query whose results are on screen.
     function openSearch(insideFiles = false) {
         hints.message = ""
         if (filterBar.filterActive) win.clearFilter()
@@ -2335,6 +2357,7 @@ Window {
     readonly property bool overlayUp:
         palette.visible || confirm.visible || connectionRecovery.visible || contextMenu.open
         || conflictDialog.visible || settingsPanel.open || trashPanel.open || recentPanel.open || connectPanel.open
+        || everywherePanel.open
         || prompt.visible || prompt.claimingFocus || renameCard.open || permissionsDialog.open
         || deviceSharing.open
 
@@ -2676,7 +2699,8 @@ Window {
         if (a === "new-file") { win.askNewFile(); return true }
         if (a === "new-folder") { win.askNewFolder(); return true }
         if (a === "jump") { palette.openJump(); return true }
-        if (a === "search") { win.openSearch(); return true }
+        if (a === "search") { win.searchEverywhere(); return true }
+        if (a === "search-here") { win.openSearch(); return true }
         if (a === "eject") {
             const dev = dirModel.device_here()
             if (dev === "") hints.message = qsTr("This folder is not on a removable drive")
@@ -3047,8 +3071,9 @@ Window {
         else if (a === "bulk-pattern") {
             win.askBulkPattern()
         }
-        else if (a === "search") {
-            win.openSearch()
+        else if (a === "search" || a === "search-here") {
+            if (a === "search") win.searchEverywhere()
+            else win.openSearch()
             return // Keep the keyboard in the search field.
         }
         else if (a === "close-search") win.closeSearch(false)
@@ -3279,7 +3304,7 @@ Window {
             || palette.visible || prompt.visible || prompt.claimingFocus
             || confirm.visible || connectionRecovery.visible || conflictDialog.visible
             || renameCard.open || quickLook.open || settingsPanel.open
-            || trashPanel.open || recentPanel.open || connectPanel.open || deviceSharing.open
+            || trashPanel.open || recentPanel.open || connectPanel.open || deviceSharing.open || everywherePanel.open
             || permissionsDialog.open || keyMapPanel.open || !!win.bulkConfirmPending
     onMenuBlockedChanged: { if (win.menuBlocked) win.menuIntent = null }
     function menuIntentSettled() {
@@ -3385,6 +3410,7 @@ Window {
               hint: "Ctrl+H", action: "toggle-hidden" },
             { label: qsTr("Reload"), hint: "Ctrl+R", action: "reload" },
             sep,
+            { label: qsTr("Search this folder"), hint: "Ctrl+Shift+F", action: "search-here" },
             { label: qsTr("Search inside files…"), hint: "", action: "grep" },
             { label: qsTr("All commands…"), hint: ":", action: "palette" },
             { label: qsTr("Keyboard shortcuts"), hint: "F1", action: "keys" }
@@ -4112,7 +4138,7 @@ Window {
                     active: filterBar.showSearch
                     onClicked: {
                         if (filterBar.searchActive) win.closeSearch(false)
-                        else win.openSearch()
+                        else win.searchEverywhere()
                     }
                 }
                 BarButton {
@@ -5458,6 +5484,21 @@ Window {
     }
 
     LazyPanel {
+        id: everywherePanel
+        function show(text) { load().show(text) }
+        sourceComponent: SearchPanel {
+            model: dirModel
+            onClosed: { forgetNames.restart(); win.focusList(); win.qaDump("everywhere-closed") }
+            onHereRequested: (text) => {
+                win.openSearch()
+                searchInput.text = text
+                searchDebounce.restart()
+            }
+            onAnswerChanged: win.qaDump("everywhere")
+            onCurrentChanged: win.qaDump("everywhere")
+        }
+    }
+    LazyPanel {
         id: recentPanel
         function show(json) { load().show(json) }
         sourceComponent: RecentPanel {
@@ -6269,6 +6310,12 @@ Window {
             settingsScrollY: settingsPanel.scrollY,
             trashOpen: trashPanel.open,
             recentOpen: recentPanel.open,
+            everywhereOpen: everywherePanel.open,
+            everywhereText: everywherePanel.open ? everywherePanel.item.text : "",
+            everywhereResults: everywherePanel.open ? everywherePanel.item.resultNames().slice(0, 12) : [],
+            everywhereCurrent: everywherePanel.open ? everywherePanel.item.current : -1,
+            everywhereSettled: everywherePanel.open && everywherePanel.item.settled && !everywherePanel.item.answer.reading,
+            everywhereStatus: everywherePanel.open ? everywherePanel.item.statusText() : "",
             deleteTotal: dirModel.delete_total,
             recentItems: recentPanel.item ? recentPanel.item.items.slice(0, 5).map(i => i.name + "|" + i.folder) : [],
             trashItems: trashPanel.items.map(i => i.shown + "|" + i.from),

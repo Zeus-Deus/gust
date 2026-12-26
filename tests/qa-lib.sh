@@ -101,6 +101,7 @@ for c in json.load(sys.stdin):
 }
 key()  { vm wtype -k "$1" >/dev/null 2>&1; sleep 0.6; }
 typ()  { vm wtype "$1"    >/dev/null 2>&1; sleep 0.7; }
+ctrl_shift() { vm wtype -M ctrl -M shift -k "$1" -m shift -m ctrl >/dev/null 2>&1; sleep 0.5; }
 ctrl() { vm wtype -M ctrl -k "$1" -m ctrl >/dev/null 2>&1; sleep 0.5; }
 shot() { vm grim "$OUTDIR/$1.png" >/dev/null 2>&1; }
 

@@ -5,6 +5,7 @@ mod callback_metrics;
 mod cli;
 mod clipboard;
 mod directory_cache;
+mod everywhere;
 mod fm1;
 mod folder_jump;
 mod folder_sizes;

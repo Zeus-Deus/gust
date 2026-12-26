@@ -20,6 +20,7 @@ Item {
     QtObject { id: keyMapPanel; property bool open: false }
     QtObject { id: trashPanel; property bool open: false }
     QtObject { id: recentPanel; property bool open: false }
+    QtObject { id: everywherePanel; property bool open: false }
     QtObject { id: connectPanel; property bool open: false }
     QtObject { id: deviceSharing; property bool open: false }
     QtObject { id: conflictDialog; property bool visible: false }
@@ -105,6 +106,7 @@ Item {
             keyMapPanel.open = false
             trashPanel.open = false
             recentPanel.open = false
+            everywherePanel.open = false
             connectPanel.open = false
             deviceSharing.open = false
             connectionRecovery.visible = false
@@ -314,7 +316,7 @@ Item {
         }
         function test_other_modal_cancels_waiting_menu_data() {
             return [ {tag: "permissions", panel: permissionsDialog}, {tag: "keys", panel: keyMapPanel},
-                     {tag: "trash", panel: trashPanel}, {tag: "recent", panel: recentPanel},
+                     {tag: "trash", panel: trashPanel}, {tag: "recent", panel: recentPanel}, {tag: "everywhere", panel: everywherePanel},
                      {tag: "connect", panel: connectPanel}, {tag: "sharing", panel: deviceSharing} ]
         }
         function test_other_modal_cancels_waiting_menu(data) {

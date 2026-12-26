@@ -76,7 +76,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--source", type=Path, required=True)
     ap.add_argument("--output", type=Path, required=True)
-    ap.add_argument("--only", choices=["views", "main", "pane_focus", "targets", "qa_probe", "menu", "release", "preferences", "browse"], default=None)
+    ap.add_argument("--only", choices=["views", "main", "pane_focus", "targets", "qa_probe", "menu", "release", "preferences", "browse", "everywhere"], default=None)
     args = ap.parse_args()
     source, out = args.source.resolve(), args.output.resolve()
     if out.exists():
@@ -271,6 +271,7 @@ def main():
         for n in ["setBrowse", "tabLook", "paneViewMode", "setView", "adoptView", "applyRememberedView",
                   "refreshPanes", "paneModel", "applySettings"]))
     (tests / "tst_stage2_browse.qml").write_text(browse)
+    shutil.copy(source / "ui/tests/stage2/tst_stage2_everywhere.qml.in", tests / "tst_stage2_everywhere.qml")
 
     for d in ["home", "tmp", "runtime", "config", "data", "cache", "state"]:
         (out / d).mkdir(mode=0o700)
@@ -282,7 +283,7 @@ def main():
            "QSG_RENDER_LOOP": "basic", "QT_FORCE_STDERR_LOGGING": "1",
            "QT_ASSUME_STDERR_HAS_CONSOLE": "1"}
     results = {}
-    names = ["views", "main", "pane_focus", "targets", "qa_probe", "menu", "release", "preferences", "browse"] if not args.only else [args.only]
+    names = ["views", "main", "pane_focus", "targets", "qa_probe", "menu", "release", "preferences", "browse", "everywhere"] if not args.only else [args.only]
     for name in names:
         qml = tests / f"tst_stage2_{name}.qml"
         argv = ["/usr/lib/qt6/bin/qmltestrunner", "-import", str(out / "imports"), "-input", str(qml)]

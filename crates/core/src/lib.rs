@@ -13,6 +13,7 @@ pub mod devices;
 pub mod dirsize;
 pub mod drop;
 pub mod entry;
+pub mod everywhere;
 pub mod filemanager1;
 pub mod grep;
 pub mod handoff;

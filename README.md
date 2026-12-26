@@ -11,7 +11,8 @@ and their prerequisites.
 ## Current source scope
 
 - Rows and Grid views, and Browse: a file column with a live preview; tabs, two panes, keyboard navigation,
-  type-ahead, filtering and scoped filename/content search.
+  type-ahead, filtering, typo-tolerant search of every file name, and
+  search by name or contents inside one folder.
 - Copy, move, duplicate, rename and bulk rename; conflict choices including
   directory merge; drag and drop and file clipboard integration.
 - Trash/restore and identity-checked undo for supported operations. Permanent
