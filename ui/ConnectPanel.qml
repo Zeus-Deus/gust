@@ -398,7 +398,7 @@ Item {
                                     + foot.implicitHeight + Tokens.spaceXl * 2))
         color: Tokens.backgroundDark
         border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        border.color: Tokens.outline
         MouseArea { anchors.fill: parent }
 
         Column {
@@ -682,7 +682,7 @@ Item {
                         width: routesLabel.implicitWidth + Tokens.spaceLg
                         height: Tokens.controlHeight - Tokens.spaceSm
                         color: "transparent"
-                        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                        border.color: Tokens.outline
                         border.width: Tokens.borderWidth
                         Text {
                             id: routesLabel
@@ -708,7 +708,7 @@ Item {
                         width: offLabel.implicitWidth + Tokens.spaceLg * 2
                         height: Tokens.controlHeight - Tokens.spaceSm
                         color: offMouse.containsMouse ? Tokens.withAlpha(Tokens.danger, 0.2) : "transparent"
-                        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                        border.color: Tokens.outline
                         border.width: Tokens.borderWidth
                         Text {
                             textFormat: Text.PlainText

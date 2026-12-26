@@ -229,7 +229,7 @@ Rectangle {
                         border.width: Math.max(1, Tokens.borderWidth)
                         border.color: activeFocus ? Tokens.accent
                                       : btn.primary ? Tokens.accent
-                                      : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                                      : Tokens.outline
                         activeFocusOnTab: enabledChoice
                         function activate() {
                             if (modelData.id === "cancel") root.cancel()

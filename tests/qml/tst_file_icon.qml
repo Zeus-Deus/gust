@@ -130,25 +130,24 @@ TestCase {
     }
 
     function verifyPage(image, frame, tag) {
-        const x = Math.round(frame.x + frame.width * 0.5)
-        const y = Math.round(frame.y + frame.height * 0.32)
-        // Interior is a tint over the background, never an opaque family colour.
-        // A broad alpha range tolerates raster rounding and small design changes.
-        const alpha = (image.red(x, y) - 32) / (255 - 32)
-        verify(alpha >= 0.06 && alpha <= 0.24,
-               tag + ": expected translucent page interior, got " + image.pixel(x, y))
-        verify(image.red(x, y) > image.green(x, y), tag + ": missing media tint")
-        // A horizontal cross-section must also contain a substantially stronger
-        // outline. This prevents an empty icon or a flat faint rectangle passing.
-        let strongest = 0
-        for (let dx = 0; dx < Math.ceil(frame.width); ++dx)
-            strongest = Math.max(strongest, image.red(Math.round(frame.x) + dx, y))
-        verify(strongest > 150, tag + ": missing visible page outline")
+        const at = (fx, fy) => [Math.round(frame.x + frame.width * fx),
+                                Math.round(frame.y + frame.height * fy)]
+        const strength = (p) => (image.red(p[0], p[1]) - 32) / (255 - 32)
+        // The sheet is a shade of the family colour, clearly there and never
+        // the full colour. A broad range tolerates raster rounding.
+        const sheet = at(0.5, 0.32)
+        verify(strength(sheet) >= 0.25 && strength(sheet) <= 0.5,
+               tag + ": expected a shaded sheet, got " + image.pixel(sheet[0], sheet[1]))
+        verify(image.red(sheet[0], sheet[1]) > image.green(sheet[0], sheet[1]), tag + ": missing media tint")
+        // The folded corner is the full colour: a flat rectangle cannot pass.
+        const corner = at(0.726, 0.174)
+        verify(strength(corner) > 0.75, tag + ": missing folded corner, got "
+               + image.pixel(corner[0], corner[1]))
         // Both ends must be present: an empty or vertically truncated
         // HiDPI layer must not pass by drawing one correct cross-section.
         for (const fraction of [0.12, 0.88]) {
-            const endY = Math.round(frame.y + frame.height * fraction)
-            verify(!isBackground(image, x, endY), tag + ": truncated page silhouette")
+            const end = at(0.4, fraction)
+            verify(strength(end) >= 0.25, tag + ": page truncated at " + fraction)
         }
     }
 
@@ -190,7 +189,7 @@ TestCase {
         verifyClipped(capture("clip-" + data.tag), data.tag)
     }
 
-    function test_grid_translucent_fill_and_outline() {
+    function test_grid_sheet_and_folded_corner() {
         startGrid()
         const image = capture("grid-paint")
         verifyPage(image, iconFrame(visibleIcon()), "grid page")
@@ -299,6 +298,43 @@ TestCase {
             }
         } finally {
             Tokens.magenta = original
+        }
+    }
+
+    // The paper stands out of the folder at rest and rises when it is
+    // pointed at; a page and a small folder do not move at all.
+    function test_paper_rises_out_of_an_open_folder() {
+        smallIcon.look = "folder\t\t\t"
+        smallIcon.size = 100
+        smallIcon.visible = true
+        // Just above the paper's resting edge, clear of the folder's tab.
+        const p = smallIcon.mapToItem(scene, 60, 100 - 78 + 8)
+        const probe = [Math.round(p.x), Math.round(p.y)]
+        const rest = capture("folder-rest")
+        smallIcon.open = true
+        tryCompare(smallIcon, "lift", 1)
+        const raised = capture("folder-open")
+        verify(raised.red(probe[0], probe[1]) > rest.red(probe[0], probe[1]) + 40,
+               "paper must rise: " + rest.pixel(probe[0], probe[1]) + " -> " + raised.pixel(probe[0], probe[1]))
+        smallIcon.open = false
+        tryCompare(smallIcon, "lift", 0)
+        compare(capture("folder-closed").pixel(probe[0], probe[1]), rest.pixel(probe[0], probe[1]))
+        smallIcon.size = 18
+        smallIcon.open = true
+        compare(smallIcon.lift, 0)
+        smallIcon.size = 100
+        smallIcon.look = "page\timage\t\t"
+        compare(smallIcon.lift, 0)
+    }
+
+    function test_known_folders_have_their_own_colour_and_others_the_accent() {
+        smallIcon.look = "folder\t\t\tdocuments"
+        compare(smallIcon.hue, Tokens.warn)
+        smallIcon.look = "folder\t\t\tmusic"
+        compare(smallIcon.hue, Tokens.magenta)
+        for (const other of ["", "home", "pictures"]) {
+            smallIcon.look = "folder\t\t\t" + other
+            compare(smallIcon.hue, Tokens.accent)
         }
     }
 }

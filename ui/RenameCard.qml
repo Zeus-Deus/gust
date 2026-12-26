@@ -170,7 +170,7 @@ Rectangle {
                             color: Tokens.backgroundDark
                             border.width: Math.max(1, Tokens.borderWidth)
                             border.color: (modelData.which === 0 ? findInput : replaceInput).activeFocus
-                                          ? Tokens.accent : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                                          ? Tokens.accent : Tokens.outline
                             Component.onCompleted: {
                                 const input = modelData.which === 0 ? findInput : replaceInput
                                 input.parent = this
@@ -185,7 +185,7 @@ Rectangle {
                     radius: Tokens.radius
                     color: applyHover.containsMouse ? Tokens.withAlpha(Tokens.accent, 0.2) : "transparent"
                     border.width: Math.max(1, Tokens.borderWidth)
-                    border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                    border.color: Tokens.outline
                     opacity: findInput.text !== "" ? 1.0 : 0.4
                     Text {
                         id: applyLabel
@@ -221,7 +221,7 @@ Rectangle {
                 color: Tokens.backgroundDark
                 radius: Tokens.radius
                 border.width: Math.max(1, Tokens.borderWidth)
-                border.color: editor.activeFocus ? Tokens.accent : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                border.color: editor.activeFocus ? Tokens.accent : Tokens.outline
                 clip: true
 
                 Flickable {
@@ -364,7 +364,7 @@ Rectangle {
                         color: hover.containsMouse && live ? Tokens.withAlpha(Tokens.accent, 0.2) : "transparent"
                         border.width: Math.max(1, Tokens.borderWidth)
                         border.color: modelData.id === "rename" ? Tokens.accent
-                                      : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                                      : Tokens.outline
                         Component.onCompleted: if (modelData.id === "rename") root.renameButton = btn
                                                else root.cancelButton = btn
                         Text {

@@ -52,7 +52,7 @@ Rectangle {
         anchors.top: parent.top
         width: parent.width
         height: Tokens.borderWidth
-        color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        color: Tokens.line
     }
 
     Text {
@@ -80,7 +80,7 @@ Rectangle {
         color: Tokens.background
         border.width: Math.max(1, Tokens.borderWidth)
         border.color: nameField.activeFocus ? Tokens.accent
-                                            : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                                            : Tokens.outline
         TextInput {
             id: nameField
             objectName: "chooserName"
@@ -149,7 +149,7 @@ Rectangle {
             color: activeFocus ? Tokens.withAlpha(Tokens.foreground, 0.14)
                                : filterHover.hovered ? Tokens.withAlpha(Tokens.foreground, 0.08) : "transparent"
             border.width: Math.max(1, Tokens.borderWidth)
-            border.color: activeFocus ? Tokens.accent : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+            border.color: activeFocus ? Tokens.accent : Tokens.outline
             activeFocusOnTab: true
             HoverHandler { id: filterHover }
             Text {

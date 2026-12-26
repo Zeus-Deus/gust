@@ -57,6 +57,9 @@ QtObject {
     readonly property int fontSubtitle: 20
     readonly property int fontTitle: 22
     readonly property string fontFamily: "monospace"
+    readonly property string monoFamily: "monospace"
+    readonly property color line: "#404040"
+    readonly property color outline: "#606060"
     function withAlpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
 }
 ''')

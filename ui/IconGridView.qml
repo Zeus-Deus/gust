@@ -203,7 +203,7 @@ FocusScope {
                         readonly property bool bare: thumb.status !== Image.Ready
                         color: bare ? "transparent" : Tokens.withAlpha(Tokens.foreground, 0.06)
                         border.width: bare ? 0 : Tokens.borderWidth
-                        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                        border.color: Tokens.outline
                         radius: Tokens.radius
 
                         // The drawn icon (DESIGN §6.21) is what a tile shows
@@ -215,6 +215,7 @@ FocusScope {
                             size: Math.round(parent.width * 0.62)
                             visible: thumb.status !== Image.Ready
                             look: Tokens.iconLook(iconKey)
+                            open: hover.hovered || isSelected || cell.GridView.isCurrentItem
                             opacity: clipMark === "cut" || isHidden ? 0.55 : 1
                         }
 

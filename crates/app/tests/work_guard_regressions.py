@@ -57,6 +57,9 @@ QtObject {
     readonly property int fontHeading: 20
     readonly property bool nerdGlyphs: false
     readonly property string fontFamily: "monospace"
+    readonly property string monoFamily: "monospace"
+    readonly property color line: "#404040"
+    readonly property color outline: "#606060"
     function withAlpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
 }
 """

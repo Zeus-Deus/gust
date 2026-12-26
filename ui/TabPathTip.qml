@@ -36,7 +36,7 @@ Rectangle {
     radius: Tokens.radius
     color: Tokens.menuBackground
     border.width: Math.max(1, Tokens.borderWidth)
-    border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+    border.color: Tokens.outline
 
     Timer {
         id: showDelay

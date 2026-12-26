@@ -188,7 +188,7 @@ Item {
                          header.height + col.implicitHeight + verticalInset * 2 + bottomInset)
         color: Tokens.backgroundDark
         border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        border.color: Tokens.outline
         MouseArea { anchors.fill: parent }   // clicks inside do not close
 
         Item {
@@ -342,7 +342,7 @@ Item {
                                     // label keeps full contrast in every theme.
                                     color: chosen ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.16))
                                            : optMouse.containsMouse ? Tokens.withAlpha(Tokens.foreground, 0.08) : "transparent"
-                                    border.color: chosen ? Tokens.accent : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                                    border.color: chosen ? Tokens.accent : Tokens.outline
                                     border.width: Tokens.borderWidth
                                     Text {
                                         textFormat: Text.PlainText

@@ -606,13 +606,18 @@ Window {
         const s = win.prefs
         if (s.ready !== true) return
         const was = win.appliedSettings
-        win.appliedSettings = { key_preset: s.key_preset, sidebar: s.sidebar, spacing: s.spacing, show_hidden: s.show_hidden }
+        win.appliedSettings = { key_preset: s.key_preset, sidebar: s.sidebar, sidebar_width: s.sidebar_width,
+                                spacing: s.spacing, show_hidden: s.show_hidden }
         if (was.key_preset !== s.key_preset)
             win.keyPreset = ["vim", "mac", "windows"].includes(s.key_preset) ? s.key_preset : "standard"
         if (was.sidebar !== s.sidebar) win.sidebarVisible = s.sidebar !== false
+        if (was.sidebar_width !== s.sidebar_width) win.sidebarWidth = s.sidebar_width || 0
         if (was.spacing !== s.spacing) Tokens.density = s.spacing > 0 ? s.spacing : 1.0
         if (was.show_hidden !== s.show_hidden) win.defaultShowHidden = s.show_hidden === true
     }
+    /// A refused save leaves the width as dragged for this window; it is not
+    /// worth interrupting anyone over.
+    function saveSidebarWidth() { dirModel.settings_set("sidebar_width", String(win.sidebarWidth)) }
     property bool defaultShowHidden: false
     function openSettings() {
         if (win.chooserMode) return
@@ -1575,6 +1580,8 @@ Window {
     // for Move explicitly — it is never inferred from where things came from.
     readonly property bool dropAsMove: false
     property bool sidebarVisible: true
+    /// Width the sidebar was dragged to; 0 is the theme's own width.
+    property real sidebarWidth: 0
 
     // --- another app's Open or Save dialog (DESIGN §6.27) -----------------
     /// "" in an ordinary window. Set once at start, never bound: a binding
@@ -2604,6 +2611,7 @@ Window {
             else win.splitPane()
             return true
         }
+        if (a === "toggle-sidebar") { win.sidebarVisible = !win.sidebarVisible; return true }
         if (a === "zoom-in" || a === "zoom-out" || a === "zoom-reset") {
             win.zoom(a)
             return true
@@ -2862,7 +2870,7 @@ Window {
             const p = dirModel.entry_path(dirModel.cursor)
             const err = a === "pin-row" ? dirModel.bookmark_add(p) : dirModel.bookmark_remove(p)
             if (err !== "") win.alertText = err
-            else hints.message = (a === "pin-row" ? qsTr("Added to Bookmarks: ") : qsTr("Removed from Bookmarks: ")) + p
+            else hints.message = (a === "pin-row" ? qsTr("Pinned: ") : qsTr("Unpinned: ")) + p
             win.refreshBookmarks()
             win.qaDump(a)
         }
@@ -2870,7 +2878,7 @@ Window {
             const err = a === "pin-here" ? dirModel.bookmark_add(dirModel.location)
                                          : dirModel.bookmark_remove(dirModel.location)
             if (err !== "") win.alertText = err
-            else hints.message = (a === "pin-here" ? qsTr("Added to Bookmarks: ") : qsTr("Removed from Bookmarks: ")) + dirModel.location
+            else hints.message = (a === "pin-here" ? qsTr("Pinned: ") : qsTr("Unpinned: ")) + dirModel.location
             win.refreshBookmarks()
             win.qaDump(a)
         }
@@ -2879,7 +2887,7 @@ Window {
         else if (a === "bm-remove") {
             const err = dirModel.bookmark_remove(win.bookmarkMenuPath)
             if (err !== "") win.alertText = err
-            else hints.message = qsTr("Removed from Bookmarks: ") + win.bookmarkMenuPath
+            else hints.message = qsTr("Unpinned: ") + win.bookmarkMenuPath
             win.refreshBookmarks()
             win.qaDump(a)
         }
@@ -3098,8 +3106,8 @@ Window {
                 { label: qsTr("Copy folder path"), hint: "", action: "copy-path-folder" },
                 { label: qsTr("Let devices open this folder…"), hint: "", action: "device-share-here" },
                 win.bookmarkList.some(b => b.path === dirModel.location)
-                    ? { label: qsTr("Remove this folder from Bookmarks"), hint: "", action: "unpin-here" }
-                    : { label: qsTr("Add this folder to Bookmarks"), hint: "Ctrl+B", action: "pin-here" },
+                    ? { label: qsTr("Unpin this folder"), hint: "", action: "unpin-here" }
+                    : { label: qsTr("Pin this folder"), hint: "Ctrl+B", action: "pin-here" },
                 sep,
                 { label: dirModel.show_hidden ? qsTr("Hide hidden files") : qsTr("Show hidden files"),
                   hint: "Ctrl+H", action: "toggle-hidden" },
@@ -3121,8 +3129,8 @@ Window {
             const p = dirModel.entry_path(row)
             const pinned = win.bookmarkList.some(b => b.path === p)
             list.push(pinned
-                ? { label: qsTr("Remove from Bookmarks"), hint: "", action: "unpin-row" }
-                : { label: qsTr("Add to Bookmarks"), hint: "Ctrl+B", action: "pin-row" })
+                ? { label: qsTr("Unpin"), hint: "", action: "unpin-row" }
+                : { label: qsTr("Pin to sidebar"), hint: "Ctrl+B", action: "pin-row" })
         }
         if (!many && !dir) list.push({ label: qsTr("Open with…"), hint: win.keyPreset === "vim" ? "o" : "", action: "open-with" })
         // Programs start only from here or the palette, after a prompt.
@@ -3760,7 +3768,7 @@ Window {
                 anchors.bottom: parent.bottom
                 width: parent.width
                 height: Math.max(1, Tokens.borderWidth)
-                color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                color: Tokens.line
             }
 
             Flickable {
@@ -3856,7 +3864,7 @@ Window {
                             color: current ? Tokens.withAlpha(Tokens.foreground, 0.12)
                                            : "transparent"
                             border.width: current ? Math.max(1, Tokens.borderWidth) : 0
-                            border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                            border.color: Tokens.outline
 
                             Text {
                                 textFormat: Text.PlainText
@@ -3957,7 +3965,7 @@ Window {
                 anchors.bottom: parent.bottom
                 width: parent.width
                 height: Tokens.borderWidth
-                color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                color: Tokens.line
             }
 
             Row {
@@ -3975,6 +3983,7 @@ Window {
                     objectName: "sidebarToggle"
                     icon: "sidebar"
                     label: win.sidebarVisible ? qsTr("Hide sidebar") : qsTr("Show sidebar")
+                    keys: "F8"
                     onClicked: win.sidebarVisible = !win.sidebarVisible
                 }
 
@@ -4396,7 +4405,17 @@ Window {
 
             Sidebar {
                 id: sidebar
-                width: win.sidebarVisible ? Math.round(180 * Tokens.spacingScale) : 0
+                readonly property real ownWidth: Math.round(208 * Tokens.spacingScale)
+                // The files come first: in a narrow tile the names give way
+                // before the file area does, and come back with the room.
+                compact: body.width < ownWidth * 4
+                width: !win.sidebarVisible ? 0 : compact ? compactWidth
+                       : Math.round(Math.max(ownWidth * 0.75, Math.min(win.sidebarWidth || ownWidth, body.width * 0.4)))
+                onWidthDragged: (w, done) => {
+                    win.sidebarWidth = Math.round(Math.max(ownWidth * 0.75, Math.min(w, body.width * 0.4)))
+                    if (done) win.saveSidebarWidth()
+                }
+                onWidthReset: { win.sidebarWidth = 0; win.saveSidebarWidth() }
                 height: parent.height
                 visible: win.sidebarVisible
                 picker: win.chooserMode !== ""
@@ -4462,7 +4481,7 @@ Window {
                         { label: qsTr("Open"), hint: "", action: "bm-open" },
                         { label: qsTr("Open in new tab"), hint: "", action: "bm-open-tab" },
                         { separator: true },
-                        { label: qsTr("Remove from Bookmarks"), hint: "", action: "bm-remove" }
+                        { label: qsTr("Unpin"), hint: "", action: "bm-remove" }
                     ]))
                 }
             }
@@ -4514,7 +4533,7 @@ Window {
                     width: visible ? Math.max(1, Tokens.borderWidth) : 0
                     height: paneArea.height
                     x: paneA.width
-                    color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                    color: Tokens.line
                 }
 
                 // A Loader, not a hidden Pane: an unopened pane holds a null
@@ -6196,6 +6215,7 @@ Window {
             settingsBusyKey: settingsPanel.busyKey,
             keyPreset: win.keyPreset,
             sidebarVisible: win.sidebarVisible,
+            sidebarWidth: sidebar.width, sidebarCompact: sidebar.compact,
             density: Tokens.density,
             spacingScale: Tokens.spacingScale,
             bookmarks: win.bookmarkList.map(b => b.label + "=" + b.path),

@@ -108,6 +108,7 @@ Rectangle {
         { id: "sort-modified",label: "Sort by date",          hint: "", picker: true },
         { id: "view-grid",    label: "View: Grid",            hint: "", picker: true },
         { id: "view-columns", label: "View: Columns",         hint: "", picker: true },
+        { id: "toggle-sidebar", label: "Sidebar on / off",    hint: "F8", picker: true },
         { id: "toggle-hidden",label: "Toggle hidden files",   hint: "Ctrl+H", picker: true },
         { id: "new-folder",   label: "New folder",            hint: "Ctrl+N", picker: true },
         { id: "new-file",     label: "New file",              hint: "Ctrl+Shift+N" },
@@ -134,7 +135,7 @@ Rectangle {
         { id: "trash-view",   label: "Open the Trash",        hint: "" },
         { id: "recent",       label: "Recent files",          hint: "" },
         { id: "connect",      label: "Connect to a computer or cloud…", hint: "" },
-        { id: "pin-here",     label: "Add this folder to Bookmarks", hint: "Ctrl+B" }
+        { id: "pin-here",     label: "Pin this folder to the sidebar", hint: "Ctrl+B" }
     ]
 
     ListModel { id: results }
@@ -444,7 +445,7 @@ Rectangle {
             Rectangle {
                 width: parent.width
                 height: Tokens.borderWidth
-                color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                color: Tokens.line
             }
 
             ListView {

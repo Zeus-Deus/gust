@@ -28,6 +28,8 @@ depends=(
   'openssh' 'sshfs' 'fuse3' 'rclone'
   'gvfs' 'gvfs-afc' 'gvfs-smb' 'gvfs-nfs' 'gvfs-mtp' 'gvfs-gphoto2' 'gvfs-dnssd'
   'usbmuxd' 'polkit'
+  # The interface's typeface.
+  'adwaita-fonts'
   # Clipboard, Open with, terminal and folder jump.
   'wl-clipboard' 'xdg-utils' 'xdg-terminal-exec' 'zoxide'
   # Sandboxed thumbnails and Quick Look previews.

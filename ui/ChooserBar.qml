@@ -73,7 +73,7 @@ Rectangle {
         anchors.bottom: parent.bottom
         width: parent.width
         height: Tokens.borderWidth
-        color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        color: Tokens.line
     }
 
     Rectangle {
@@ -87,7 +87,7 @@ Rectangle {
         color: activeFocus ? Tokens.withAlpha(Tokens.foreground, 0.14)
                            : cancelHover.hovered ? Tokens.withAlpha(Tokens.foreground, 0.08) : "transparent"
         border.width: Math.max(1, Tokens.borderWidth)
-        border.color: activeFocus ? Tokens.accent : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        border.color: activeFocus ? Tokens.accent : Tokens.outline
         activeFocusOnTab: true
         HoverHandler { id: cancelHover }
         Text {
@@ -146,7 +146,7 @@ Rectangle {
              : Tokens.withAlpha(Tokens.accent, 0.22)
         border.width: Math.max(1, Tokens.borderWidth)
         border.color: root.canAccept || activeFocus ? Tokens.accent
-                                                     : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                                                     : Tokens.outline
         activeFocusOnTab: true
         HoverHandler { id: okHover }
         Text {

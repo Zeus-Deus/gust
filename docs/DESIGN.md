@@ -958,7 +958,7 @@ custom iOS app, automatic inbox draining or automatic synchronization is added.
 Fixture/native desktop checks qualify the app flow, not a physical Apple device
 or an individual account's Tailscale policy.
 
-The sidebar's **Remote** heading carries a **Connect…** button (also `:`
+The sidebar's **Devices** heading carries a **+** (Connect…) button (also `:`
 → "Connect to a computer or cloud…"). It opens one panel listing:
 
 - **Tailscale devices**, from `tailscale status --json`. That talks to the
@@ -988,7 +988,7 @@ chooses "Trust and connect", and exactly the keys that were on screen are
 recorded. Cancel records nothing and connects nothing. Checking is never
 turned off; a key that later changes is refused as for any SSH host.
 
-Connected places of every kind appear under Remote in the sidebar: click
+Connected places of every kind appear under Devices in the sidebar: click
 to browse, drop files on them (§6.1, a copy across drives), right-click to
 open in a new tab or disconnect. Closing the window leaves SSHFS and rclone
 mounts available to other windows and to the next Gust process. When Gust runs
@@ -1831,6 +1831,24 @@ already sets. Gust does **not** set it itself: the project sets no global
 `QT_*` variable on the user's session, and a file manager quietly enabling a
 D-Bus bridge for everyone is not its decision to make. The test enables it
 for its own run.
+
+**Type.** Names, labels and buttons are set in Adwaita Sans (`fontFamily`);
+file contents, hashes and icon glyphs keep the desktop's fixed-width font
+(`monoFamily`). Omarchy's base size is meant for JetBrains Mono, so the
+proportional face is set 7/6 larger, which gives lines of the same length.
+Without Adwaita Sans everything falls back to the fixed-width font at the
+theme's own size.
+
+**Lines.** Inside the window `line` separates surfaces and `outline` frames a
+control, both from the foreground. The desktop's accent window border
+(`border`) belongs to menus, dialogs and other popups.
+
+**Sidebar.** Places, then Pinned (the GTK bookmarks), then Devices. Places
+keep their order. Its edge drags to resize between 156px and 40% of the
+window (times the spacing scale); the width is saved as `sidebar_width`, and
+a double click on the edge returns to the default. In a window under four
+default sidebar widths only the icons are shown, each named by a tip. F8 or
+the toolbar button hides it for this window.
 
 Font size and spacing come from theme metrics, so the window must work at
 sizes nobody chose while developing. The suite starts, lists and navigates at
@@ -2855,28 +2873,31 @@ is still a click.
 ## 6.21 File icons and emblems
 
 Gust draws its own file icons in the theme's colours instead of loading an
-icon theme (D51). The look was chosen from a design page of variants
-("3a · line drawing"): it reads at a glance, and it looks like Omarchy's
-Quattro surfaces rather than like Nautilus.
+icon theme (D51, D99), so they follow every theme and need no icon pack.
 
-- **Folders** are a thin outline in the accent colour with a lightly tinted
-  fill and a solid tab. Special folders (Home, Documents, Downloads, Music,
-  Pictures, Videos, Desktop, Templates, Public, from `user-dirs.dirs`) carry a
-  JetBrainsMono Nerd Font glyph inside, at Grid size only.
-- **Files** are a page with a folded corner, outlined in their family's
-  colour, with the extension printed on it (`RS`, `JSON`, `TAR`). A name with
-  no usable extension (LICENSE, .bashrc) shows lines of text instead.
+- **Folders** are solid: a back with a tab, a sheet of paper and a front. In
+  Grid the paper rises a little while the folder is pointed at or chosen
+  (`FileIcon.open`). Desktop, Documents, Downloads, Music, Videos, Templates
+  and Public (from `user-dirs.dirs`) have a palette colour of their own;
+  every other folder is the accent. A colour never comes from a folder's
+  name, so renaming a folder cannot change it. Special folders carry a Nerd
+  Font glyph, in the theme ink that stands out more from the folder.
+- **Files** are a shaded page with a folded corner in the family's colour and
+  the family's symbol. PDFs and spreadsheets have their own symbol and
+  colour. A family with no symbol, or a desktop without a Nerd Font, prints
+  the extension (`BLEND`) instead.
+- Below 28px (Rows, Columns) the paper, symbols and labels are left out.
 - **Families** (`icons::family_of`): code `ok`, data `cyan`, plain text
-  `foreground`, documents `blue`, images and video `magenta`, audio
-  `orange`, archives `warn`, programs `danger`, fonts `foreground`, anything
+  and documents `blue`, images and video `magenta`, audio
+  `orange`, archives `warn`, programs `danger`, fonts and anything
   else `dark_foreground`. A MIME type's family comes from shared-mime-info's
   own generic icon, its media type and a short fix list (`FAMILY_FIXES`), so
   new types sort themselves with no per-extension list to keep.
 - **The label** (`icons::label_for`) is the last extension, lowercase ASCII
   letters and digits, five characters at most; `.tar.*` says `tar`,
   `.AppImage` says `app`.
-- **Drawn with QtQuick.Shapes** (`ui/FileIcon.qml`): two paths and a label,
-  no image files. Every colour is a token, so a theme switch restyles icons
+- **Drawn with QtQuick.Shapes** (`ui/FileIcon.qml`): a few filled polygons and
+  a glyph, no image files. Every colour is a token, so a theme switch restyles icons
   with the window and the 22-theme screenshot matrix covers them.
   Icons must respect ancestor clipping, visibility and opacity when views
   scroll or reuse delegates. Qt Quick's software Shape render nodes can paint

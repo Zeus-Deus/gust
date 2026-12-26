@@ -2,10 +2,10 @@ import QtQuick
 import QtQuick.Shapes
 import com.gust.app
 
-// One entry's icon, drawn rather than loaded (DESIGN §6.21): a folder in
-// thin accent lines with a solid tab, or a page outlined in its family's
-// colour with the extension printed on it. Theme colours only, so a theme
-// switch restyles every icon with the rest of the window.
+// One entry's icon, drawn rather than loaded (DESIGN §6.21): a solid folder
+// with a sheet of paper in it, or a page with a folded corner and its kind's
+// symbol. Theme colours only, so a theme switch restyles every icon with the
+// rest of the window.
 //
 // `look` is `Tokens.iconLook(iconKey)`: shape, family, label, glyph.
 Item {
@@ -13,6 +13,8 @@ Item {
     property string look: ""
     /// Height of the box the icon fits in; the width is the same.
     property real size: 32
+    /// Pointed at or chosen: a folder's paper rises a little out of it.
+    property bool open: false
     width: size
     height: size
 
@@ -24,199 +26,223 @@ Item {
     readonly property string label: parts.length > 2 ? parts[2] : ""
     readonly property string glyph: parts.length > 3 ? parts[3] : ""
     readonly property bool isFolder: shape === "folder"
-    /// Small icons (Rows, Columns) drop the label and the folder glyph:
-    /// below this they turn into smudges.
+    /// Small icons (Rows, Columns) drop the paper and the symbol: below this
+    /// they turn into smudges.
     readonly property bool detailed: size >= 28
-    readonly property real line: Math.max(1, size * 0.032)
+    readonly property bool sheet: ["xls", "xlsx", "ods", "csv", "tsv"].indexOf(label) >= 0
 
     // A family's colour. One per family, from the theme palette. A broken
-    // link is drawn neutral: its red badge carries the error, and red stays
-    // free for programs.
+    // link is drawn neutral: its red badge carries the error.
     readonly property color hue: {
+        if (isFolder) return folderHue
         if (shape === "broken") return Tokens.foregroundDim
         if (shape === "special") return Tokens.foregroundDim
+        if (label === "pdf") return Tokens.danger
+        if (sheet) return Tokens.cyan
         switch (family) {
         case "code": return Tokens.ok
         case "data": return Tokens.cyan
+        case "text": return Tokens.blue
         case "doc": return Tokens.blue
         case "image": return Tokens.magenta
         case "video": return Tokens.magenta
         case "audio": return Tokens.orange
         case "archive": return Tokens.warn
         case "app": return Tokens.danger
-        case "other": return Tokens.foregroundDim
-        default: return Tokens.foreground
+        default: return Tokens.foregroundDim
         }
     }
+    // The folders everyone has keep a colour of their own, so they are found
+    // without reading. Every other folder is the accent, never a colour picked
+    // from its name: a folder must not change colour when it is renamed.
+    readonly property color folderHue: {
+        switch (glyph) {
+        case "desktop": return Tokens.blue
+        case "documents": return Tokens.warn
+        case "downloads": return Tokens.cyan
+        case "music": return Tokens.magenta
+        case "videos": return Tokens.magenta
+        case "templates": return Tokens.blue
+        case "public": return Tokens.cyan
+        default: return Tokens.accent
+        }
+    }
+
+    /// `a` of colour `c` over `under`, opaque.
+    function mix(c, a, under) {
+        return Qt.rgba(c.r * a + under.r * (1 - a), c.g * a + under.g * (1 - a),
+                       c.b * a + under.b * (1 - a), 1)
+    }
+    function luma(c) { return 0.299 * c.r + 0.587 * c.g + 0.114 * c.b }
+
     // Light themes' pastel accents (pink, peach) wash out on a white page:
     // draw them darker there.
     readonly property color tint: Tokens.isLight ? Qt.darker(hue, 1.45) : hue
+    // The body: a folder's front, or a page's sheet.
+    readonly property color front: isFolder
+        ? (Tokens.isLight ? mix(hue, 0.78, Tokens.background) : hue)
+        : mix(hue, Tokens.isLight ? 0.17 : 0.35, Tokens.background)
+    // What stands behind it: a folder's back and tab, or a page's corner.
+    readonly property color back: !isFolder ? tint
+        : Tokens.isLight ? mix(hue, 0.78, Tokens.foreground) : mix(hue, 0.57, Tokens.background)
+    readonly property color paper: Tokens.isLight ? mix(hue, 0.25, Tokens.background)
+                                                  : mix(hue, 0.29, Tokens.foreground)
+    // The symbol on a folder takes whichever theme ink is further from it.
+    readonly property color ink: !isFolder ? tint
+        : Math.abs(luma(Tokens.background) - luma(front)) >= Math.abs(luma(Tokens.foreground) - luma(front))
+          ? Tokens.background : Tokens.foreground
 
-    // Special folders: Nerd Font glyphs (Omarchy's own icon font).
+    // Nerd Font glyphs (Omarchy's own icon font).
     readonly property var folderGlyphs: ({
-        documents: 0xF0219, downloads: 0xF01DA, music: 0xF0387,
-        pictures: 0xF02E9, videos: 0xF0230, home: 0xF02DC,
+        documents: 0xF09EE, downloads: 0xF01DA, music: 0xF0387,
+        pictures: 0xF0976, videos: 0xF0BDC, home: 0xF06A1,
         desktop: 0xF0379, templates: 0xF1517, "public": 0xF000E
     })
-
-    // Software Shape nodes ignore empty clips; software layers also lose
-    // their contents at HiDPI. A Canvas image uses normal item clipping and
-    // opacity. Canvas supplies the backing image's DPR; do not scale twice.
-    Canvas {
-        id: raster
-        anchors.fill: parent
-        visible: root.softwareRenderer
-        renderTarget: Canvas.Image
-        property color ink: root.isFolder ? Tokens.accent : root.tint
-        onInkChanged: requestPaint()
-        onVisibleChanged: if (visible) requestPaint()
-        onWidthChanged: requestPaint()
-        onHeightChanged: requestPaint()
-        Connections {
-            target: root
-            function onIsFolderChanged() { raster.requestPaint() }
-            function onDetailedChanged() { raster.requestPaint() }
-            function onLineChanged() { raster.requestPaint() }
-        }
-        onPaint: {
-            const ctx = getContext("2d")
-            ctx.reset()
-            const isFolder = root.isFolder
-            const w = isFolder ? folder.width : page.width
-            const h = isFolder ? folder.height : page.height
-            const x = (root.size - w) / 2
-            const y = isFolder && !root.detailed ? (root.size - h) / 2 : root.size - h
-            const sx = w / (isFolder ? 50 : 40)
-            const sy = h / (isFolder ? 42 : 50)
-            function path(points) {
-                ctx.beginPath()
-                ctx.moveTo(x + points[0][0] * sx, y + points[0][1] * sy)
-                for (let i = 1; i < points.length; ++i)
-                    ctx.lineTo(x + points[i][0] * sx, y + points[i][1] * sy)
-                ctx.closePath()
-            }
-            path(isFolder ? [[1,5],[18,5],[22,9],[49,9],[49,41],[1,41]]
-                          : [[1,1],[28,1],[39,12],[39,49],[1,49]])
-            ctx.fillStyle = Tokens.withAlpha(ink, isFolder ? 0.16 : 0.12)
-            ctx.fill()
-            ctx.strokeStyle = ink
-            ctx.lineWidth = root.line
-            ctx.lineJoin = "miter"
-            ctx.stroke()
-            path(isFolder ? [[1,5],[18,5],[22,9],[1,9]] : [[28,1],[28,12],[39,12]])
-            ctx.fillStyle = isFolder ? ink : Tokens.withAlpha(ink, 0.6)
-            ctx.fill()
-        }
+    readonly property var pageGlyphs: ({
+        code: 0xF0174, data: 0xF01BC, text: 0xF09AA, doc: 0xF09AA,
+        image: 0xF0976, video: 0xF0BDC, audio: 0xF0387, archive: 0xF120E,
+        app: 0xF08C6, font: 0xF06D6
+    })
+    readonly property int symbol: {
+        if (!detailed || !Tokens.nerdGlyphs) return 0
+        if (isFolder) return folderGlyphs[glyph] || 0
+        if (shape !== "page" || glyph === "empty") return 0
+        if (label === "pdf") return 0xF0226
+        return sheet ? 0xF04EB : pageGlyphs[family] || 0
     }
 
-    // --- folder: 50 x 42 units, bottom-aligned in the box ----------------
+    // 0 at rest, 1 with the paper raised.
+    property real lift: open && isFolder && detailed ? 1 : 0
+    Behavior on lift { NumberAnimation { duration: Tokens.animFast; easing.type: Easing.OutQuad } }
+
+    // A folder is 50 x 39 units and a page 40 x 50. Bottom-aligned with each
+    // other in Grid; centred on the text line in Rows and Columns.
     Item {
-        id: folder
-        visible: root.isFolder
-        width: root.size
-        height: Math.round(root.size * 0.84)
-        // Bottom-aligned with pages in Grid; centred on the text line in
-        // Rows and Columns.
-        anchors.bottom: root.detailed ? parent.bottom : undefined
-        anchors.verticalCenter: root.detailed ? undefined : parent.verticalCenter
-        anchors.horizontalCenter: parent.horizontalCenter
-        readonly property size k: Qt.size(width / 50, height / 42)
+        id: art
+        readonly property real unitsX: root.isFolder ? 50 : 40
+        readonly property real unitsY: root.isFolder ? 39 : 50
+        width: root.isFolder ? root.size : Math.round(root.size * 0.8)
+        height: root.isFolder ? Math.round(root.size * 0.78) : root.size
+        x: Math.round((root.size - width) / 2)
+        y: root.isFolder && !root.detailed ? Math.round((root.size - height) / 2) : root.size - height
+        readonly property size k: Qt.size(width / unitsX, height / unitsY)
+
+        readonly property var folderBack: [[1.5,2.7],[19.4,2.7],[23.6,6.7],[48.5,6.7],[48.5,39],[1.5,39]]
+        readonly property var folderFront: [[0,11.3],[50,11.3],[48,39],[2,39]]
+        readonly property var pageBody: [[0,0],[27,0],[40,13],[40,50],[0,50]]
+        readonly property var pageCorner: [[27,0],[40,13],[27,13]]
+
+        // Software Shape nodes ignore empty clips; software layers also lose
+        // their contents at HiDPI. A Canvas image uses normal item clipping
+        // and opacity. Canvas supplies the backing image's DPR; do not scale
+        // twice.
+        Canvas {
+            id: raster
+            anchors.fill: parent
+            visible: root.softwareRenderer
+            renderTarget: Canvas.Image
+            // Everything the drawing depends on, so one handler repaints it.
+            readonly property var inputs: [root.isFolder, root.detailed, root.front, root.back,
+                                           root.paper, root.lift, width, height]
+            onInputsChanged: if (visible) requestPaint()
+            onVisibleChanged: if (visible) requestPaint()
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.reset()
+                ctx.scale(art.k.width, art.k.height)
+                function fill(points, color) {
+                    ctx.beginPath()
+                    ctx.moveTo(points[0][0], points[0][1])
+                    for (let i = 1; i < points.length; ++i) ctx.lineTo(points[i][0], points[i][1])
+                    ctx.closePath()
+                    ctx.fillStyle = color
+                    ctx.fill()
+                }
+                if (!root.isFolder) {
+                    fill(art.pageBody, root.front)
+                    fill(art.pageCorner, root.back)
+                    return
+                }
+                fill(art.folderBack, root.back)
+                if (root.detailed) {
+                    ctx.save()
+                    ctx.translate(25, 19 - 2.7 * root.lift)
+                    ctx.rotate(-5 * Math.PI / 180)
+                    fill([[-18.5,-13],[18.5,-13],[18.5,13],[-18.5,13]], root.paper)
+                    ctx.restore()
+                }
+                fill(art.folderFront, root.front)
+            }
+        }
+
+        component Fill: ShapePath {
+            required property var points
+            scale: art.k
+            strokeColor: "transparent"
+            strokeWidth: -1
+            PathPolyline { path: points.concat([points[0]]).map(p => Qt.point(p[0], p[1])) }
+        }
         Loader {
             anchors.fill: parent
             active: root.GraphicsInfo.api !== GraphicsInfo.Unknown && !root.softwareRenderer
-            sourceComponent: Shape {
-                preferredRendererType: Shape.CurveRenderer
-                ShapePath {
-                    scale: folder.k
-                    strokeColor: Tokens.accent
-                    strokeWidth: root.line
-                    fillColor: Tokens.withAlpha(Tokens.accent, 0.16)
-                    joinStyle: ShapePath.MiterJoin
-                    PathSvg { path: "M1,5 H18 L22,9 H49 V41 H1 Z" }
+            sourceComponent: Item {
+                Shape {
+                    preferredRendererType: Shape.CurveRenderer
+                    Fill {
+                        points: root.isFolder ? art.folderBack : art.pageBody
+                        fillColor: root.isFolder ? root.back : root.front
+                    }
+                    // Without paper between them, both layers share one node.
+                    // With it, the front is drawn again above the paper.
+                    Fill {
+                        points: root.isFolder ? art.folderFront : art.pageCorner
+                        fillColor: !root.isFolder ? root.back : root.detailed ? "transparent" : root.front
+                    }
                 }
-                ShapePath {
-                    scale: folder.k
-                    strokeColor: "transparent"
-                    fillColor: Tokens.accent
-                    PathSvg { path: "M1,5 H18 L22,9 H1 Z" }
+                Loader {
+                    active: root.isFolder && root.detailed
+                    sourceComponent: Item {
+                        Rectangle {
+                            width: 37 * art.k.width
+                            height: 26 * art.k.height
+                            x: 6.5 * art.k.width
+                            y: (6 - 2.7 * root.lift) * art.k.height
+                            rotation: -5
+                            antialiasing: true
+                            color: root.paper
+                        }
+                        Shape {
+                            preferredRendererType: Shape.CurveRenderer
+                            Fill { points: art.folderFront; fillColor: root.front }
+                        }
+                    }
                 }
             }
         }
-        Text {
-            textFormat: Text.PlainText
-            anchors.centerIn: parent
-            anchors.verticalCenterOffset: parent.height * 0.08
-            visible: root.detailed && Tokens.nerdGlyphs && root.glyph !== ""
-                     && root.folderGlyphs[root.glyph] !== undefined
-            text: visible ? String.fromCodePoint(root.folderGlyphs[root.glyph]) : ""
-            color: Tokens.accent
-            font.family: Tokens.fontFamily
-            font.pixelSize: Math.round(root.size * 0.36)
-        }
-    }
 
-    // --- page: 40 x 50 units -------------------------------------------
-    Item {
-        id: page
-        visible: !root.isFolder
-        width: Math.round(root.size * 0.8)
-        height: root.size
-        anchors.bottom: parent.bottom
-        anchors.horizontalCenter: parent.horizontalCenter
-        readonly property size k: Qt.size(width / 40, height / 50)
-        Loader {
-            anchors.fill: parent
-            active: root.GraphicsInfo.api !== GraphicsInfo.Unknown && !root.softwareRenderer
-            sourceComponent: Shape {
-                preferredRendererType: Shape.CurveRenderer
-                ShapePath {
-                    scale: page.k
-                    strokeColor: root.tint
-                    strokeWidth: root.line
-                    fillColor: Tokens.withAlpha(root.tint, 0.12)
-                    joinStyle: ShapePath.MiterJoin
-                    PathSvg { path: "M1,1 H28 L39,12 V49 H1 Z" }
-                }
-                ShapePath {
-                    scale: page.k
-                    strokeColor: "transparent"
-                    fillColor: Tokens.withAlpha(root.tint, 0.6)
-                    PathSvg { path: "M28,1 V12 H39 Z" }
-                }
-            }
-        }
-        // The extension, the exact type at a glance.
         Text {
             textFormat: Text.PlainText
             anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: Math.round(parent.height * 0.14)
-            visible: root.detailed && root.label !== ""
-            text: root.label === "" ? "" : root.label.toUpperCase()
+            y: Math.round(parent.height * (root.isFolder ? 0.645 : 0.6) - height / 2)
+            visible: root.symbol !== 0
+            text: visible ? String.fromCodePoint(root.symbol) : ""
+            color: root.ink
+            font.family: Tokens.monoFamily
+            font.pixelSize: Math.max(1, Math.round(root.size * (root.isFolder ? 0.36 : 0.42)))
+        }
+        // A kind with no symbol of its own says its extension instead.
+        Text {
+            textFormat: Text.PlainText
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: Math.round(parent.height * 0.62 - height / 2)
+            visible: root.detailed && !root.isFolder && root.symbol === 0 && root.label !== ""
+            text: visible ? root.label.toUpperCase() : ""
             color: root.tint
             font.family: Tokens.fontFamily
             font.bold: true
             // One size for every label up to four letters (JSON, TOML);
             // only a five-letter one (WOFF2) steps down.
-            font.pixelSize: Math.max(1, Math.round(root.size * (root.label.length > 4 ? 0.16 : 0.19)))
-        }
-        // No extension (LICENSE, .bashrc): a few lines of text.
-        Column {
-            anchors.left: parent.left
-            anchors.leftMargin: Math.round(parent.width * 0.18)
-            anchors.top: parent.top
-            anchors.topMargin: Math.round(parent.height * 0.4)
-            spacing: Math.round(parent.height * 0.1)
-            visible: root.detailed && root.label === "" && root.glyph !== "empty"
-            Repeater {
-                model: [0.64, 0.64, 0.44]
-                delegate: Rectangle {
-                    required property real modelData
-                    width: Math.round(page.width * modelData)
-                    height: root.line
-                    color: Tokens.withAlpha(root.tint, 0.7)
-                }
-            }
+            font.pixelSize: Math.max(1, Math.round(root.size * (root.label.length > 4 ? 0.18 : 0.22)))
         }
     }
 }

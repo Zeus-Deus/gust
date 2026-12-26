@@ -30,7 +30,12 @@ QtObject {
     readonly property color accent: root.col("accent")
     readonly property color selection: root.col("selection")
     readonly property color muted: root.col("muted")
+    /// The desktop's own window border: menus, dialogs and other popups wear
+    /// it, as Omarchy's do. Inside the window it would draw a box around
+    /// everything, so there `line` separates and `outline` frames a control.
     readonly property color border: root.col("border")
+    readonly property color line: withAlpha(foreground, 0.14)
+    readonly property color outline: withAlpha(foreground, borderAlpha)
     readonly property color danger: root.col("red")
     readonly property color ok: root.col("green")
     readonly property color warn: root.col("yellow")
@@ -48,7 +53,10 @@ QtObject {
     // --- metrics -----------------------------------------------------------
     // Ctrl+= / Ctrl+- (Omarchy's zoom keys) scale type, and rows with it.
     property real zoom: 1.0
-    readonly property real fontBase: root.met("font_base") * zoom
+    // Omarchy's base size is set for JetBrains Mono, whose letters are much
+    // wider. One step up gives the proportional face the same line length.
+    readonly property real typeScale: fontFamily === "monospace" ? 1 : 7 / 6
+    readonly property real fontBase: root.met("font_base") * zoom * typeScale
     // Density from Settings multiplies the theme's own spacing.
     property real density: 1.0
     readonly property real spacingScale: root.met("spacing_scale") * density
@@ -56,10 +64,10 @@ QtObject {
     readonly property real borderAlpha: root.met("normal_border_alpha")
     readonly property real borderWidth: Math.max(1, root.met("border_width"))
 
-    // Derived type scale (shell.toml semantics: body = base).
+    // Derived type scale, in shell.toml's own ratios.
     readonly property real fontCaption: Math.round(fontBase * 0.84)
     readonly property real fontSmall: Math.round(fontBase * 0.92)
-    readonly property real fontBody: fontBase
+    readonly property real fontBody: Math.round(fontBase)
     readonly property real fontSubtitle: Math.round(fontBase * 1.083)
     readonly property real fontTitle: Math.round(fontBase * 1.167)
     readonly property real fontHeading: Math.round(fontBase * 1.333)
@@ -75,7 +83,13 @@ QtObject {
     readonly property real rowPaddingX: Math.round(12 * spacingScale)
     readonly property real controlHeight: Math.round(28 * spacingScale * (fontBase / 12))
 
-    readonly property string fontFamily: "monospace"
+    // Names, labels and buttons are set in a proportional face, so Gust reads
+    // as an app and not as a terminal. Adwaita Sans comes with every Omarchy.
+    readonly property string fontFamily: Qt.fontFamilies().indexOf("Adwaita Sans") >= 0
+                                         ? "Adwaita Sans" : "monospace"
+    /// The desktop's own fixed-width font: file contents, hashes, and the
+    /// Nerd Font icons it carries.
+    readonly property string monoFamily: "monospace"
 
     // Motion. Short enough to feel instant, long enough to read as motion.
     readonly property int animFast: 120

@@ -34,7 +34,7 @@ Rectangle {
         color: root.kind === "readonly" ? Tokens.warn
              : (root.kind === "unreadable" || root.kind === "broken-link") ? Tokens.danger
              : root.kind === "mount" ? Tokens.cyan : Tokens.accent
-        font.family: Tokens.fontFamily
+        font.family: Tokens.monoFamily
         // Bare (Rows) glyphs fill their box; framed ones leave a margin.
         font.pixelSize: Math.max(1, Math.round(root.size * (root.framed ? 0.72 : 1.0)))
     }

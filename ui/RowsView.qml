@@ -169,7 +169,7 @@ FocusScope {
                     anchors.bottom: parent.bottom
                     width: parent.width
                     height: Tokens.borderWidth
-                    color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                    color: Tokens.line
                 }
 
                 Row {

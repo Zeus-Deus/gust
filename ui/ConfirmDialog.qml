@@ -102,7 +102,7 @@ Rectangle {
                     color: activeFocus ? Tokens.withAlpha(Tokens.foreground, 0.14) : "transparent"
                     border.width: Math.max(1, Tokens.borderWidth)
                     border.color: activeFocus ? Tokens.accent
-                                              : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                                              : Tokens.outline
                     radius: Tokens.radius
                     focus: root.dangerous || root.preferCancel
                     activeFocusOnTab: true

@@ -63,7 +63,7 @@ Rectangle {
         anchors.top: parent.top
         width: parent.width
         height: Tokens.borderWidth
-        color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        color: Tokens.line
     }
 
     /// Hints drawn but not whole (qa): must always be 0.

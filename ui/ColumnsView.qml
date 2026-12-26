@@ -281,7 +281,7 @@ FocusScope {
                     anchors.right: parent.right
                     width: Tokens.borderWidth
                     height: parent.height
-                    color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                    color: Tokens.line
                 }
                 ScrollIndicator {
                     id: parentScroll
@@ -467,7 +467,7 @@ FocusScope {
                     anchors.right: parent.right
                     width: Tokens.borderWidth
                     height: parent.height
-                    color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                    color: Tokens.line
                 }
                 RubberBand {
                     id: columnBand
@@ -550,7 +550,7 @@ FocusScope {
                     Rectangle {
                         width: parent.width
                         height: Tokens.borderWidth
-                        color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                        color: Tokens.line
                     }
                 }
 
@@ -674,7 +674,7 @@ FocusScope {
                               : p.lines && p.lines.length > 0 ? p.lines.join("\n")
                               : p.noPreview
                         color: p && p.lines && p.lines.length > 0 ? Tokens.foreground : Tokens.foregroundDim
-                        font.family: Tokens.fontFamily
+                        font.family: Tokens.monoFamily
                         font.pixelSize: Tokens.fontCaption
                         textFormat: Text.PlainText
                         wrapMode: p && p.lines && p.lines.length > 0 ? Text.NoWrap : Text.Wrap

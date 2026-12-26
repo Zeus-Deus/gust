@@ -48,7 +48,7 @@ Item {
         clip: true
         color: Tokens.menuBackground
         border.width: Tokens.borderWidth
-        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        border.color: Tokens.outline
         radius: Tokens.radius
         Text {
             id: fullName

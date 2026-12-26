@@ -283,7 +283,7 @@ Item {
                         x: Tokens.spaceSm
                         width: parent.width - Tokens.spaceSm * 2
                         height: 1
-                        color: Tokens.withAlpha(Tokens.border, 0.6)
+                        color: Tokens.line
                     }
 
                     Rectangle {

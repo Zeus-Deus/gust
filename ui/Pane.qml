@@ -332,7 +332,7 @@ Item {
         radius: Tokens.radius
         color: Tokens.withAlpha(Tokens.backgroundDark, 0.92)
         border.width: Tokens.borderWidth
-        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        border.color: Tokens.outline
         Text {
             id: pendingText
             anchors.centerIn: parent

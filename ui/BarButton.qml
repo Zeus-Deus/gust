@@ -24,8 +24,6 @@ Rectangle {
     color: root.active ? Tokens.withAlpha(Tokens.accent, 0.22)
          : hover.hovered && root.available ? Tokens.withAlpha(Tokens.foreground, 0.1)
          : "transparent"
-    border.width: root.active ? Math.max(1, Tokens.borderWidth) : 0
-    border.color: Tokens.accent
 
     function dismissTip() {
         tipDelay.stop()
@@ -103,7 +101,7 @@ Rectangle {
             height: tipText.implicitHeight + Tokens.spaceSm * 2
             color: Tokens.menuBackground
             border.width: Math.max(1, Tokens.borderWidth)
-            border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+            border.color: Tokens.outline
             radius: Tokens.radius
             Text {
                 id: tipText

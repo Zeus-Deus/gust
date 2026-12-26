@@ -258,7 +258,7 @@ Item {
                 : Math.min(parent.height - Tokens.spaceXl * 4, qlColumn.implicitHeight + Tokens.spaceXl * 2)
         color: Tokens.backgroundDark
         border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        border.color: Tokens.outline
         radius: Tokens.radius
 
         Column {
@@ -333,7 +333,7 @@ Item {
                 text: root.hash === "…" ? qsTr("SHA-256  reading…")
                     : qsTr("SHA-256  ") + root.hash
                 color: root.hash.length === 64 ? Tokens.foreground : Tokens.foregroundDim
-                font.family: Tokens.fontFamily
+                font.family: Tokens.monoFamily
                 font.pixelSize: Tokens.fontSmall
                 wrapMode: Text.WrapAnywhere
                 textFormat: Text.PlainText
@@ -451,7 +451,7 @@ Item {
                 visible: panel.hasPreview
                 width: parent.width
                 height: Math.max(1, Tokens.borderWidth)
-                color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                color: Tokens.line
             }
 
             // The compact card keeps a reason only when it tells something
@@ -520,7 +520,7 @@ Item {
                     radius: Tokens.radius
                     color: Tokens.withAlpha(Tokens.backgroundDark, 0.9)
                     border.width: Math.max(1, Tokens.borderWidth)
-                    border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                    border.color: Tokens.outline
                     Text {
                         textFormat: Text.PlainText
                         id: pageText
@@ -602,7 +602,7 @@ Item {
                         text: String.fromCodePoint(0xF0387)
                         visible: Tokens.nerdGlyphs
                         color: Tokens.accent
-                        font.family: Tokens.fontFamily
+                        font.family: Tokens.monoFamily
                         font.pixelSize: Tokens.fontHeading * 3
                     }
                     Text {
@@ -791,7 +791,7 @@ Item {
                         // replaced before this string existed.
                         text: { return root.textLines.join("\n") }
                         color: Tokens.foreground
-                        font.family: Tokens.fontFamily
+                        font.family: Tokens.monoFamily
                         font.pixelSize: Tokens.fontSmall
                         textFormat: Text.PlainText   // never rich text
                         wrapMode: Text.NoWrap

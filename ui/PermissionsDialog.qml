@@ -508,7 +508,7 @@ FocusScope {
                             Rectangle {
                                 width: parent.width
                                 height: Math.max(1, Tokens.borderWidth)
-                                color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                                color: Tokens.line
                             }
                             Row {
                                 height: Math.max(Tokens.controlHeight * 1.5,
@@ -640,7 +640,7 @@ FocusScope {
                     Rectangle {
                         width: parent.width
                         height: Math.max(1, Tokens.borderWidth)
-                        color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                        color: Tokens.line
                     }
                 }
 
@@ -779,7 +779,7 @@ FocusScope {
                     color: Tokens.backgroundDark
                     radius: Tokens.radius
                     border.width: Math.max(1, Tokens.borderWidth)
-                    border.color: root.errorText !== "" ? Tokens.danger : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                    border.color: root.errorText !== "" ? Tokens.danger : Tokens.outline
                     Column {
                         id: noticeColumn
                         anchors.left: parent.left
@@ -835,7 +835,7 @@ FocusScope {
             Rectangle {
                 width: parent.width
                 height: Math.max(1, Tokens.borderWidth)
-                color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                color: Tokens.line
             }
 
             // Status, then Cancel and Apply changes.
@@ -871,7 +871,7 @@ FocusScope {
                         color: activeFocus ? Tokens.withAlpha(Tokens.foreground, 0.14)
                                : cancelMouse.containsMouse ? Tokens.backgroundLighter : "transparent"
                         border.width: Math.max(1, Tokens.borderWidth)
-                        border.color: activeFocus ? Tokens.accent : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                        border.color: activeFocus ? Tokens.accent : Tokens.outline
                         radius: Tokens.radius
                         activeFocusOnTab: true
                         objectName: "permCancel"

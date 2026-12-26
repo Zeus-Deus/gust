@@ -39,6 +39,9 @@ QtObject {
     readonly property int fontBody: 12
     readonly property int fontSubtitle: 13
     readonly property string fontFamily: "monospace"
+    readonly property string monoFamily: "monospace"
+    readonly property color line: "#404040"
+    readonly property color outline: "#606060"
     readonly property int spaceXs: 3
     readonly property int spaceSm: 4
     readonly property int spaceMd: 6

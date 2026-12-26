@@ -261,7 +261,7 @@ Item {
     component Divider: Rectangle {
         width: parent ? parent.width : 0
         height: Tokens.borderWidth
-        color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        color: Tokens.line
     }
 
     Rectangle {
@@ -277,7 +277,7 @@ Item {
         height: Math.min(parent.height - Tokens.spaceLg * 2, contents.implicitHeight + footer.height + Tokens.spaceXl * 3)
         color: Tokens.backgroundDark
         border.width: Tokens.borderWidth
-        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        border.color: Tokens.outline
         MouseArea { anchors.fill: parent }
         Keys.onEscapePressed: root.hide()
 

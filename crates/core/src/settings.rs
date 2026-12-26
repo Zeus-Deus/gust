@@ -43,6 +43,9 @@ pub enum RendererChoice {
     Gpu,
 }
 
+/// Wider than any sidebar is useful; a larger saved value is a broken one.
+pub const MAX_SIDEBAR_WIDTH: u32 = 1000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub key_preset: KeyPreset,
@@ -50,6 +53,8 @@ pub struct Settings {
     pub show_hidden: bool,
     pub folders_first: bool,
     pub sidebar: bool,
+    /// Width the sidebar was dragged to, in pixels; 0 follows the theme.
+    pub sidebar_width: u32,
     pub density: Density,
     /// Takes effect at the next start: the renderer is chosen before Qt.
     pub renderer: RendererChoice,
@@ -65,6 +70,7 @@ impl Default for Settings {
             show_hidden: false,
             folders_first: true,
             sidebar: true,
+            sidebar_width: 0,
             density: Density::Normal,
             renderer: RendererChoice::Auto,
             restore_tabs: false,
@@ -119,6 +125,11 @@ impl Settings {
                         s.sidebar = b
                     }
                 }
+                "sidebar_width" => {
+                    if let Some(w) = v.parse().ok().filter(|w| *w <= MAX_SIDEBAR_WIDTH) {
+                        s.sidebar_width = w
+                    }
+                }
                 "density" => match v {
                     "compact" => s.density = Density::Compact,
                     "normal" => s.density = Density::Normal,
@@ -155,6 +166,7 @@ impl Settings {
                 | "show_hidden"
                 | "folders_first"
                 | "sidebar"
+                | "sidebar_width"
                 | "density"
                 | "renderer"
                 | "restore_tabs"
@@ -173,7 +185,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         format!(
             "# Gust settings. Edited from Settings in the command palette (:settings).\n\
-             key_preset = \"{}\"\nshow_hidden = {}\nfolders_first = {}\nsidebar = {}\ndensity = \"{}\"\nrenderer = \"{}\"\nrestore_tabs = {}\n",
+             key_preset = \"{}\"\nshow_hidden = {}\nfolders_first = {}\nsidebar = {}\nsidebar_width = {}\ndensity = \"{}\"\nrenderer = \"{}\"\nrestore_tabs = {}\n",
             match self.key_preset {
                 KeyPreset::Standard => "standard",
                 KeyPreset::Vim => "vim",
@@ -183,6 +195,7 @@ impl Settings {
             self.show_hidden,
             self.folders_first,
             self.sidebar,
+            self.sidebar_width,
             match self.density {
                 Density::Compact => "compact",
                 Density::Normal => "normal",

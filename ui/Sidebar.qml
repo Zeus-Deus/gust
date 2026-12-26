@@ -1,7 +1,8 @@
 import QtQuick
 import com.gust.app
 
-// Places / Devices / Remote rail. Must work collapsed, with a visible
+// Places, pinned folders and devices. Places never reorder themselves, so
+// each one is found by where it is. Must work collapsed, with a visible
 // restore control (never a hidden-only affordance).
 Rectangle {
     id: root
@@ -10,6 +11,16 @@ Rectangle {
     /// An Open or Save dialog: only places a file can be picked from.
     /// Recent and Trash are panels that open or restore, not folders.
     property bool picker: false
+    /// Too narrow a window for names: icons only, each named by a tip.
+    property bool compact: false
+    /// What the icons-only rail needs (Main sizes the sidebar).
+    readonly property real compactWidth: placeHeight + Tokens.spaceLg * 2
+    readonly property real placeHeight: Math.round(Tokens.rowHeight * 1.2)
+    readonly property real captionedHeight: Math.round(Tokens.rowHeight * 1.6)
+    /// The edge was dragged to this width; `done` on release.
+    signal widthDragged(real width, bool done)
+    /// The edge was double-clicked: back to the theme's own width.
+    signal widthReset()
     readonly property string currentKey: { return root.currentPlace() }
 
     // Follow the displayed model, including history and tab/pane changes.
@@ -40,23 +51,33 @@ Rectangle {
     }
 
     component PlaceRow: Rectangle {
+        id: placeRow
         property string placeKey
         property bool hovered: false
         /// A Glyph name, drawn before the label ("" for none).
         property string icon: ""
+        property string label: ""
+        /// A second, quieter line ("" for none).
+        property string caption: ""
+        property color labelColor: Tokens.foreground
         property bool dimmed: false
         /// Where the row's text starts: after the icon when one is drawn.
         readonly property real textInset: rowIcon.drawn
-            ? Tokens.rowPaddingX + rowIcon.width + Tokens.spaceLg : Tokens.rowPaddingX
+            ? rowIcon.x + rowIcon.width + Tokens.spaceXl : Tokens.rowPaddingX
         readonly property bool current: root.currentKey === placeKey
+        readonly property bool cutShort: root.compact || labelText.truncated
         objectName: "sidebar:" + placeKey
+        width: column.width
+        height: caption !== "" && !root.compact ? root.captionedHeight : root.placeHeight
         color: current ? Tokens.withAlpha(Tokens.accent, 0.18)
                        : hovered ? Tokens.withAlpha(Tokens.foreground, 0.06) : "transparent"
         Accessible.selected: current
+        onHoveredChanged: rowTip.hover(placeRow, hovered)
+        Component.onDestruction: rowTip.hover(placeRow, false)
 
         Rectangle {
             anchors.left: parent.left
-            width: Tokens.borderWidth * 2
+            width: Tokens.borderWidth * 3
             height: parent.height
             color: Tokens.accent
             visible: parent.current
@@ -65,25 +86,81 @@ Rectangle {
             id: rowIcon
             name: parent.icon
             visible: drawn
-            x: Tokens.rowPaddingX
+            x: root.compact ? Math.round((parent.width - width) / 2) : Tokens.rowPaddingX
             anchors.verticalCenter: parent.verticalCenter
-            width: Tokens.fontHeading
-            size: Tokens.fontSubtitle
+            width: Math.round(Tokens.fontHeading * 1.2)
+            size: Math.round(Tokens.fontHeading * 1.1)
             color: parent.current ? Tokens.accent
                  : parent.dimmed ? Tokens.foregroundDim : Tokens.foreground
         }
+        Column {
+            visible: !root.compact || !rowIcon.drawn
+            anchors.verticalCenter: parent.verticalCenter
+            x: parent.textInset
+            width: Math.max(0, parent.width - x - Tokens.spaceMd)
+            Text {
+                id: labelText
+                objectName: "sidebarLabel"
+                textFormat: Text.PlainText
+                width: parent.width
+                text: placeRow.label
+                color: placeRow.labelColor
+                font.family: Tokens.fontFamily
+                font.pixelSize: Tokens.fontBody
+                font.weight: placeRow.current ? Font.DemiBold : Font.Normal
+                elide: Text.ElideRight
+            }
+            Text {
+                textFormat: Text.PlainText
+                visible: placeRow.caption !== ""
+                width: parent.width
+                text: placeRow.caption
+                color: Tokens.foregroundDim
+                font.family: Tokens.fontFamily
+                font.pixelSize: Tokens.fontCaption
+                elide: Text.ElideRight
+            }
+        }
     }
 
-    // A section's name: small capitals, spaced, as Omarchy's own apps set
-    // them, so it reads as a heading and never as one more place.
-    component SectionLabel: Text {
-        textFormat: Text.PlainText
-        leftPadding: Tokens.rowPaddingX
-        color: Tokens.foregroundDim
-        font.family: Tokens.fontFamily
-        font.pixelSize: Tokens.fontCaption
-        font.capitalization: Font.AllUppercase
-        font.letterSpacing: Tokens.fontCaption / 10
+    // A section's name; icons-only, a line in its place.
+    component SectionHead: Item {
+        property string text: ""
+        property bool first: false
+        width: column.width
+        height: root.compact ? (first ? 0 : Tokens.spaceXl * 2)
+                             : Tokens.rowHeight + (first ? 0 : Tokens.spaceXl)
+        Rectangle {
+            visible: root.compact && !parent.first
+            y: Tokens.spaceXl
+            width: parent.width
+            height: Tokens.borderWidth
+            color: Tokens.line
+        }
+        Text {
+            objectName: "sidebarHeading"
+            visible: !root.compact
+            textFormat: Text.PlainText
+            anchors.bottom: parent.bottom
+            height: Tokens.rowHeight
+            verticalAlignment: Text.AlignVCenter
+            leftPadding: Tokens.rowPaddingX
+            text: parent.text
+            color: Tokens.foregroundDim
+            font.family: Tokens.fontFamily
+            font.pixelSize: Tokens.fontSmall
+            font.weight: Font.DemiBold
+        }
+    }
+
+    /// The folder a pinned folder is in, when that is not Home itself: two
+    /// pins called "Invoices" have to be told apart.
+    function pinnedIn(path) {
+        if (!path) return ""
+        while (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1)
+        const up = path.slice(0, path.lastIndexOf("/"))
+        if (up === "" || (root.model && up === root.model.home_path)) return ""
+        return up.slice(up.lastIndexOf("/") + 1)
     }
 
     signal placeChosen(string path)
@@ -138,7 +215,7 @@ Rectangle {
         anchors.right: parent.right
         width: Tokens.borderWidth
         height: parent.height
-        color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        color: Tokens.line
     }
 
     /// Connected places, each {kind, name, path, lost}. Kept in sync by
@@ -248,10 +325,11 @@ Rectangle {
 
     Column {
         id: column
-        width: rail.width
-        spacing: Tokens.spaceSm
+        x: Tokens.spaceLg
+        width: Math.max(0, rail.width - Tokens.spaceLg * 2)
+        spacing: Tokens.borderWidth * 2
 
-        SectionLabel { text: qsTr("Places") }
+        SectionHead { text: qsTr("Places"); first: true }
 
         Repeater {
             id: placeRepeater
@@ -259,23 +337,10 @@ Rectangle {
             delegate: PlaceRow {
                 placeKey: "place:" + index
                 icon: model.icon
-                width: column.width
-                height: Tokens.rowHeight
+                label: model.label
                 hovered: hover.hovered
 
                 HoverHandler { id: hover }
-
-                Text {
-                    textFormat: Text.PlainText
-                    anchors.verticalCenter: parent.verticalCenter
-                    leftPadding: parent.textInset
-                    text: model.label
-                    color: Tokens.foreground
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontBody
-                    elide: Text.ElideRight
-                    width: column.width - Tokens.rowPaddingX
-                }
 
                 MouseArea {
                     id: placeMouse
@@ -309,19 +374,9 @@ Rectangle {
             placeKey: "recent"
             visible: !root.picker
             icon: "recent"
-            width: column.width
-            height: Tokens.rowHeight
+            label: qsTr("Recent")
             hovered: recentHover.hovered
             HoverHandler { id: recentHover }
-            Text {
-                textFormat: Text.PlainText
-                anchors.verticalCenter: parent.verticalCenter
-                leftPadding: parent.textInset
-                text: qsTr("Recent")
-                color: Tokens.foreground
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontBody
-            }
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
@@ -337,19 +392,9 @@ Rectangle {
             placeKey: "trash"
             visible: !root.picker
             icon: "trash"
-            width: column.width
-            height: Tokens.rowHeight
+            label: qsTr("Trash")
             hovered: trashHover.hovered
             HoverHandler { id: trashHover }
-            Text {
-                textFormat: Text.PlainText
-                anchors.verticalCenter: parent.verticalCenter
-                leftPadding: parent.textInset
-                text: qsTr("Trash")
-                color: Tokens.foreground
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontBody
-            }
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
@@ -365,15 +410,10 @@ Rectangle {
             Accessible.name: qsTr("Open the Trash")
         }
 
-        // Bookmarks — the same list Nautilus and the GTK Open/Save dialogs
-        // use, so a folder pinned here is pinned everywhere.
-        Item {
-            width: 1
-            height: Tokens.spaceXl
-            visible: root.bookmarks.length > 0
-        }
-        SectionLabel {
-            text: qsTr("Bookmarks")
+        // Pinned folders are the bookmarks Nautilus and the GTK Open/Save
+        // dialogs use, so a folder pinned here is pinned everywhere.
+        SectionHead {
+            text: qsTr("Pinned")
             visible: root.bookmarks.length > 0
         }
         Repeater {
@@ -383,24 +423,14 @@ Rectangle {
                 required property int index
                 required property var modelData
                 placeKey: "bookmark:" + index
-                icon: modelData.scheme ? "computer" : "bookmark"
+                icon: modelData.scheme ? "computer" : "pin"
+                label: modelData.label
+                caption: modelData.scheme ? "" : root.pinnedIn(modelData.path)
+                // A pinned folder that is gone (unplugged drive, deleted) is
+                // dimmed rather than hidden: it may come back.
                 dimmed: modelData.exists === false
-                width: column.width
-                height: Tokens.rowHeight
+                labelColor: dimmed ? Tokens.foregroundDim : Tokens.foreground
                 hovered: bmMouse.containsMouse
-                Text {
-                    textFormat: Text.PlainText
-                    anchors.verticalCenter: parent.verticalCenter
-                    leftPadding: parent.textInset
-                    width: column.width - Tokens.rowPaddingX
-                    text: modelData.label
-                    // A pinned folder that is gone (unplugged drive, deleted)
-                    // is dimmed rather than hidden: it may come back.
-                    color: modelData.exists === false ? Tokens.foregroundDim : Tokens.foreground
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontBody
-                    elide: Text.ElideRight
-                }
                 DragTarget {
                     receiver: root.model
                     anchors.fill: parent
@@ -435,28 +465,71 @@ Rectangle {
                     }
                 }
                 Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Go to bookmark ") + modelData.label
+                Accessible.name: qsTr("Go to pinned folder ") + modelData.label
             }
         }
 
-        // The Remote section is explanatory, not a control. In a window too
-        // short to hold it, showing half a sentence is worse than showing
-        // none: a clipped line reads as breakage. Hide the whole section
-        // rather than letting it bleed past the bottom edge, and keep it
-        // reachable by scrolling once there is room to scroll.
-        // Devices — USB sticks, cards and discs. The list is a local read
-        // of the kernel's own view, so it cannot hang; Gust never mounts
-        // anything on its own (DESIGN §6.13).
-        Item {
-            width: 1
-            height: Tokens.spaceXl
-            visible: root.devices.length > 0
+        // Devices — USB sticks, cards, discs and phones, then the computers
+        // and clouds connected through "+". The local list is the kernel's
+        // own view, so it cannot hang; Gust never mounts anything on its own
+        // (DESIGN §6.13).
+        SectionHead {
+            id: devicesHead
+            text: qsTr("Devices")
+            // Icons only, there is no line of text to stand beside.
+            height: root.compact ? Tokens.spaceXl * 2 + root.placeHeight
+                                 : Tokens.rowHeight + Tokens.spaceXl
+            // One list of every computer, Tailscale device and cloud remote
+            // Gust knows about.
+            Rectangle {
+                id: connectButton
+                objectName: "sidebarConnect"
+                width: root.compact ? parent.width : Tokens.rowHeight
+                height: root.compact ? root.placeHeight : Tokens.rowHeight
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                radius: Tokens.radius
+                color: connectMouse.containsMouse ? Tokens.withAlpha(Tokens.foreground, 0.1) : "transparent"
+                readonly property string label: qsTr("Connect…")
+                readonly property bool cutShort: true
+                Glyph {
+                    anchors.centerIn: parent
+                    name: "plus"
+                    size: Math.round(Tokens.fontHeading * 1.1)
+                }
+                MouseArea {
+                    id: connectMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onContainsMouseChanged: rowTip.hover(connectButton, containsMouse)
+                    onClicked: root.connectChosen()
+                }
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Connect to another computer or cloud storage")
+                Accessible.onPressAction: root.connectChosen()
+            }
         }
 
-        SectionLabel {
-            id: devicesHeader
-            text: qsTr("Devices")
-            visible: root.devices.length > 0
+        // With nothing attached, the section says what it is for.
+        PlaceRow {
+            placeKey: "connect"
+            visible: root.devices.length === 0 && root.remotePlaces.length === 0 && !root.compact
+            icon: "computer"
+            label: qsTr("Connect…")
+            dimmed: true
+            labelColor: Tokens.foregroundDim
+            hovered: firstConnect.containsMouse
+            MouseArea {
+                id: firstConnect
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.connectChosen()
+            }
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("Nothing connected. Connect a phone, computer or cloud storage")
+            Accessible.onPressAction: root.connectChosen()
         }
 
         Repeater {
@@ -467,39 +540,11 @@ Rectangle {
                 required property var modelData
                 placeKey: "device:" + index
                 icon: modelData.phone ? "phone" : "drive"
-                width: column.width
-                height: Tokens.rowHeight
+                label: modelData.label
+                // State in WORDS as well as position: colour alone is not
+                // enough to say connected (plan §2 mockup F).
+                caption: modelData.state
                 hovered: deviceMouse.containsMouse
-
-                Column {
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.left: parent.left
-                    anchors.leftMargin: parent.textInset
-                    anchors.right: parent.right
-                    anchors.rightMargin: Tokens.rowPaddingX
-                    spacing: 0
-
-                    Text {
-                        textFormat: Text.PlainText
-                        width: parent.width
-                        text: modelData.label
-                        color: Tokens.foreground
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                        elide: Text.ElideRight
-                    }
-                    // State in WORDS as well as position: colour alone is
-                    // not enough to say connected (plan §2 mockup F).
-                    Text {
-                        textFormat: Text.PlainText
-                        width: parent.width
-                        text: modelData.state
-                        color: Tokens.foregroundDim
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontCaption
-                        elide: Text.ElideRight
-                    }
-                }
 
                 DragTarget {
 
@@ -543,64 +588,6 @@ Rectangle {
             }
         }
 
-        Item {
-            width: 1
-            height: Tokens.spaceXl
-            visible: remoteBlock.visible
-        }
-
-        // "Remote", with the way in: Connect… opens one list of every
-        // computer, Tailscale device and cloud remote Gust knows about.
-        Item {
-            id: remoteHeading
-            width: column.width
-            readonly property bool stacked: remoteHeader.implicitWidth + Tokens.spaceLg
-                                           + connectButton.width + Tokens.rowPaddingX > width
-            height: Tokens.rowHeight * (stacked ? 2 : 1)
-            SectionLabel {
-                id: remoteHeader
-                objectName: "sidebarRemoteHeading"
-                height: Tokens.rowHeight
-                verticalAlignment: Text.AlignVCenter
-                text: qsTr("Remote")
-            }
-            Rectangle {
-                id: connectButton
-                objectName: "sidebarConnect"
-                x: remoteHeading.stacked ? Tokens.rowPaddingX : parent.width - width - Tokens.rowPaddingX
-                y: parent.height - Tokens.rowHeight + (Tokens.rowHeight - height) / 2
-                width: Math.min(Math.max(0, parent.width - Tokens.rowPaddingX * 2),
-                                connectLabel.implicitWidth + Tokens.spaceLg * 2)
-                height: Tokens.rowHeight - Tokens.spaceSm
-                radius: Tokens.radius
-                color: connectMouse.containsMouse ? Tokens.withAlpha(Tokens.accent, 0.22) : "transparent"
-                border.width: Math.max(1, Tokens.borderWidth)
-                border.color: Tokens.withAlpha(Tokens.accent, 0.7)
-                Text {
-                    textFormat: Text.PlainText
-                    id: connectLabel
-                    anchors.centerIn: parent
-                    width: Math.max(0, parent.width - Tokens.spaceLg * 2)
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideRight
-                    text: qsTr("Connect…")
-                    color: Tokens.foreground
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontCaption
-                }
-                MouseArea {
-                    id: connectMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.connectChosen()
-                }
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Connect to another computer or cloud storage")
-                Accessible.onPressAction: root.connectChosen()
-            }
-        }
-
         // Connected places: click to browse, drop files on them, right-click
         // to disconnect. Kept in sync by Main after every connect and
         // disconnect rather than guessed.
@@ -612,21 +599,10 @@ Rectangle {
                 required property var modelData
                 placeKey: "remote:" + index
                 icon: modelData.kind === "cloud" ? "cloud" : "computer"
-                width: column.width
-                height: Tokens.rowHeight
+                label: (modelData.label || modelData.name) + (modelData.lost ? qsTr("  ·  lost") : "")
+                // Colour alone never carries the state (plan §2 mockup F).
+                labelColor: modelData.lost ? Tokens.danger : Tokens.foreground
                 hovered: remoteMouse.containsMouse
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    leftPadding: parent.textInset
-                    width: column.width - Tokens.rowPaddingX
-                    // Colour alone never carries the state (plan §2 mockup F).
-                    text: (modelData.label || modelData.name) + (modelData.lost ? qsTr("  ·  lost") : "")
-                    color: modelData.lost ? Tokens.danger : Tokens.foreground
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontBody
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                }
                 DragTarget {
                     receiver: root.model
                     anchors.fill: parent
@@ -655,33 +631,85 @@ Rectangle {
             }
         }
 
+    }
+    }
+
+    // The name an icon or a cut-off label stands for. Drawn in the window:
+    // the file area is painted after the sidebar and would cover it.
+    Rectangle {
+        id: rowTip
+        objectName: "sidebarTip"
+        property Item row: null
+        property bool shown: false
+        function hover(item, entered) {
+            if (!entered && item !== row) return
+            tipDelay.stop()
+            shown = false
+            row = entered && item.cutShort ? item : null
+            if (row) tipDelay.start()
+        }
+        parent: root.Window.contentItem
+        z: 200
+        visible: shown && row !== null && root.visible
+        width: tipText.implicitWidth + Tokens.spaceLg * 2
+        height: tipText.implicitHeight + Tokens.spaceSm * 2
+        color: Tokens.menuBackground
+        border.width: Tokens.borderWidth
+        border.color: Tokens.outline
+        radius: Tokens.radius
         Text {
+            id: tipText
             textFormat: Text.PlainText
-            id: remoteBlock
-            leftPadding: Tokens.rowPaddingX
-            rightPadding: Tokens.rowPaddingX
-            width: column.width
-            text: qsTr("Nothing connected")
-            color: Tokens.foregroundDim
+            anchors.centerIn: parent
+            text: rowTip.row ? rowTip.row.label : ""
+            color: Tokens.foreground
             font.family: Tokens.fontFamily
-            font.pixelSize: Tokens.fontCaption
-            wrapMode: Text.Wrap
-            // Measured against the rail height directly, never against this
-            // item's own y: y depends on earlier siblings' visibility, and
-            // binding visible to it would be a loop (plan §8 warns about
-            // exactly this class of QML layout bug).
-            readonly property int placesHeight:
-                Tokens.spaceXl + (places.count + 3) * Tokens.rowHeight
-                + (root.bookmarks.length > 0 ? Tokens.spaceXl + (root.bookmarks.length + 1) * Tokens.rowHeight : 0)
-            // The note explains why the list is empty, so it belongs only
-            // when the list IS empty. Saying "no places added yet" beside a
-            // connected place is a lie the rail must never tell.
-            visible: root.remotePlaces.length === 0
-                     && placesHeight + (remoteHeading.stacked ? Tokens.rowHeight : 0)
-                        + Tokens.spaceXl + implicitHeight * 2
-                        <= rail.height
+            font.pixelSize: Tokens.fontSmall
+        }
+        Timer {
+            id: tipDelay
+            interval: 600
+            onTriggered: {
+                if (!rowTip.row) return
+                const p = rowTip.row.mapToItem(null, rowTip.row.width, rowTip.row.height / 2)
+                rowTip.x = Math.round(p.x + Tokens.spaceLg)
+                rowTip.y = Math.round(p.y - rowTip.height / 2)
+                rowTip.shown = true
+            }
         }
     }
+    onCompactChanged: rowTip.hover(rowTip.row, false)
+
+    // Drag the edge to make the sidebar wider or narrower.
+    MouseArea {
+        id: grip
+        objectName: "sidebarGrip"
+        visible: !root.compact
+        anchors.right: parent.right
+        width: Tokens.spaceLg
+        height: parent.height
+        hoverEnabled: true
+        preventStealing: true
+        cursorShape: Qt.SplitHCursor
+        property real grabbed: 0
+        property bool moved: false
+        // Measured from the sidebar: this strip moves along with the edge.
+        function at(mouse) { return mapToItem(root, mouse.x, 0).x }
+        onPressed: (mouse) => { grabbed = root.width - at(mouse); moved = false }
+        onPositionChanged: (mouse) => {
+            if (!pressed) return
+            moved = true
+            root.widthDragged(at(mouse) + grabbed, false)
+        }
+        onReleased: if (moved) root.widthDragged(root.width, true)
+        onDoubleClicked: root.widthReset()
+        Rectangle {
+            anchors.right: parent.right
+            width: Tokens.borderWidth * 3
+            height: parent.height
+            color: Tokens.accent
+            visible: grip.pressed || grip.containsMouse
+        }
     }
 
     Accessible.role: Accessible.Pane

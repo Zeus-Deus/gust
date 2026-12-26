@@ -77,7 +77,7 @@ Item {
         height: Math.min(parent.height - Tokens.spaceXl * 4, Math.round(Tokens.rowHeight * 22))
         color: Tokens.backgroundDark
         border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        border.color: Tokens.outline
         MouseArea { anchors.fill: parent }
 
         // A visible way out: Escape and a click outside were the only ones.
@@ -200,7 +200,7 @@ Item {
                             width: bl.implicitWidth + Tokens.spaceLg * 2
                             height: Tokens.controlHeight - Tokens.spaceSm
                             color: bm.containsMouse ? Tokens.withAlpha(Tokens.accent, 0.25) : "transparent"
-                            border.color: modelData[0] === "restore" ? Tokens.accent : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                            border.color: modelData[0] === "restore" ? Tokens.accent : Tokens.outline
                             border.width: Tokens.borderWidth
                             Text {
                                 textFormat: Text.PlainText

@@ -3672,7 +3672,7 @@ impl qobject::DirModel {
             "key_preset": st.key_preset_name(),
             "show_hidden": chooser_show_hidden().unwrap_or(st.show_hidden),
             "folders_first": st.folders_first,
-            "sidebar": st.sidebar, "density": st.density_name(),
+            "sidebar": st.sidebar, "sidebar_width": st.sidebar_width, "density": st.density_name(),
             "renderer": st.renderer_name(), "restore_tabs": st.restore_tabs,
             "spacing": st.density.spacing(), "is_default": integration.is_default,
             "omarchy_keys": integration.omarchy_keys, "file_dialogs": integration.file_dialogs,

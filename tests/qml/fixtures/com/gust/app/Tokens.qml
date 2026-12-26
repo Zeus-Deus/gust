@@ -6,6 +6,10 @@ QtObject {
     readonly property bool isLight: false
     readonly property bool nerdGlyphs: false
     readonly property string fontFamily: "monospace"
+    readonly property string monoFamily: "monospace"
+    readonly property color line: "#404040"
+    readonly property color outline: "#606060"
+    readonly property color background: "#202020"
     readonly property color foreground: "#dddddd"
     readonly property color foregroundDim: "#999999"
     readonly property color accent: "#80bfff"
@@ -22,6 +26,7 @@ QtObject {
     readonly property real borderAlpha: 0.4
     readonly property real borderWidth: 1
     readonly property real radius: 0
+    readonly property int animFast: 120
     readonly property real controlHeight: 28
     readonly property real fontSmall: 11
     readonly property real fontSubtitle: 13

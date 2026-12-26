@@ -28,6 +28,9 @@ TestCase {
     SignalSpy { id: placeSpy; target: sidebar; signalName: "placeChosen" }
     SignalSpy { id: remoteSpy; target: sidebar; signalName: "remoteChosen" }
     SignalSpy { id: deviceSpy; target: sidebar; signalName: "deviceChosen" }
+    SignalSpy { id: connectSpy; target: sidebar; signalName: "connectChosen" }
+    SignalSpy { id: widthSpy; target: sidebar; signalName: "widthDragged" }
+    SignalSpy { id: resetSpy; target: sidebar; signalName: "widthReset" }
     SignalSpy { id: phoneSpy; target: sidebar; signalName: "phoneChosen" }
 
     function init() {
@@ -46,19 +49,110 @@ TestCase {
         remoteSpy.clear()
         deviceSpy.clear()
         phoneSpy.clear()
+        connectSpy.clear()
+        widthSpy.clear()
+        resetSpy.clear()
     }
 
     function row(key) { return findChild(sidebar, "sidebar:" + key) }
-    function test_remote_action_wraps_without_covering_the_heading() {
-        const label = findChild(sidebar, "sidebarRemoteHeading")
+    function test_connect_stays_beside_the_devices_heading() {
         const button = findChild(sidebar, "sidebarConnect")
         const wide = test.width
         try {
-            verify(label.x + label.width < button.x)
-            test.width = label.width + button.width
-            tryVerify(() => button.y >= label.height)
-            verify(button.x >= 0 && button.x + button.width <= test.width)
-        } finally { test.width = wide }
+            for (const width of [wide, 156, sidebar.compactWidth]) {
+                sidebar.compact = width === sidebar.compactWidth
+                test.width = width
+                waitForRendering(sidebar)
+                const p = button.mapToItem(sidebar, 0, 0)
+                verify(p.x >= 0 && p.x + button.width <= sidebar.width, "at " + width)
+                mouseClick(button)
+            }
+            compare(connectSpy.count, 3)
+        } finally { sidebar.compact = false; test.width = wide }
+    }
+
+    function test_icons_only_keeps_every_place_reachable_and_named() {
+        const wide = test.width
+        try {
+            sidebar.compact = true
+            test.width = sidebar.compactWidth
+            waitForRendering(sidebar)
+            verify(!findChild(row("place:1"), "sidebarLabel").visible)
+            const point = sidebar.placePoints().Documents
+            mouseClick(sidebar, point[0], point[1])
+            compare(placeSpy.count, 1)
+            compare(placeSpy.signalArguments[0][0], "/home/test/Documents")
+            // The name an icon stands for shows beside it after a moment.
+            const tip = findChild(test.Window.contentItem, "sidebarTip")
+            mouseMove(sidebar, point[0] + 1, point[1])
+            tryVerify(() => tip.visible)
+            verify(tip.x >= sidebar.width - Tokens.spaceLg)
+            sidebar.compact = false
+            verify(!tip.visible, "Tip must not outlive the icons-only rail")
+        } finally { sidebar.compact = false; test.width = wide }
+    }
+
+    function test_edge_stays_under_the_pointer_while_it_moves() {
+        const wide = test.width
+        const follow = (w) => test.width = w
+        sidebar.widthDragged.connect(follow)
+        try {
+            // Pointer positions are in the window, as a real drag's are.
+            mousePress(sidebar, wide - 2, 400)
+            for (const x of [wide + 20, wide + 60, wide + 120, wide + 40]) {
+                mouseMove(sidebar, x - 2, 400)
+                compare(sidebar.width, x)
+            }
+            mouseRelease(sidebar, wide + 38, 400)
+            compare(sidebar.width, wide + 40)
+        } finally {
+            sidebar.widthDragged.disconnect(follow)
+            test.width = wide
+        }
+    }
+
+    function test_edge_drags_and_double_click_resets() {
+        const grip = findChild(sidebar, "sidebarGrip")
+        const x = grip.width / 2
+        mousePress(grip, x, 400)
+        mouseMove(grip, x + 30, 400)
+        verify(widthSpy.count > 0)
+        let last = widthSpy.signalArguments[widthSpy.count - 1]
+        compare(last[0], sidebar.width + 30)
+        compare(last[1], false)
+        mouseRelease(grip, x + 30, 400)
+        last = widthSpy.signalArguments[widthSpy.count - 1]
+        compare(last[1], true)
+        // A click that never moved must not store a width.
+        widthSpy.clear()
+        mouseClick(grip, x, 400)
+        compare(widthSpy.count, 0)
+        mouseDoubleClickSequence(grip, x, 400)
+        compare(resetSpy.count, 1)
+        // Icons only, there is nothing to resize.
+        sidebar.compact = true
+        verify(!grip.visible)
+        sidebar.compact = false
+    }
+
+    function test_pinned_subfolder_names_its_parent() {
+        sidebar.bookmarks = [{label: "Projects", path: "/home/test/Projects", exists: true},
+                             {label: "Invoices", path: "/home/test/Documents/Invoices", exists: true},
+                             {label: "share", path: "smb://nas/share", scheme: "smb"}]
+        waitForRendering(sidebar)
+        compare(row("bookmark:0").caption, "")
+        compare(row("bookmark:1").caption, "Documents")
+        compare(row("bookmark:2").caption, "")
+    }
+
+    function test_empty_devices_offer_connect() {
+        verify(!row("connect").visible)
+        sidebar.devices = []
+        sidebar.remotePlaces = []
+        waitForRendering(sidebar)
+        verify(row("connect").visible)
+        mouseClick(row("connect"))
+        compare(connectSpy.count, 1)
     }
 
     function selected(key) {
@@ -71,7 +165,7 @@ TestCase {
 
     function test_every_row_has_its_icon_and_its_label_starts_after_it() {
         const want = {"place:0": "home", "place:2": "downloads", "recent": "recent", "trash": "trash",
-                      "bookmark:0": "bookmark", "device:0": "drive", "remote:0": "computer"}
+                      "bookmark:0": "pin", "device:0": "drive", "remote:0": "computer"}
         for (const key in want) {
             const item = row(key)
             verify(item !== null, key)

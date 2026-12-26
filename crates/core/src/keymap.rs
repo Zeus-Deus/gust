@@ -39,6 +39,7 @@ pub mod key {
     pub const F1: u32 = 0x0100_0030;
     pub const F2: u32 = 0x0100_0031;
     pub const F3: u32 = 0x0100_0032;
+    pub const F8: u32 = 0x0100_0037;
     pub const PLUS: u32 = 0x2b;
     pub const MINUS: u32 = 0x2d;
     pub const ZERO: u32 = 0x30;
@@ -165,6 +166,14 @@ const COMMON: &[Binding] = &[
         "toggle-split",
         "F3",
         "Two panes on / off",
+        "View",
+    ),
+    b(
+        key::F8,
+        0,
+        "toggle-sidebar",
+        "F8",
+        "Sidebar on / off",
         "View",
     ),
     b(

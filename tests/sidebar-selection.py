@@ -24,6 +24,7 @@ QtObject {
     readonly property color foreground: "#eeeeee"
     readonly property color foregroundDim: "#aaaaaa"
     readonly property color accent: "#ffaa00"
+    readonly property color menuBackground: "#303030"
     readonly property color border: "#666666"
     readonly property color danger: "#ff6666"
     readonly property real borderAlpha: 0.5
@@ -31,6 +32,7 @@ QtObject {
     readonly property int rowHeight: 26
     readonly property int rowPaddingX: 12
     readonly property int spaceSm: 4
+    readonly property int spaceMd: 6
     readonly property int spaceLg: 8
     readonly property int spaceXl: 10
     readonly property int fontCaption: 10
@@ -42,6 +44,9 @@ QtObject {
     readonly property int radius: 0
     readonly property int animFast: 120
     readonly property string fontFamily: "monospace"
+    readonly property string monoFamily: "monospace"
+    readonly property color line: "#404040"
+    readonly property color outline: "#606060"
     function withAlpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
 }
 ''')

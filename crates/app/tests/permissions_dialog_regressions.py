@@ -45,6 +45,9 @@ QtObject {
     readonly property real fontBody: fontBase
     readonly property real fontSubtitle: Math.round(fontBase * 1.083)
     readonly property string fontFamily: "monospace"
+    readonly property string monoFamily: "monospace"
+    readonly property color line: "#404040"
+    readonly property color outline: "#606060"
     readonly property real spaceXs: Math.round(3 * spacingScale)
     readonly property real spaceSm: Math.round(4 * spacingScale)
     readonly property real spaceMd: Math.round(6 * spacingScale)
