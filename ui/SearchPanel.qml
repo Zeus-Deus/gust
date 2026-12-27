@@ -54,6 +54,7 @@ Item {
     function show(text) {
         root.error = ""
         root.current = 0
+        root.chosen = ""
         root.waiting = 0
         root.nowhere = false
         root.open = true
@@ -112,14 +113,17 @@ Item {
         if (a.nowhere) root.nowhere = true
         // The first row is only the best so far, so a better one may replace
         // it. Not in a dialog: Ctrl+Enter must give the app the row it was
-        // aimed at.
-        const at = a.query === root.answered && (root.current > 0 || root.picker !== "")
+        // aimed at, and nothing at all once that row is gone.
+        const same = a.query === root.answered
+        const at = same && (root.current > 0 || root.picker !== "")
                  ? a.rows.findIndex(r => r.token === root.chosen) : 0
         root.answered = a.query
-        root.current = Math.max(0, at)
-        root.remember()
+        const gone = same && root.picker !== "" && root.chosen !== "" && at < 0
+        root.current = gone ? -1 : Math.max(0, at)
+        // Kept while it is gone: it may come back.
+        if (!gone) root.remember()
         if (root.current === 0) list.positionViewAtBeginning()
-        else if (root.picker !== "") list.positionViewAtIndex(root.current, ListView.Contain)
+        else if (root.picker !== "" && !gone) list.positionViewAtIndex(root.current, ListView.Contain)
         if (root.waiting > 0 && a.query === root.query && (a.rows.length > 0 || !a.reading)) {
             const show = root.waiting === 2
             root.waiting = 0

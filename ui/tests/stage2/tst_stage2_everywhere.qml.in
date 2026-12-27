@@ -158,6 +158,29 @@ Item {
             answer("wx", ["wx1", "web"])
             compare(box.current, 0, "other words start at the best again")
         }
+        function test_a_dialog_chooses_nothing_once_the_row_is_gone() {
+            box.picker = "open-folder"
+            type("w")
+            answer("w", [], { reading: true })
+            answer("w", ["web", "wet"], { reading: true })
+            compare(box.current, 0, "rows after none start at the best")
+            keyClick(Qt.Key_Down)
+            answer("w", ["w1", "w2"], { reading: true })
+            compare(box.current, -1)
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            compare(fake.named("go"), [], "not the row that took its place")
+            answer("w", ["w1", "w2", "wet"], { reading: true })
+            compare(box.current, 2, "it came back")
+            answer("w", ["w1", "w2"])
+            keyClick(Qt.Key_Down)
+            compare(box.current, 0)
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            compare(fake.named("go"), [["local:w1", true]])
+            answer("w", [])
+            type("x")
+            answer("wx", ["wx1"])
+            compare(box.current, 0, "other words start at the best again")
+        }
         function test_a_linked_folder_can_be_chosen() {
             box.picker = "open-folder"
             type("p")
