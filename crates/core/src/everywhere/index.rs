@@ -107,6 +107,9 @@ pub(super) struct Tree {
     pub root: Root,
     pub folders: Vec<Option<Arc<Folder>>>,
     free: Vec<u32>,
+    /// Given up during this refresh. A worker may still hold such an id, and
+    /// what it brings must find nobody there, so they wait for the next one.
+    freed: Vec<u32>,
     items: usize,
 }
 
@@ -173,8 +176,14 @@ impl Tree {
             root,
             folders: vec![Some(Arc::default())],
             free: Vec::new(),
+            freed: Vec::new(),
             items: 0,
         }
+    }
+
+    /// No worker is about: ids given up earlier can be used again.
+    fn recycle(&mut self) {
+        self.free.append(&mut self.freed);
     }
 
     pub fn folder(&self, id: u32) -> Option<&Arc<Folder>> {
@@ -254,7 +263,7 @@ impl Tree {
             if let Some(f) = self.folders[id as usize].take() {
                 self.items -= f.count();
                 doomed.extend_from_slice(&f.dirs);
-                self.free.push(id);
+                self.freed.push(id);
             }
         }
     }
@@ -397,7 +406,7 @@ impl Snapshot {
         self.trees.iter().map(|(t, _)| t.items).sum()
     }
     pub fn folders(&self) -> usize {
-        let live = |(t, _): &Seen| t.folders.len() - t.free.len();
+        let live = |(t, _): &Seen| t.folders.len() - t.free.len() - t.freed.len();
         self.trees.iter().map(live).sum()
     }
     /// The searched places, in order; [`super::Hit::root`] indexes this.
@@ -486,6 +495,7 @@ impl Index {
                 tree.forget(id);
             }
             tree.root = root.clone();
+            tree.recycle();
             trees.push(tree);
         }
         drop(before);
@@ -648,4 +658,45 @@ fn catch_up(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two workers can hold the old folder and the one above it at once. The
+    /// answer for the old one, now that it is gone, comes last.
+    #[test]
+    fn a_late_answer_for_a_removed_folder_does_not_empty_a_new_one() {
+        let home = tempfile::tempdir().unwrap();
+        let (old, new) = (home.path().join("old"), home.path().join("new"));
+        std::fs::create_dir_all(old.join("sub")).unwrap();
+        std::fs::write(old.join("sub/kept.txt"), b"").unwrap();
+        let mut tree = Tree::new(Root {
+            path: home.path().into(),
+            label: String::new(),
+            trust_times: true,
+            closed: Vec::new(),
+        });
+        let look = |tree: &mut Tree, id, path: &Path| tree.apply(id, read(path, id == TOP, &[]));
+        let was = look(&mut tree, TOP, home.path())[0];
+        let was_sub = look(&mut tree, was, &old)[0];
+        look(&mut tree, was_sub, &old.join("sub"));
+
+        std::fs::rename(&old, &new).unwrap();
+        let now = look(&mut tree, TOP, home.path())[0];
+        let sub = look(&mut tree, now, &new)[0];
+        look(&mut tree, sub, &new.join("sub"));
+        for (id, path) in [(was, old.clone()), (was_sub, old.join("sub"))] {
+            assert!(look(&mut tree, id, &path).is_empty());
+        }
+        assert_eq!(tree.folder(sub).unwrap().names(), b"kept.txt");
+        assert_eq!(tree.path(sub), new.join("sub"));
+
+        // The numbers are free again once nobody can be holding them.
+        tree.recycle();
+        std::fs::create_dir(home.path().join("third")).unwrap();
+        let third = look(&mut tree, TOP, home.path())[0];
+        assert!([was, was_sub].contains(&third));
+    }
 }
