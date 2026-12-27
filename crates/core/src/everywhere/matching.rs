@@ -108,10 +108,32 @@ struct Word {
     slips: u8,
 }
 
+/// What a search may answer with. An Open or Save dialog cannot use it all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Keep {
+    #[default]
+    All,
+    Folders,
+    /// Folders, and files that one of these patterns allows.
+    Matching(Vec<String>),
+}
+
+impl Keep {
+    pub fn shows(&self, name: &[u8], is_dir: bool) -> bool {
+        is_dir
+            || match self {
+                Keep::All => true,
+                Keep::Folders => false,
+                Keep::Matching(globs) => crate::chooser::filter_shows(globs, name),
+            }
+    }
+}
+
 /// What was typed, taken apart once.
 #[derive(Debug, Clone, Default)]
 pub struct Query {
     words: Vec<Word>,
+    keep: Keep,
 }
 
 impl Query {
@@ -136,7 +158,15 @@ impl Query {
                 }
             })
             .collect();
-        Self { words }
+        Self {
+            words,
+            keep: Keep::All,
+        }
+    }
+
+    /// Leave out, and do not count, what `keep` does not show.
+    pub fn keeping(self, keep: Keep) -> Self {
+        Self { keep, ..self }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -423,6 +453,9 @@ impl Pass<'_> {
             }
             // The other pass has the names without a slip.
             if !own || self.forgiving != (slipped > 0) {
+                continue;
+            }
+            if !self.query.keep.shows(raw, item.flags & DIR != 0) {
                 continue;
             }
             total += 1;

@@ -310,6 +310,7 @@ fn actual_qt_navigation_layout_persistent_mapping_metadata_and_hold() {
     typed_destination_tokens_match_actual_navigation(app, &mut model, &fixture);
     permission_refresh_focus_stays_in_its_folder(app, &mut model, &fixture);
     newer_focus_survives_held_relist(app, &mut model, &fixture);
+    a_folder_made_in_a_dialog_becomes_its_choice(app, &mut model, &fixture);
     asked_for_hidden_entry_takes_the_cursor(app, &mut model, &fixture);
     equal_viewport_filter_measures_new_folders(app, &mut model, &fixture);
     publication_attribution_reenters_qt(app, &fixture);
@@ -1964,6 +1965,71 @@ fn newer_focus_survives_held_relist(
             && m.path_of_row(m.cursor) == Some(root.join("B"))
     });
     assert_eq!(model.entry_name(model.cursor).to_string(), "B");
+    model.pin_mut().stop_watch();
+}
+
+/// The parent used to be the answer: the new folder was only highlighted.
+fn a_folder_made_in_a_dialog_becomes_its_choice(
+    app: &QCoreApplication,
+    model: &mut cxx::UniquePtr<qobject::DirModel>,
+    fixture: &Fixture,
+) {
+    let root = fixture.0.join("made-in-dialog");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(root.join("A")).unwrap();
+    model.pin_mut().navigate_path(root.clone());
+    wait(app, model, |m| m.settled && m.count == 1);
+    model.pin_mut().stop_watch();
+    let answers = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = answers.clone();
+    let _guard = model
+        .pin_mut()
+        .on_folder_made(move |_, chosen| seen.lock().unwrap().push(chosen));
+    let mut make = |model: &mut cxx::UniquePtr<qobject::DirModel>, name: &str, mode: &str| {
+        let error = model.pin_mut().make_folder(&QString::from(name), mode);
+        assert_eq!(error.to_string(), "");
+    };
+    // The name prompt holds the list while it fades out.
+    model.pin_mut().hold_live_updates(true);
+    make(model, "new", "open-folder");
+    assert!(model.live_dirty);
+    assert!(model.made_folder.is_some() && answers.lock().unwrap().is_empty());
+    model.pin_mut().hold_live_updates(false);
+    wait(app, model, |m| m.made_folder.is_none());
+    assert_eq!(model.selection.names_vec(), ["new"]);
+    assert!(!model.selection_pending);
+    assert_eq!(*answers.lock().unwrap(), [true]);
+
+    // An ordinary window, and a dialog for files, only highlight it.
+    for mode in ["", "open"] {
+        make(model, &format!("plain{mode}"), mode);
+        assert!(model.made_folder.is_none());
+        wait(app, model, |m| !m.live_busy && m.focus_name.is_none());
+        assert_eq!(model.selection.names_vec(), ["new"], "{mode:?}");
+    }
+
+    // Leaving before it is listed: no answer from somewhere else.
+    model.pin_mut().hold_live_updates(true);
+    make(model, "left", "open-folder");
+    model.pin_mut().navigate_path(root.join("A"));
+    model.pin_mut().hold_live_updates(false);
+    wait(app, model, |m| m.settled && m.made_folder.is_none());
+    assert_eq!(model.key, LocationKey::local(root.join("A")));
+    assert_eq!(*answers.lock().unwrap(), [true, false]);
+
+    // A Save, and a folder this list does not show, are gone into.
+    for (name, mode) in [
+        ("out", "save"),
+        ("many", "save-many"),
+        (".dot", "open-folder"),
+    ] {
+        let inside = LocationKey::local(model.key.as_path().unwrap().join(name));
+        make(model, name, mode);
+        wait(app, model, |m| m.made_folder.is_none());
+        assert_eq!(model.key, inside, "{mode}");
+        assert!(model.settled);
+    }
+    assert_eq!(*answers.lock().unwrap(), [true, false, true, true, true]);
     model.pin_mut().stop_watch();
 }
 

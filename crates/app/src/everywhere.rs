@@ -1,9 +1,10 @@
 //! What the window shows of a search everywhere (DESIGN §6.31).
 
-use gust_core::everywhere::{Favour, Found, Index, Root, Snapshot};
+use gust_core::everywhere::{Favour, Found, Index, Keep, Root, Snapshot};
 use gust_core::location::{escape_for_display, LocationKey};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -109,7 +110,7 @@ pub fn results(query: &str, found: &Found, names: &Snapshot) -> Shown {
 
 /// Before anything is typed: recent files and pinned folders that are still
 /// there. Looks at the disk, so: on a worker, and only at searched places.
-pub fn suggestions(favour: &Favour, roots: &[Root]) -> Shown {
+pub fn suggestions(favour: &Favour, roots: &[Root], keep: &Keep) -> Shown {
     let near: Vec<&Root> = roots.iter().collect();
     let at_hand = |p: &&PathBuf| {
         near.iter()
@@ -123,7 +124,9 @@ pub fn suggestions(favour: &Favour, roots: &[Root]) -> Shown {
     ] {
         let there = paths.iter().filter(at_hand).filter_map(|p| {
             let md = std::fs::symlink_metadata(p).ok()?;
-            (md.is_dir() == (group == "pinned")).then_some(p)
+            let name = p.file_name().unwrap_or(p.as_os_str());
+            (md.is_dir() == (group == "pinned") && keep.shows(name.as_bytes(), md.is_dir()))
+                .then_some(p)
         });
         for path in there.take(most) {
             rows.push(shown.row(path, group == "pinned", group, &near));
@@ -136,6 +139,29 @@ pub fn suggestions(favour: &Favour, roots: &[Root]) -> Shown {
     })
     .to_string();
     shown
+}
+
+/// What Enter on a result does in an Open or Save dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogStep {
+    /// Show this folder.
+    Enter,
+    /// Show the folder it is in, with the cursor on it.
+    Show,
+    /// It is the answer.
+    Answer,
+}
+
+/// `choose` is Ctrl+Enter or the row's button. Only what the dialog asked for
+/// can be the answer; a Save still needs its name, so there a folder is only
+/// gone to. No file is ever opened from here.
+pub fn dialog_step(mode: &str, is_dir: bool, choose: bool) -> DialogStep {
+    match (mode, is_dir) {
+        ("open-folder", true) if choose => DialogStep::Answer,
+        ("open" | "open-many", false) if choose => DialogStep::Answer,
+        (_, true) => DialogStep::Enter,
+        (_, false) => DialogStep::Show,
+    }
 }
 
 /// What the user already goes to. Reads two small files, so: on a worker.
@@ -161,7 +187,6 @@ mod tests {
     use super::*;
     use gust_core::everywhere::Query;
     use gust_core::CancelToken;
-    use std::os::unix::ffi::OsStrExt;
 
     fn home() -> (tempfile::TempDir, Root) {
         let dir = tempfile::tempdir().unwrap();
@@ -209,6 +234,25 @@ mod tests {
     }
 
     #[test]
+    fn a_dialog_only_answers_with_what_it_asked_for() {
+        use DialogStep::*;
+        for mode in ["open", "open-many", "open-folder", "save", "save-many"] {
+            assert_eq!(dialog_step(mode, true, false), Enter, "{mode}");
+            assert_eq!(dialog_step(mode, false, false), Show, "{mode}");
+        }
+        assert_eq!(dialog_step("open-folder", true, true), Answer);
+        assert_eq!(dialog_step("open-folder", false, true), Show);
+        for mode in ["open", "open-many"] {
+            assert_eq!(dialog_step(mode, false, true), Answer, "{mode}");
+            assert_eq!(dialog_step(mode, true, true), Enter, "{mode}");
+        }
+        for mode in ["save", "save-many"] {
+            assert_eq!(dialog_step(mode, true, true), Enter, "{mode}");
+            assert_eq!(dialog_step(mode, false, true), Show, "{mode}");
+        }
+    }
+
+    #[test]
     fn suggestions_are_there_and_never_on_the_network() {
         let (dir, root) = home();
         let at = |p: &str| dir.path().join(p);
@@ -221,7 +265,7 @@ mod tests {
             ],
             folders: vec![at("Pictures"), at("NAS"), at("Docs/a.txt")],
         };
-        let shown = suggestions(&favour, &[root]);
+        let shown = suggestions(&favour, std::slice::from_ref(&root), &Keep::All);
         let v: serde_json::Value = serde_json::from_str(&shown.json).unwrap();
         let got: Vec<_> = v["rows"]
             .as_array()
@@ -231,7 +275,12 @@ mod tests {
             .collect();
         assert_eq!(got, [("a.txt", "recent"), ("Pictures", "pinned")]);
         assert_eq!(v["nowhere"], false);
-        let none = suggestions(&favour, &[]);
+        // A dialog that wants a folder is not offered files.
+        let folders = suggestions(&favour, &[root], &Keep::Folders);
+        let v: serde_json::Value = serde_json::from_str(&folders.json).unwrap();
+        assert_eq!(v["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(v["rows"][0]["name"], "Pictures");
+        let none = suggestions(&favour, &[], &Keep::All);
         assert!(none.paths.is_empty() && none.json.contains("\"nowhere\":true"));
     }
 }

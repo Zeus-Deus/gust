@@ -391,6 +391,7 @@ impl qobject::DirModel {
         {
             self.as_mut().start_live_relist();
         }
+        self.as_mut().settle_made_folder();
         drop(_followup);
         if let (Some(mut event), Some(recorder)) = (publication, recorder) {
             // Same origin as the existing publish timer. Its eventual drop

@@ -14,6 +14,8 @@ Item {
     QtObject {
         id: fake
         signal chooser_checked(int token, string status)
+        signal folder_made(bool chosen)
+        signal chooser_chosen()
         signal dataChanged()
         signal modelReset()
         property int cursor: 0
@@ -125,6 +127,15 @@ Item {
         QtObject { id: quickLook; property bool open: false }
         QtObject { id: settingsPanel; property bool open: false; function refocus() {} }
         QtObject { id: keyMapPanel; property bool open: false }
+        QtObject {
+            id: everywherePanel
+            property bool open: false
+            property var went: []
+            readonly property var item: ({ go: (show) => { everywherePanel.went = everywherePanel.went.concat([show]) } })
+        }
+        property var asked: []
+        function askNewFolder() { asked = asked.concat(["folder"]) }
+        function searchEverywhere() { asked = asked.concat(["search"]) }
         QtObject { id: renameCard; property bool open: false }
 
         property int paneCount: 1
@@ -214,6 +225,12 @@ Item {
             win.chooserEarly = null
             win.chooserAsked = null
             win.chooserAnswered = false
+            win.chooserMaking = false
+            win.chooserWaiting = false
+            win.asked = []
+            hints.message = ""
+            everywherePanel.open = false
+            everywherePanel.went = []
             win.fakeOverlay = false
             quickLook.open = false
             keyMapPanel.open = false
@@ -265,6 +282,8 @@ Item {
                   verb: "Select", want: "Select “Downloads”", can: true },
                 { tag: "folder picked, app verb", mode: "open-folder", t: { kind: "folder", name: "invoices", count: 1 },
                   verb: "Select", want: "Select “invoices”", can: true },
+                { tag: "no folder among the results", mode: "open-folder", t: { kind: "none", name: "", count: 0 },
+                  verb: "", want: "Choose", can: false },
                 { tag: "one file", mode: "open", t: { kind: "file", name: "clip.mp4", count: 1 },
                   verb: "", want: "Open “clip.mp4”", can: true },
                 { tag: "open-many one file", mode: "open-many", t: { kind: "file", name: "clip.mp4", count: 1 },
@@ -400,6 +419,7 @@ Item {
             keyClick(Qt.Key_X)
             verify(searchInput.activeFocus)
             keyClick(Qt.Key_Return, Qt.ControlModifier)
+            verify(hints.message.indexOf("Still searching") === 0, "said, not ignored")
             win.chooserActivate(0)
             win.chooserActivate(1)
             mouseClick(find(chooserBar, "chooserAccept"))
@@ -713,6 +733,69 @@ Item {
                 verify(confirm.visible, "ignored, not taken as Return on the focused Cancel")
         }
 
+        // --- a folder made in the dialog -----------------------------------
+
+        function test_43a_ctrl_return_right_after_making_a_folder_waits_for_it() {
+            start("open-folder", { kind: "here", name: "", count: 0 })
+            win.chooserMaking = true
+            win.fakeOverlay = true      // the name prompt is still fading out
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            compare(fake.accepts.length, 0, "never the folder it was made in")
+            win.fakeOverlay = false
+            fake.target = { kind: "folder", name: "new", count: 1 }
+            fake.folder_made(true)
+            compare(chooserBar.primaryLabel, "Choose “new”")
+            compare(fake.accepts.length, 1)
+            compare(win.quitCalls, 1)
+        }
+        function test_43b_a_folder_left_behind_is_not_answered() {
+            start("open-folder", { kind: "here", name: "", count: 0 })
+            win.chooserMaking = true
+            win.chooserAccept()
+            fake.folder_made(false)
+            compare(fake.accepts.length, 0)
+            win.chooserAccept()
+            compare(fake.accepts.length, 1, "the next press is an ordinary one")
+        }
+        function test_43c_making_a_folder_alone_answers_nothing() {
+            start("open-folder", { kind: "here", name: "", count: 0 })
+            win.chooserMaking = true
+            fake.folder_made(true)
+            compare(fake.accepts.length, 0)
+            compare(focusName(), "listFocus")
+        }
+        function test_43d_return_in_the_name_field_waits_for_the_folder_too() {
+            start("save", null, "report.pdf")
+            win.chooserMaking = true
+            chooserFooter.focusName()
+            keyClick(Qt.Key_Return)
+            compare(fake.checks, 0)
+            fake.folder_made(true)
+            compare(fake.checks, 1, "asked about the folder it is saved in")
+        }
+        function test_43e_the_name_field_reaches_search_and_new_folder() {
+            start("save", null, "report.pdf")
+            chooserFooter.focusName()
+            keyClick(Qt.Key_N, Qt.ControlModifier)
+            keyClick(Qt.Key_F, Qt.ControlModifier)
+            compare(win.asked, ["folder", "search"])
+            win.fakeOverlay = true
+            keyClick(Qt.Key_N, Qt.ControlModifier)
+            compare(win.asked.length, 2)
+            compare(chooserFooter.name, "report.pdf")
+        }
+        function test_43f_the_search_box_takes_ctrl_return_and_answers_once() {
+            start("open-folder", { kind: "here", name: "", count: 0 })
+            everywherePanel.open = true
+            win.fakeOverlay = true
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            compare(everywherePanel.went, [true])
+            compare(fake.accepts.length, 0, "not the folder behind the box")
+            fake.chooser_chosen()
+            fake.chooser_chosen()
+            compare(win.quitCalls, 1)
+        }
+
         function test_42c_chooser_accept_itself_refuses_under_an_overlay() {
             start("open", { kind: "file", name: "a", count: 1 })
             quickLook.open = true
@@ -947,15 +1030,15 @@ Item {
         function test_70_hints_fit_the_mode() {
             start("open-folder", { kind: "here", name: "", count: 0 })
             compare(hints.shownKeys,
-                    "Enter open folder · Ctrl+Enter choose · Ctrl+Space select · Esc cancel · Ctrl+H hidden files")
+                    "Enter open folder · Ctrl+Enter choose · Ctrl+Space select · Esc cancel · Ctrl+N new folder · Ctrl+H hidden files")
             start("open-many", { kind: "none", name: "", count: 0 })
             compare(hints.shownKeys,
                     "Enter open · Ctrl+Enter choose · Ctrl+Space select · Esc cancel · Ctrl+H hidden files")
             start("save", null, "a.txt")
             compare(hints.shownKeys,
-                    "Enter open folder · Ctrl+Enter save · Esc cancel · Ctrl+H hidden files")
+                    "Enter open folder · Ctrl+Enter save · Esc cancel · Ctrl+N new folder · Ctrl+H hidden files")
             chooserFooter.focusName()
-            compare(hints.shownKeys, "Enter save · Ctrl+Enter save · Esc cancel")
+            compare(hints.shownKeys, "Enter save · Ctrl+Enter save · Esc cancel · Ctrl+N new folder")
         }
 
         function test_71_esc_hint_says_what_esc_does() {

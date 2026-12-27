@@ -27,6 +27,7 @@ Rectangle {
     readonly property bool canAccept: !busy && !resultsPending
         && (mode === "save" ? hasName
             : mode === "open" || mode === "open-many" ? target.kind === "file" || target.kind === "files"
+            : mode === "open-folder" ? target.kind !== "none"
             : active)
 
     readonly property string heading: root.title !== "" ? root.title
@@ -45,6 +46,7 @@ Rectangle {
         const quoted = "“" + root.target.name + "”"
         if (root.mode === "open-folder") {
             if (kind === "folder") return (verb !== "" ? verb : qsTr("Choose")) + " " + quoted
+            if (kind === "none") return verb !== "" ? verb : qsTr("Choose")
             if (verb === "") return qsTr("Choose this folder")
             return root.hereName !== "" ? verb + " “" + root.hereName + "”" : verb
         }

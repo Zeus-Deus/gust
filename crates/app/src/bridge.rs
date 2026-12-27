@@ -292,7 +292,9 @@ pub mod qobject {
         #[qinvokable]
         fn everywhere_forget(self: &DirModel);
         /// Open a row, or show it in its folder. Answers with
-        /// `everywhere_done`: empty when it went, else why not.
+        /// `everywhere_done`: empty when it went, else why not. In a dialog
+        /// nothing is opened: `show` chooses the row where it can be chosen
+        /// (then `chooser_chosen` follows), and goes to it otherwise.
         #[qinvokable]
         fn everywhere_go(self: Pin<&mut DirModel>, token: &QString, show: bool);
         #[qsignal]
@@ -367,6 +369,13 @@ pub mod qobject {
         /// Returns "" or why it cannot be accepted.
         #[qinvokable]
         fn chooser_accept(self: &DirModel, save_name: &QString) -> QString;
+        /// The answer was written from the search box: close the window.
+        #[qsignal]
+        fn chooser_chosen(self: Pin<&mut DirModel>);
+        /// A folder made in a dialog is now the one accepting returns, or
+        /// (false) the user went elsewhere before it got there.
+        #[qsignal]
+        fn folder_made(self: Pin<&mut DirModel>, chosen: bool);
         /// Make Super+Shift+F open Gust (Omarchy), or give it back.
         #[qinvokable]
         fn set_omarchy_keys(self: &DirModel, on: bool) -> QString;
@@ -935,7 +944,8 @@ pub mod qobject {
         /// Rename the row. Returns "" on success or a readable reason.
         #[qinvokable]
         fn rename_row(self: Pin<&mut DirModel>, row: i32, new_name: &QString) -> QString;
-        /// Create a folder in the current location.
+        /// Create a folder in the current location. In a folder or Save
+        /// dialog it also becomes the choice; `folder_made` says when.
         #[qinvokable]
         fn new_folder(self: Pin<&mut DirModel>, name: &QString) -> QString;
         /// Duplicate the row beside itself, e.g. `notes (copy).txt`.
@@ -1453,6 +1463,8 @@ pub struct DirModelRust {
     /// After a rename or new folder, the cursor goes to this name once it
     /// appears in the listing.
     focus_name: Option<std::ffi::OsString>,
+    /// A folder just made in a folder or Save dialog, until it is the choice.
+    made_folder: Option<LocationKey>,
     /// Why the window is not showing what the launch argument named, or
     /// None. Decided once at startup and read once by the window.
     startup_notice: Option<String>,
@@ -1955,6 +1967,7 @@ impl DirModelRust {
             focus_name: std::env::var_os("GUST_SELECT")
                 .filter(|v| !v.is_empty())
                 .inspect(|_| std::env::remove_var("GUST_SELECT")),
+            made_folder: None,
             startup_notice: None,
             live_dirty: false,
             live_busy: false,
@@ -3662,7 +3675,7 @@ impl qobject::DirModel {
         let work = move || {
             let roots = gust_core::everywhere::places::current(&home);
             let favour = crate::everywhere::favour();
-            let start = crate::everywhere::suggestions(&favour, &roots);
+            let start = crate::everywhere::suggestions(&favour, &roots, &chooser_keep());
             let nowhere = roots.is_empty();
             let open = cancel.clone();
             let _ = thread.queue(move |mut model| {
@@ -3735,7 +3748,7 @@ impl qobject::DirModel {
                 Some(shown) => shown,
                 None => {
                     let names = crate::everywhere::INDEX.snapshot();
-                    let query = gust_core::everywhere::Query::new(&text);
+                    let query = gust_core::everywhere::Query::new(&text).keeping(chooser_keep());
                     let rows = crate::everywhere::ROWS;
                     let Some(found) = names.search(&query, hidden, rows, &cancel) else {
                         return;
@@ -3810,6 +3823,8 @@ impl qobject::DirModel {
             self.everywhere_done(QString::from("That result changed; choose it again."));
             return;
         };
+        let mode = std::env::var("GUST_CHOOSER").unwrap_or_default();
+        let box_open = self.as_ref().everywhere_read.clone();
         let work = move || {
             use std::os::unix::fs::PermissionsExt;
             let name = path.file_name().unwrap_or(path.as_os_str()).to_owned();
@@ -3817,18 +3832,22 @@ impl qobject::DirModel {
             // The names may be a moment old: look before going anywhere.
             let error = match path.symlink_metadata() {
                 Err(_) => format!("\"{label}\" is no longer there."),
+                Ok(_) if !mode.is_empty() => {
+                    let step = crate::everywhere::dialog_step(&mode, path.is_dir(), show);
+                    let _ = thread.queue(move |model| {
+                        // Closing the box, or the dialog, takes it back.
+                        if !box_open.is_cancelled() {
+                            model.dialog_go(path, step);
+                        }
+                    });
+                    return;
+                }
                 Ok(_) if show || path.is_dir() => {
                     let _ = thread.queue(move |mut model| {
                         if !show {
                             model.as_mut().navigate_path(path);
                         } else if let Some(dir) = path.parent() {
-                            if gust_core::location::same_place(&model.as_ref().key, dir) {
-                                model.as_mut().relist_focusing(name);
-                            } else {
-                                model
-                                    .as_mut()
-                                    .navigate_path_focusing(dir.to_path_buf(), Some(name));
-                            }
+                            model.as_mut().show_in_folder(dir.to_path_buf(), name);
                         }
                         model.everywhere_done(QString::default());
                     });
@@ -3854,6 +3873,33 @@ impl qobject::DirModel {
             .name("gust-everywhere-go".into())
             .spawn(work)
             .ok();
+    }
+
+    /// A row of the search box, in a dialog.
+    fn dialog_go(mut self: Pin<&mut Self>, path: PathBuf, step: crate::everywhere::DialogStep) {
+        use crate::everywhere::DialogStep;
+        let mut error = QString::default();
+        match (step, path.parent().map(Path::to_path_buf), path.file_name()) {
+            (DialogStep::Answer, ..) => {
+                error = self.as_ref().chooser_answer(&[path]);
+                if error.is_empty() {
+                    self.as_mut().chooser_chosen();
+                }
+            }
+            (DialogStep::Show, Some(dir), Some(name)) => {
+                self.as_mut().show_in_folder(dir, name.to_owned());
+            }
+            _ => self.as_mut().navigate_path(path),
+        }
+        self.everywhere_done(error);
+    }
+
+    fn show_in_folder(mut self: Pin<&mut Self>, dir: PathBuf, name: std::ffi::OsString) {
+        if gust_core::location::same_place(&self.as_ref().key, &dir) {
+            self.as_mut().relist_focusing(name);
+        } else {
+            self.as_mut().navigate_path_focusing(dir, Some(name));
+        }
     }
 
     fn request_columns(mut self: Pin<&mut Self>) {
@@ -4373,22 +4419,41 @@ impl qobject::DirModel {
         selected.into_iter().map(|(_, entry)| entry).collect()
     }
 
+    /// The folders `open-folder` is choosing. In a listing the highlighted
+    /// row is not a choice: the cursor starts there by itself. In search
+    /// results it is, because the words typed put it there, and the folder
+    /// that was searched is not on screen to be meant.
+    fn chooser_folders<'a>(&'a self, selected: &[&'a Entry]) -> Vec<&'a Entry> {
+        let marked = self
+            .entry_at(self.cursor)
+            .filter(|_| self.finding && selected.is_empty());
+        let folder = |e: &&Entry| chooser_folder_state(e) == Some(true);
+        let all = selected.iter().copied().chain(marked);
+        all.filter(folder).collect()
+    }
+
     fn chooser_target(&self) -> QString {
         let selected = self.chooser_selected_entries();
         let mode = std::env::var("GUST_CHOOSER").unwrap_or_default();
-        let fallback = self.entry_at(self.cursor).filter(|_| selected.is_empty());
+        let row_counts = mode != "open-folder" || self.finding;
+        let fallback = self
+            .entry_at(self.cursor)
+            .filter(|_| selected.is_empty() && row_counts);
         let considered: Vec<&Entry> = selected.iter().copied().chain(fallback).collect();
         let is_folder = |e: &&&Entry| chooser_folder_state(e) == Some(true);
         let target = if considered.iter().any(|e| chooser_folder_state(e).is_none()) {
             serde_json::json!({ "kind": "none", "name": "", "count": 0 })
         } else if mode == "open-folder" {
-            let folders: Vec<_> = selected.iter().filter(is_folder).collect();
+            let folders: Vec<_> = self.chooser_folders(&selected);
             match folders.as_slice() {
                 [one] => serde_json::json!({
                     "kind": "folder",
                     "name": one.name.to_string_lossy(),
                     "count": 1,
                 }),
+                _ if self.finding => {
+                    serde_json::json!({ "kind": "none", "name": "", "count": 0 })
+                }
                 _ => serde_json::json!({ "kind": "here", "name": "", "count": 0 }),
             }
         } else {
@@ -4481,12 +4546,9 @@ impl qobject::DirModel {
     }
 
     fn chooser_accept(&self, save_name: &QString) -> QString {
-        if self.selection_pending || self.filter_pending {
+        if self.selection_pending || self.filter_pending || self.find_pending {
             return QString::from("The file list is still being applied; wait and try again.");
         }
-        let Some(out) = std::env::var_os("GUST_CHOOSER_RESULT").map(PathBuf::from) else {
-            return QString::from("not choosing for another app");
-        };
         let mode = std::env::var("GUST_CHOOSER").unwrap_or_default();
         let here = self.key.as_path().map(|p| p.to_path_buf());
         let picked: Vec<PathBuf> = match mode.as_str() {
@@ -4495,15 +4557,18 @@ impl qobject::DirModel {
                 Err(message) => return QString::from(&message),
             },
             "open-folder" => {
-                // The selected folder, else this one. Never the cursor row:
-                // it starts on the first row without the user choosing it.
                 let selected = self.chooser_selected_entries();
-                if selected.iter().any(|e| chooser_folder_state(e).is_none()) {
+                let marked = self
+                    .entry_at(self.cursor)
+                    .filter(|_| self.finding && selected.is_empty());
+                let mut considered = selected.iter().copied().chain(marked);
+                if considered.any(|e| chooser_folder_state(e).is_none()) {
                     return QString::from("still reading that link; try again");
                 }
-                let folders: Vec<PathBuf> = selected
+                let here = here.filter(|_| !self.finding);
+                let folders: Vec<PathBuf> = self
+                    .chooser_folders(&selected)
                     .iter()
-                    .filter(|e| chooser_folder_state(e) == Some(true))
                     .filter_map(|e| self.key.join(&e.name).as_path().map(|p| p.to_path_buf()))
                     .collect();
                 match gust_core::chooser::folder_answer(&folders, here) {
@@ -4532,9 +4597,17 @@ impl qobject::DirModel {
                 v
             }
         };
+        self.chooser_answer(&picked)
+    }
+
+    /// Write the answer for the app. "" or why it could not be written.
+    fn chooser_answer(&self, picked: &[PathBuf]) -> QString {
+        let Some(out) = std::env::var_os("GUST_CHOOSER_RESULT").map(PathBuf::from) else {
+            return QString::from("not choosing for another app");
+        };
         let filter = (!chooser_filters().items.is_empty())
             .then(|| chooser_filter_slot().load(std::sync::atomic::Ordering::SeqCst));
-        match gust_core::chooser::write_answer(&out, &picked, filter) {
+        match gust_core::chooser::write_answer(&out, picked, filter) {
             Ok(()) => QString::default(),
             Err(e) => QString::from(&e.to_string()),
         }
@@ -10284,7 +10357,13 @@ impl qobject::DirModel {
         }
     }
 
-    fn new_folder(mut self: Pin<&mut Self>, name: &QString) -> QString {
+    fn new_folder(self: Pin<&mut Self>, name: &QString) -> QString {
+        let mode = std::env::var("GUST_CHOOSER").unwrap_or_default();
+        self.make_folder(name, &mode)
+    }
+
+    /// `dialog` is the chooser mode, or "" in an ordinary window.
+    pub(super) fn make_folder(mut self: Pin<&mut Self>, name: &QString, dialog: &str) -> QString {
         if self.as_mut().refuse_pending_selection() {
             return QString::from("Selection is still being applied; wait and try again.");
         }
@@ -10301,11 +10380,62 @@ impl qobject::DirModel {
         }
         match std::fs::create_dir(&target) {
             Ok(()) => {
-                self.as_mut().relist_focusing(raw);
+                let chooses = dialog == "open-folder" || dialog.starts_with("save");
+                if chooses {
+                    self.as_mut().rust_mut().made_folder = Some(LocationKey::local(&target));
+                }
+                // A Save goes into the folder on screen, so go there. So does
+                // a folder that this list would not show.
+                let r = self.as_ref();
+                let listed = !r.finding
+                    && r.filter.is_empty()
+                    && (r.show_hidden || !crate::cli::is_hidden_name(&raw));
+                if chooses && (dialog != "open-folder" || !listed) {
+                    self.as_mut().navigate_path(target);
+                } else {
+                    self.as_mut().relist_focusing(raw);
+                }
                 QString::default()
             }
             Err(e) => QString::from(&gust_ops::engine::plain_io_message(&e)),
         }
+    }
+
+    /// After every publication: has the folder just made in a dialog become
+    /// its choice? Selects it once the list has it.
+    pub(super) fn settle_made_folder(mut self: Pin<&mut Self>) {
+        let r = self.as_ref();
+        let Some(made) = r.made_folder.clone() else {
+            return;
+        };
+        let inside = r.requested_key == made;
+        let chosen = if inside {
+            if r.key != made || !r.settled {
+                return;
+            }
+            true
+        } else {
+            let name = made.as_path().and_then(Path::file_name);
+            let name = name.map(std::ffi::OsStr::to_owned).unwrap_or_default();
+            let beside = r.requested_key == r.key && r.key.join(&name) == made;
+            if beside && (r.focus_name.as_ref() == Some(&name) || r.selection_pending) {
+                return;
+            }
+            if beside && r.selection.names_vec() == [name.clone()] {
+                true
+            } else if beside && r.entry_at(r.cursor).is_some_and(|e| e.name == name) {
+                let row = r.cursor;
+                self.as_mut().sel_only(row);
+                if self.as_ref().selection_pending {
+                    return;
+                }
+                false
+            } else {
+                false
+            }
+        };
+        self.as_mut().rust_mut().made_folder = None;
+        self.folder_made(chosen);
     }
 
     fn duplicate_row(mut self: Pin<&mut Self>, row: i32) -> QString {
@@ -12429,6 +12559,17 @@ fn chooser_folder_state(e: &Entry) -> Option<bool> {
         EntryKind::Dir => Some(true),
         EntryKind::Symlink => e.meta.as_ref().map(|m| m.link_dir),
         _ => Some(false),
+    }
+}
+
+/// What a search may offer this window: everything, or in a dialog only what
+/// can lead to its answer.
+fn chooser_keep() -> gust_core::everywhere::Keep {
+    use gust_core::everywhere::Keep;
+    match std::env::var("GUST_CHOOSER").unwrap_or_default().as_str() {
+        "" => Keep::All,
+        "open" | "open-many" => Keep::Matching(chooser_globs().to_vec()),
+        _ => Keep::Folders,
     }
 }
 

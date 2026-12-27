@@ -3168,7 +3168,20 @@ a later window error. A normal exit without a result file returns code 1.
   not a choice. `open-folder` returns the one selected folder, otherwise the
   folder on screen. A plain click selects in `open-folder`, because a click
   is a choice and a cursor is not. The primary button always names what it
-  will return.
+  will return. Search results are the exception: the words typed put the
+  cursor there, so the highlighted folder is the answer, and with no folder
+  highlighted there is none. The folder that was searched is never returned.
+- **A folder made here is the choice.** `open-folder` selects it; `save` and
+  `save-many` open it, as does `open-folder` when the list would not show it
+  (hidden, filtered, or search results on screen). `folder_made` reports it.
+  Ctrl+Return before that waits for it, and is dropped if the user goes
+  elsewhere first. New folder is a button in these three modes.
+- **Search everywhere works here** (§6.31), limited to folders, or for `open`
+  to folders and files the current filter shows. Enter goes to a result; a
+  file is shown in its folder, never opened. Ctrl+Return or the row's button
+  answers with it when it is what the dialog asked for, and otherwise goes
+  there. A result that was not on screen when the key was pressed is not an
+  answer: the user presses again.
 - **Replacing a file is asked about.** `save` and `save-many` check their
   targets on a worker (`chooser_check`, the UI thread never stats), and any
   existing target opens a confirmation with Cancel as the focused default. A
@@ -3438,8 +3451,8 @@ sidebar shows (`places`). Never a network or cloud mount: filesystems are
 allowed by name, an unknown one is left out, and an `autofs` point is entered
 only when /etc/fstab says it is a local disk. Such places are named in results
 but not entered. A Home that is itself remote is not read; the box says so.
-Open and Save dialogs and the administrator window keep searching only the
-folder they show.
+The administrator window keeps searching only the folder it shows. Open and
+Save dialogs offer only what they can use (§6.27).
 
 **When.** Nothing is read until the box opens. The first time reads every name,
 nearest folders first, and results appear while it goes on. After that, opening
