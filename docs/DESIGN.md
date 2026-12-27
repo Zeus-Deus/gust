@@ -2733,10 +2733,18 @@ Finishing a clip does not pause playback of the next file.
 The model builds this snapshot from names and cached entry kinds only.
 On a worker, Gust streams a file-URI M3U playlist to mpv's stdin, avoiding
 argv size limits and preserving raw names, including newlines. Keyboard
-bindings apply to this player process only. Non-media, explicit Open with…,
-and multi-selection retain their desktop handlers. If mpv is absent, the
-activated file opens with its desktop handler. Launch errors return to the
+bindings apply to this player process only. A media file opened from search or
+Recent, and a selection of nothing but media, use the same viewer with just
+those files. Non-media, a selection that includes any, and explicit Open with…
+retain their desktop handlers. If mpv is absent, the files asked for open with
+their desktop handlers. Launch errors return to the
 owning model; no system file associations are changed.
+
+The viewer floats over the tiled windows, centred, as large as the first file
+between 40% and 80% of the screen, and keeps that frame while browsing. Its app
+id is `gust-media`; each launch makes sure the running Hyprland has a float rule
+for it (`hyprctl eval`), so no configuration file is touched. Elsewhere it opens
+as any other window.
 
 Every program started for the user — an application, an opener, the media
 player, a terminal, a custom action, Run — is built through

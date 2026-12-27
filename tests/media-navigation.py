@@ -126,7 +126,7 @@ def main():
         nonlocal player
         key("Return")
         def owned_player(client):
-            if client.get("class") != "mpv":
+            if client.get("class") != "gust-media":
                 return False
             status = Path(f'/proc/{client["pid"]}/status').read_text()
             return f"PPid:\t{app.pid}\n" in status
@@ -138,6 +138,7 @@ def main():
                              and not binding.get("is_weak")
                              for binding in command("get_property", "input-bindings")),
                  "media navigation bindings")
+        assert player["floating"], "The viewer must float over the tiled windows"
         focus(f'pid:{player["pid"]}')
 
     def close_player():

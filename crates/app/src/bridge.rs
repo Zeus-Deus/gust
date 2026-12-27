@@ -2411,6 +2411,67 @@ fn open_reporting(
     })
 }
 
+/// Show media in the viewer, from a worker: finding it and handing over the
+/// playlist must not stall the window. Without the viewer, each of `asked`
+/// goes to its desktop application instead.
+fn open_media(
+    thread: cxx_qt::CxxQtThread<qobject::DirModel>,
+    playlist: gust_core::open::media::Playlist,
+    asked: Vec<(PathBuf, Option<u32>)>,
+) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name("gust-media".into())
+        .spawn(move || {
+            let result = if let Some(player) = gust_core::open::which("mpv") {
+                playlist
+                    .launch(&player)
+                    .and_then(|mut child| {
+                        let status = child.wait()?;
+                        if status.success() {
+                            Ok(())
+                        } else {
+                            Err(std::io::Error::other(format!(
+                                "the media viewer exited with {status}"
+                            )))
+                        }
+                    })
+                    .map_err(|error| error.to_string())
+            } else {
+                asked.iter().try_for_each(|(path, mode)| {
+                    open_reporting(Some(thread.clone()), path, *mode)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                })
+            };
+            if let Err(error) = result {
+                let _ = thread.queue(move |mut model| {
+                    model
+                        .as_mut()
+                        .set_status(QString::from(&format!("Could not open media: {error}")));
+                });
+            }
+        })
+        .map(|_| ())
+        .map_err(|error| format!("could not open media: {error}"))
+}
+
+/// Open one file named outside a listing: media in the viewer, anything else
+/// in its desktop application.
+fn open_file(
+    thread: Option<cxx_qt::CxxQtThread<qobject::DirModel>>,
+    path: &Path,
+    mode: Option<u32>,
+) -> Result<(), String> {
+    let path_buf = path.to_path_buf();
+    let playlist = gust_core::open::media::Playlist::from_paths(std::slice::from_ref(&path_buf));
+    match (thread, playlist) {
+        (Some(thread), Some(playlist)) => open_media(thread, playlist, vec![(path_buf, mode)]),
+        (thread, _) => open_reporting(thread, path, mode)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+    }
+}
+
 fn open_refusal_reason(refusal: gust_core::open::OpenRefusal) -> String {
     match refusal {
         gust_core::open::OpenRefusal::Failed(reason) => reason,
@@ -3297,9 +3358,9 @@ impl qobject::DirModel {
         if gust_core::mime::needs_trusted_launch(&name, mode) {
             return QString::from("Programs are not started from here.");
         }
-        match open_reporting(self.qt_thread_handle(), &p, mode) {
-            Ok(_) => QString::default(),
-            Err(e) => QString::from(&e.to_string()),
+        match open_file(self.qt_thread_handle(), &p, mode) {
+            Ok(()) => QString::default(),
+            Err(e) => QString::from(&e),
         }
     }
 
@@ -3781,9 +3842,8 @@ impl qobject::DirModel {
                         "Programs are not started from search. Show it in its folder instead."
                             .to_string()
                     } else {
-                        open_reporting(Some(thread.clone()), &path, mode)
+                        open_file(Some(thread.clone()), &path, mode)
                             .err()
-                            .map(|e| e.to_string())
                             .unwrap_or_default()
                     }
                 }
@@ -4969,10 +5029,12 @@ impl qobject::DirModel {
         // A folder in the selection makes this a navigation question rather
         // than an open, and an executable is refused exactly as it is for a
         // single file (§4). Either way, fall back to the cursor row.
+        let mut asked = Vec::with_capacity(paths.len());
         for p in &paths {
             let Ok(meta) = std::fs::symlink_metadata(p) else {
                 return QString::default();
             };
+            let mut target_mode = None;
             if meta.is_dir() {
                 return QString::default();
             }
@@ -4985,7 +5047,20 @@ impl qobject::DirModel {
                 ) {
                     return QString::default();
                 }
+                target_mode = Some(mode);
             }
+            asked.push((p.clone(), target_mode));
+        }
+
+        // Photos, clips and songs share one viewer, whatever mix they are.
+        if let (Some(playlist), Some(thread)) = (
+            gust_core::open::media::Playlist::from_paths(&paths),
+            self.as_ref().qt_thread_handle(),
+        ) {
+            return QString::from(match open_media(thread, playlist, asked) {
+                Ok(()) => format!("OK:Opened {} files", paths.len()),
+                Err(error) => error,
+            });
         }
 
         // Every file must be the same kind, or "the default handler" means
@@ -8474,40 +8549,9 @@ impl qobject::DirModel {
             let Some(thread) = self.as_ref().qt_thread_handle() else {
                 return QString::from("blocked:the media viewer is not ready");
             };
-            let path = path.to_path_buf();
-            let launch = std::thread::Builder::new()
-                .name("gust-media".into())
-                .spawn(move || {
-                    let result = if let Some(player) = gust_core::open::which("mpv") {
-                        playlist
-                            .launch(&player)
-                            .and_then(|mut child| {
-                                let status = child.wait()?;
-                                if status.success() {
-                                    Ok(())
-                                } else {
-                                    Err(std::io::Error::other(format!(
-                                        "the media viewer exited with {status}"
-                                    )))
-                                }
-                            })
-                            .map_err(|error| error.to_string())
-                    } else {
-                        open_reporting(Some(thread.clone()), &path, mode)
-                            .map(|_| ())
-                            .map_err(|error| error.to_string())
-                    };
-                    if let Err(error) = result {
-                        let _ = thread.queue(move |mut model| {
-                            model.as_mut().set_status(QString::from(&format!(
-                                "Could not open media: {error}"
-                            )));
-                        });
-                    }
-                });
-            return match launch {
-                Ok(_) => QString::from("file"),
-                Err(error) => QString::from(&format!("blocked:could not open media: {error}")),
+            return match open_media(thread, playlist, vec![(path.to_path_buf(), mode)]) {
+                Ok(()) => QString::from("file"),
+                Err(error) => QString::from(&format!("blocked:{error}")),
             };
         }
         // Non-media keeps its desktop handler; explicit Open with… also
