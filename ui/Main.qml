@@ -1760,8 +1760,7 @@ Window {
     }
     function paneViewMode(p) {
         if (win.browse && win.paneCount === 1) return "columns"
-        const t = win.paneTab[p]
-        const look = t >= 0 && t < tabViews.length ? tabViews[t] || "rows" : "rows"
+        const look = win.tabLook(win.paneTab[p])
         // Folders, then a list: the grid, with its files as lines.
         return look === "mixed" ? "grid" : look
     }
@@ -2140,9 +2139,9 @@ Window {
         win.paneBModel = win.paneCount > 1 ? win.paneModel(1) : null
         win.paneAView = win.paneViewMode(0)
         win.paneBView = win.paneViewMode(1)
-        win.paneALook = win.tabViews[win.paneTab[0]] || "grid"
-        win.paneBLook = win.paneCount > 1 ? win.tabViews[win.paneTab[1]] || "grid" : "grid"
-        win.shownLook = win.tabViews[win.activeTab] || "grid"
+        win.paneALook = win.tabLook(win.paneTab[0])
+        win.paneBLook = win.tabLook(win.paneCount > 1 ? win.paneTab[1] : -1)
+        win.shownLook = win.tabLook(win.activeTab)
         // Restored/same-view tabs never pass through setView(). The pane
         // owners, including the inactive split, decide which models render.
         for (let i = 0; i < tabList.count; i++) {
@@ -5384,7 +5383,9 @@ Window {
                 if (event.key === Qt.Key_Comma) { win.openSettings(); event.accepted = true; return }
                 if (event.key === Qt.Key_B) {
                     // The folder under the cursor, else the one being viewed.
-                    const onDir = dirModel.count > 0 && dirModel.is_dir(dirModel.cursor)
+                    // Until something is marked, that is the one meant (D107).
+                    const marked = !win.quiet || win.viewMode === "columns"
+                    const onDir = marked && dirModel.count > 0 && dirModel.is_dir(dirModel.cursor)
                     const p = onDir ? dirModel.entry_path(dirModel.cursor) : dirModel.location
                     const pinned = win.bookmarkList.some(b => b.path === p)
                     if (onDir) win.runAction(pinned ? "unpin-row" : "pin-row")

@@ -68,7 +68,7 @@ def main():
     before = {str(path.relative_to(source)): digest(path.read_bytes()) for path in paths}
     text = paths[0].read_text()
     names = [
-        "paneTabs", "paneModel", "paneViewMode", "refreshPanes",
+        "paneTabs", "paneModel", "tabLook", "paneViewMode", "refreshPanes",
         "refreshPaneTabCount", "refreshActiveModel", "refreshTabLabels",
         "activateTab", "nextTab", "runningJobModels",
     ]

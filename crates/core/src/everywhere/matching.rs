@@ -217,12 +217,16 @@ struct Name {
     chars: Vec<char>,
     /// Where words begin: after a separator, at a capital, at a number.
     starts: Vec<usize>,
-    ready: bool,
+    /// `starts` is this name's; `chars` too, which only a comparison beyond
+    /// ASCII needs, so each says so itself.
+    starts_ready: bool,
+    chars_ready: bool,
 }
 
 impl Name {
     fn set(&mut self, raw: &[u8], folding: bool) {
-        self.ready = false;
+        self.starts_ready = false;
+        self.chars_ready = false;
         self.text.clear();
         if folding {
             self.text
@@ -270,24 +274,25 @@ impl Name {
     /// The same allowing slips: (how well, how many).
     fn near(&mut self, raw: &[u8], word: &Word) -> Option<(u8, u8)> {
         let ascii = self.text.is_ascii() && word.text.is_ascii();
-        if !ascii && !self.ready {
+        if !ascii && !self.chars_ready {
             self.chars.clear();
             let text = std::str::from_utf8(&self.text).unwrap_or_default();
             self.chars.extend(text.chars());
+            self.chars_ready = true;
         }
         let any = if ascii {
             slips(word.text.as_bytes(), &self.text, word.slips, false)
         } else {
             slips(&word.chars, &self.chars, word.slips, false)
         }?;
-        if !self.ready {
+        if !self.starts_ready {
             self.starts.clear();
             for i in 0..self.text.len() {
                 if self.text[i] & 0xc0 != 0x80 && self.begins(raw, i) {
                     self.starts.push(i);
                 }
             }
-            self.ready = true;
+            self.starts_ready = true;
         }
         let at_word = self
             .starts
@@ -603,5 +608,27 @@ mod tests {
         assert_eq!(n("envoice", "invoice", true), Some(1), "wrong");
         assert_eq!(n("banana", "invoice", false), None);
         assert_eq!(slips::<u8>(&[b'a'; 40], b"aaa", 2, false), None);
+    }
+
+    /// The buffers are reused from name to name, and an all-ASCII comparison
+    /// fills only some of them. A second word in another alphabet once met
+    /// the letters of the name before.
+    #[test]
+    fn each_name_is_compared_with_its_own_letters() {
+        let query = Query::new("raport отчет");
+        let [report, other] = &query.words[..] else {
+            panic!("two words")
+        };
+        let mut name = Name::default();
+        let mut near = |raw: &str, words: [&Word; 2]| {
+            name.set(raw.as_bytes(), !raw.is_ascii());
+            words.map(|w| name.near(raw.as_bytes(), w).is_some())
+        };
+        assert_eq!(near("report отчет.txt", [report, other]), [true, true]);
+        // Shorter, then longer, than the name whose letters were left over.
+        assert_eq!(near("report.pdf", [report, other]), [true, false]);
+        assert_eq!(near("report отчет.txt", [other, report]), [true, true]);
+        let long = "report-2024-final-summary.pdf";
+        assert_eq!(near(long, [report, other]), [true, false]);
     }
 }

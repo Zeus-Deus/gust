@@ -137,3 +137,17 @@ expect_location "Ctrl+↓ opens in the Mac preset" "$FIXTURE/Projects"
 stop_gust
 rm -f "$FIXTURE/.config/gust/settings.toml"
 start_gust "$FIXTURE"
+
+say "20h · Ctrl+B in a folder just opened pins that folder, not one inside it"
+pin="$FIXTURE/pinhere"; mkdir -p "$pin/inner"
+stop_gust; start_gust "$pin"
+expect "nothing is marked yet" "d['quiet']" "True"
+ctrl b; sleep 0.8
+expect "the open folder was pinned" "[b.split('=')[1] for b in d['bookmarks']].count('$(display_path "$pin")')" "1"
+expect "and the one inside was not" "any(b.endswith('/inner') for b in d['bookmarks'])" "False"
+key Down; ctrl b; sleep 0.8
+expect "once marked, the folder under the cursor is pinned" "any(b.endswith('/inner') for b in d['bookmarks'])" "True"
+ctrl b; sleep 0.8
+key Escape; sleep 0.4; ctrl b; sleep 0.8
+expect "both pins were taken back" "any('/pinhere' in b for b in d['bookmarks'])" "False"
+stop_gust; start_gust "$FIXTURE"

@@ -79,7 +79,7 @@ def main():
     forward = next(line.split(":", 1)[1].strip() for line in forward_lines if "onSelectionTouched:" in line)
     left = pane_selection_handler(window, left=True)
     right = pane_selection_handler(window, left=False)
-    names = ["paneTabs", "paneModel", "paneViewMode", "refreshPanes", "refreshPaneTabCount", "refreshActiveModel", "refreshTabLabels", "focusPane"]
+    names = ["paneTabs", "paneModel", "tabLook", "paneViewMode", "refreshPanes", "refreshPaneTabCount", "refreshActiveModel", "refreshTabLabels", "focusPane"]
     functions = "\n".join(block(window, "function " + name + "(") for name in names)
     replacements = {
         "@CURRENT_CLICK@": current, "@PEEK_CLICK@": peek,

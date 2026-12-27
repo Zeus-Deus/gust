@@ -115,6 +115,18 @@ Item {
             }
             compare(win.tabLook(0), "grid", "the last folder's own view waits underneath")
         }
+        /// A tab saved while Columns was a view of its own.
+        function test_an_old_columns_tab_opens_as_the_usual_view() {
+            win.tabViews = ["columns", "mixed"]
+            win.refreshPanes()
+            compare(win.paneViewMode(0), "grid", "Browse is off, so nothing shows it")
+            compare(win.paneAView, "grid")
+            compare(win.shownLook, "grid")
+            win.activeTab = 1; win.paneTab = [1, 0]
+            win.refreshPanes()
+            compare(win.paneViewMode(0), "grid")
+            compare(win.shownLook, "mixed")
+        }
         function test_another_window_turning_it_on_does_not_open_it_here() {
             win.prefs = { ready: true, browse: false, view: "grid", sidebar: true, spacing: 1 }
             win.applySettings()

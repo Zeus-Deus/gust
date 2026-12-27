@@ -211,7 +211,7 @@ def main():
     forward = next(line.split(":", 1)[1].strip()
                    for line in pane[pane.index("ColumnsView {"):].splitlines()
                    if "onSelectionTouched:" in line)
-    names = ["paneTabs", "paneModel", "paneViewMode", "refreshPanes", "refreshPaneTabCount",
+    names = ["paneTabs", "paneModel", "tabLook", "paneViewMode", "refreshPanes", "refreshPaneTabCount",
              "refreshActiveModel", "refreshTabLabels", "focusPane"]
     replacements = {
         "@CURRENT_CLICK@": app_block(columns[columns.index("// The folder you are in."):], "onClicked:"),

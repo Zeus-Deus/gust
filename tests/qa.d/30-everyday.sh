@@ -240,6 +240,10 @@ expect "the restored window still shows its hint strip" "d['hintsOverflow'] <= 0
 m="$(stat -c %a "$FIXTURE/.local/state/gust/tabs.toml" 2>/dev/null)"
 [[ "$m" == 600 ]] && ok "tabs.toml is owner-only" || bad "tabs.toml mode is '$m'"
 shot 30g-restored-tabs
+palette_run "View: Folders, then a list"; sleep 2.5
+stop_gust; start_gust
+wait_for "d['tabCount']" "2" 20 >/dev/null
+expect "folders over a list come back as they were too" "d['look']" "mixed"
 ctrl w; sleep 0.6
 ctrl comma; wait_for "d['settingsOpen']" "True" 8 >/dev/null
 for _ in 1 2 3 4 5 6; do key Down; done; key Left; sleep 0.6
