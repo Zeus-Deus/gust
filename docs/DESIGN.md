@@ -1842,7 +1842,9 @@ for its own run.
 **Type.** Names, labels and buttons are set in Adwaita Sans (`fontFamily`);
 file contents, hashes and icon glyphs keep the desktop's fixed-width font
 (`monoFamily`). Omarchy's base size is meant for JetBrains Mono, so the
-proportional face is set 7/6 larger, which gives lines of the same length.
+proportional face is set 7/6 larger, which gives lines of the same length:
+14px for Omarchy's 12. On a screen under 1000px high, counted after the
+desktop's own scale, it is 13/12 (13px). The window follows the screen it is on.
 Without Adwaita Sans everything falls back to the fixed-width font at the
 theme's own size.
 

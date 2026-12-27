@@ -527,7 +527,7 @@ Item {
             const s = setup(views()[1], 12, 0)
             const label = findChild(s.list.itemAtIndex(0), "fileName")
             try {
-                for (const zoom of [1, 1.5]) {
+                for (const zoom of [1, 1.6]) {
                     Tokens.zoom = zoom
                     s.fake.model.setProperty(0, "name", "Camera originals from the spring")
                     tryCompare(label, "lineCount", 2)
@@ -552,7 +552,7 @@ Item {
                                  emblems: "broken-link", isSymlink: true, linkOk: false, clipMark: "copy",
                                  typeText: "document", sizeText: "999.9 MB", modifiedText: "30/12/2026" })
             try {
-                for (const zoom of [1, 1.5]) {
+                for (const zoom of [1, 1.6]) {
                     Tokens.zoom = zoom
                     for (const width of [960, 460, 340, 170]) {
                         s.view.width = width

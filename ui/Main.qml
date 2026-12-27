@@ -1611,6 +1611,7 @@ Window {
     }
     // The design's own second set of heights, for a low window. Measured
     // against the theme alone, not against what it changes.
+    Binding { target: Tokens; property: "screenHeight"; value: win.screen ? win.screen.height : 0 }
     Binding { target: Tokens; property: "windowSize"; value: Qt.size(win.width, win.height) }
     Binding { target: Tokens; property: "lowWindow"; value: win.height < Tokens.px(810) }
 
@@ -6563,6 +6564,7 @@ Window {
             browse: win.browse, browseWidth: win.browseWidth, look: win.shownLook,
             density: Tokens.density,
             spacingScale: Tokens.spacingScale,
+            fontBody: Tokens.fontBody, screenHeight: Tokens.screenHeight,
             bookmarks: win.bookmarkList.map(b => b.label + "=" + b.path),
             bookmarkAvailability: win.bookmarkList.map(b => b.exists === undefined ? null : b.exists),
             jobState: win.job ? win.job.state : "",
