@@ -12,6 +12,13 @@ TestCase {
         property int paneCount: 1
         property var paneTab: [1, -1]
         property var tabViews: ["rows", "rows"]
+        property string paneALook: "grid"
+        property string paneBLook: "grid"
+        property bool quiet: false
+        function touched() {}
+        property string shownLook: "grid"
+        property bool browse: false
+        property string defaultView: "grid"
         property var dirModel: null
         property var paneAModel: null
         property var paneBModel: null

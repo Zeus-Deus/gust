@@ -19,21 +19,28 @@ MouseArea {
     property real cellHeight: 1
     property int columns: 1
     property real leadingGutter: 0
+    /// How far the view starts to the right of this area.
+    property real inset: 0
+    /// For items of different sizes: (x1, y1, x2, y2) in content coordinates
+    /// to the rows touched, as [from, to, …]. Null when all are one size.
+    property var rangesIn: null
 
     readonly property bool active: dragging
     property bool dragging: false
     property point startContent: Qt.point(0, 0)
     property point nowView: Qt.point(0, 0)
     signal bandChanged()
+    /// A plain click on empty space: nothing is chosen any more.
+    signal emptied()
 
     function toContent(x, y) {
-        return Qt.point(x + view.contentX - view.originX, y + view.contentY - view.originY)
+        return Qt.point(x - inset + view.contentX - view.originX, y + view.contentY - view.originY)
     }
 
     onPressed: (mouse) => {
         // A press on an item belongs to the item (click, drag-to-move).
-        if (!view || !model || (mouse.x >= leadingGutter
-                && view.indexAt(mouse.x + view.contentX, mouse.y + view.contentY) >= 0)) {
+        if (!view || !model || (mouse.x >= leadingGutter + inset && mouse.x < inset + view.width
+                && view.indexAt(mouse.x - inset + view.contentX, mouse.y + view.contentY) >= 0)) {
             mouse.accepted = false; return
         }
         // No forceActiveFocus() here: the window's key handler owns the
@@ -56,10 +63,17 @@ MouseArea {
     }
 
     function updateSelection(now) {
+        if (rangesIn) {
+            model.band_rows(rangesIn(Math.min(startContent.x, now.x), Math.min(startContent.y, now.y),
+                                     Math.max(startContent.x, now.x), Math.max(startContent.y, now.y)))
+            band.bandChanged()
+            return
+        }
         const r1 = Math.floor(Math.min(startContent.y, now.y) / cellHeight)
         const r2 = Math.floor(Math.max(startContent.y, now.y) / cellHeight)
-        const c1 = Math.floor(Math.min(startContent.x, now.x) / cellWidth)
-        const c2 = Math.floor(Math.max(startContent.x, now.x) / cellWidth)
+        // One column is the whole line, also from the room beside it.
+        const c1 = columns === 1 ? 0 : Math.floor(Math.min(startContent.x, now.x) / cellWidth)
+        const c2 = columns === 1 ? 0 : Math.floor(Math.max(startContent.x, now.x) / cellWidth)
         model.band_update(r1, r2, c1, c2, columns)
         band.bandChanged()
     }
@@ -90,7 +104,7 @@ MouseArea {
     onCanceled: dragging = false
     onReleased: {
         // A plain click on empty space clears the selection, as everywhere.
-        if (!dragging && model) model.sel_clear()
+        if (!dragging && model) { model.sel_clear(); band.emptied() }
         dragging = false
         band.bandChanged()
     }
@@ -98,14 +112,14 @@ MouseArea {
     // The band itself: accent outline, faint fill.
     Rectangle {
         visible: band.dragging
-        readonly property point s: Qt.point(band.startContent.x - band.view.contentX + band.view.originX,
+        readonly property point s: Qt.point(band.startContent.x + band.inset - band.view.contentX + band.view.originX,
                                             band.startContent.y - band.view.contentY + band.view.originY)
         x: Math.min(s.x, band.nowView.x)
         y: Math.min(s.y, band.nowView.y)
         width: Math.abs(band.nowView.x - s.x)
         height: Math.abs(band.nowView.y - s.y)
         color: Tokens.withAlpha(Tokens.accent, 0.12)
-        border.width: Math.max(1, Tokens.borderWidth)
+        border.width: Tokens.borderWidth
         border.color: Tokens.accent
     }
 }

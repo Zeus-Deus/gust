@@ -189,6 +189,10 @@ TestCase {
         property bool defaultShowHidden: false
         function applySettings() {}
         function applyRememberedView() {}
+        property string defaultView: "grid"
+        function adoptView(view) {}
+        function tabLook(i) { return tabViews[i] || "rows" }
+        function paneViewMode(p) { return tabViews[p] || "rows" }
         function refreshPanes() {}
         property var job: null
         property string alertText: ""

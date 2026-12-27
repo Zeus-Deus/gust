@@ -225,6 +225,9 @@ impl qobject::DirModel {
                 .selection
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+        // Before the cursor: a view scrolls to it by this layout.
+        self.as_mut().set_lead_dirs(frame.shape.lead_dirs);
+        self.as_mut().set_all_pictures(frame.shape.pictures);
         let cursor_phase = metrics.publish_phases.cursor.timer();
         let request_focus = frame.focus_revision != 0;
         let cursor = if moved && frame.keep != 0 && !request_focus {

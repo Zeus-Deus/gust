@@ -64,52 +64,31 @@ Rectangle {
         return { cancel: [Math.round(c.x), Math.round(c.y)], accept: [Math.round(k.x), Math.round(k.y)] }
     }
 
-    readonly property real barHeight: Math.round(Tokens.controlHeight * 1.5)
+    readonly property real barHeight: Tokens.px(59)
     height: active ? barHeight + (error !== "" ? Tokens.fontCaption + Tokens.spaceMd : 0) : 0
     visible: active
-    color: Tokens.barBackground
+    color: Tokens.backgroundDark
 
     Rectangle {
         anchors.bottom: parent.bottom
         width: parent.width
         height: Tokens.borderWidth
-        color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        color: Tokens.line
     }
 
-    Rectangle {
+    PushButton {
         id: cancelBtn
         objectName: "chooserCancel"
-        x: Tokens.spaceLg
+        x: Tokens.px(14)
         y: Math.round((root.barHeight - height) / 2)
-        width: Math.ceil(cancelLabel.implicitWidth) + Tokens.spaceXl * 2
-        height: Tokens.controlHeight
-        radius: Tokens.radius
-        color: activeFocus ? Tokens.withAlpha(Tokens.foreground, 0.14)
-                           : cancelHover.hovered ? Tokens.withAlpha(Tokens.foreground, 0.08) : "transparent"
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: activeFocus ? Tokens.accent : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        width: implicitWidth
+        label: qsTr("Cancel")
         activeFocusOnTab: true
-        HoverHandler { id: cancelHover }
-        Text {
-            id: cancelLabel
-            textFormat: Text.PlainText
-            anchors.centerIn: parent
-            text: qsTr("Cancel")
-            color: Tokens.foreground
-            font.family: Tokens.fontFamily
-            font.pixelSize: Tokens.fontSmall
-        }
-        MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.cancelled()
-        }
+        onClicked: root.cancelled()
         Keys.onReturnPressed: root.cancelled()
         Keys.onEnterPressed: root.cancelled()
         Keys.onSpacePressed: root.cancelled()
         Keys.onEscapePressed: root.cancelled()
-        Accessible.role: Accessible.Button
-        Accessible.name: qsTr("Cancel")
     }
 
     // Centred on the window while there is room, and pushed aside rather
@@ -123,10 +102,10 @@ Rectangle {
         x: Math.max(minX, Math.min(maxX - width, Math.round((root.width - width) / 2)))
         y: Math.round((root.barHeight - height) / 2)
         text: root.heading
-        color: Tokens.foregroundBright
+        color: Tokens.foreground
         font.family: Tokens.fontFamily
-        font.pixelSize: Tokens.fontBody
-        font.bold: true
+        font.pixelSize: Tokens.fontTitle
+        font.weight: Font.DemiBold
         elide: Text.ElideRight
     }
 
@@ -141,12 +120,10 @@ Rectangle {
         y: Math.round((root.barHeight - height) / 2)
         height: Tokens.controlHeight
         radius: Tokens.radius
-        color: !root.canAccept ? "transparent"
-             : okHover.hovered || activeFocus ? Tokens.withAlpha(Tokens.accent, 0.35)
-             : Tokens.withAlpha(Tokens.accent, 0.22)
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: root.canAccept || activeFocus ? Tokens.accent
-                                                     : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        color: root.canAccept ? Tokens.foreground : Tokens.hover
+        opacity: root.canAccept && okHover.hovered ? 0.85 : 1
+        border.width: activeFocus ? Tokens.borderWidth * 2 : 0
+        border.color: Tokens.hot
         activeFocusOnTab: true
         HoverHandler { id: okHover }
         Text {
@@ -157,10 +134,10 @@ Rectangle {
             width: Math.min(Math.ceil(implicitWidth), parent.width - Tokens.spaceLg * 2)
             horizontalAlignment: Text.AlignHCenter
             text: root.primaryLabel
-            color: root.canAccept ? Tokens.foregroundBright : Tokens.foregroundDim
+            color: root.canAccept ? Tokens.background : Tokens.foregroundDim
             font.family: Tokens.fontFamily
             font.pixelSize: Tokens.fontSmall
-            font.bold: root.canAccept
+            font.weight: Font.DemiBold
             elide: Text.ElideMiddle
         }
         MouseArea {

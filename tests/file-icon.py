@@ -11,6 +11,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+import qml_module  # noqa: E402
 
 
 def main():
@@ -37,6 +41,7 @@ def main():
         test = test.replace("@UI_URL@", (repo / "ui").as_uri())
         test = test.replace("@ARTIFACTS@", json.dumps(artifacts))
         (root / "tst_file_icon.qml").write_text(test)
+        qml_module.install(root / "imports/com/gust/app", repo)
         env = os.environ.copy()
         env.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
                    QT_FORCE_STDERR_LOGGING="1",
@@ -46,7 +51,7 @@ def main():
                    XDG_DATA_HOME=str(root / "data"),
                    XDG_STATE_HOME=str(root / "state"))
         result = subprocess.run(
-            [runner, "-import", str(repo / "tests/qml/fixtures"),
+            [runner, "-import", str(root / "imports"),
              "-input", str(root)], env=env, check=False)
         raise SystemExit(result.returncode)
 

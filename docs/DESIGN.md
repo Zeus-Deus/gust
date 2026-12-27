@@ -365,7 +365,7 @@ Sort permutations use Qt layout notifications with persistent-index remapping.
 Qualify `VerticalSortHint` behavior on the selected Qt version; do not assume
 its delegate/scroll behavior from memory. Structural signals bracket mutations
 on the GUI thread. Reset fallback cannot substitute `dataChanged` for structure.
-Columns previews navigate with byte tokens, never appended escaped labels, and
+Browse previews navigate with byte tokens, never appended escaped labels, and
 stale preview responses cannot act as targets for a different displayed row.
 Internal new-tab/split navigation and cross-pane transfer/drop destinations use
 the same rule. `entry_token(row)` and existing `location_token()` expose the
@@ -575,6 +575,8 @@ Cursor decoration in Rows, Grid and the active Columns list uses Qt's attached
 `isCurrentItem` state. The view's `currentIndex` follows the model cursor once;
 individual delegates must not bind to that shared cursor. This keeps a cursor
 step from reevaluating every live row's fill, border and accessibility state.
+Grid, whose tiles are not a GridView's (§6.29), compares its one `currentIndex`
+in a single bool per live tile; only the two tiles it changes for repaint.
 
 Each tab owns: location, view mode, sort, selection set, keyboard cursor,
 scroll position and back/forward stack. **Selection set and keyboard cursor are
@@ -700,8 +702,11 @@ undo as any other — never a shortcut around them.
   window is planned by the same rule as one inside a window: Move on the
   same drive, Copy onto another, Ctrl copies, Shift moves; the target names
   the operation and rings the folder while it is held. Gust recognises its
-  own drags by a private MIME type built in Rust; drags from other
-  applications still copy. Each network share is its own drive, so a drop
+  own drags by a private MIME type, which also names the files: Qt 6.12
+  fetches a uri list through the desktop's documents portal and gets nothing
+  where that is off, as on Omarchy. A drag from another application that
+  arrives empty for that reason says so. Drags from other applications
+  still copy. Each network share is its own drive, so a drop
   between two servers copies.
 - **The clipboard is shared through the system clipboard.** Paste reads it
   first; Gust's own record of a cut is used only while the system clipboard
@@ -740,11 +745,12 @@ the rollback is the part that must be right.
 
 ## 6.3 Scoped search (`:find`)
 
-Search is an explicit, scoped, cancellable walk — never a silent recursive
-crawl (plan §2, §4).
+Search in a folder is an explicit, scoped, cancellable walk — never a silent
+recursive crawl (plan §2, §4). Search everywhere (§6.31) is separate: it knows
+names only, never the network, and starts only when its box is opened.
 
 - **Scope is chosen, not assumed.** `:find NAME` searches the current folder
-  and below. Broadening to Home is a separate verb the user picks.
+  and below (Ctrl+Shift+F). Everywhere is a separate verb, Ctrl+F.
 - **Never crosses a device boundary**, so a search cannot wander into a
   network mount or another disk that was merely mounted underneath.
 - Runs on a worker with a cancel token. Escape cancels it. Session callers
@@ -785,7 +791,8 @@ and tags. Query-only errors reset on replay while traversal omissions remain.
 `invalidate()` restarts after directory watch changes. No persistent
 global index or implicit Home crawl is created. Each replay uses fresh no-follow
 metadata/xattrs, so removed/replaced paths and external tag edits are not
-treated as durable cached authority.
+treated as durable cached authority. (Search everywhere has its own index of
+names, in memory only: §6.31.)
 
 Enumeration, candidate metadata, tag reads and cache markers share descriptor
 anchoring. A session retains its root descriptor and caches each candidate's
@@ -958,7 +965,7 @@ custom iOS app, automatic inbox draining or automatic synchronization is added.
 Fixture/native desktop checks qualify the app flow, not a physical Apple device
 or an individual account's Tailscale policy.
 
-The sidebar's **Remote** heading carries a **Connect…** button (also `:`
+The sidebar's **Devices** heading carries a **+** (Connect…) button (also `:`
 → "Connect to a computer or cloud…"). It opens one panel listing:
 
 - **Tailscale devices**, from `tailscale status --json`. That talks to the
@@ -988,7 +995,7 @@ chooses "Trust and connect", and exactly the keys that were on screen are
 recorded. Cancel records nothing and connects nothing. Checking is never
 turned off; a key that later changes is refused as for any SSH host.
 
-Connected places of every kind appear under Remote in the sidebar: click
+Connected places of every kind appear under Devices in the sidebar: click
 to browse, drop files on them (§6.1, a copy across drives), right-click to
 open in a new tab or disconnect. Closing the window leaves SSHFS and rclone
 mounts available to other windows and to the next Gust process. When Gust runs
@@ -1598,7 +1605,7 @@ never decodes an untrusted byte in Gust's own process.
 - A file named like audio that is not audio says "Cannot play: …" and
   shows no controls.
 
-The Columns preview pane shows the same sandboxed picture for an image, a PDF's
+Browse's preview shows the same sandboxed picture for an image, a PDF's
 first page or a video frame (`columns_visual`, D97). Names and facts publish
 first. The render starts after the cursor has rested for 80 ms, belongs to one
 file token and is dropped when the cursor moves. Network places and the
@@ -1832,6 +1839,24 @@ already sets. Gust does **not** set it itself: the project sets no global
 D-Bus bridge for everyone is not its decision to make. The test enables it
 for its own run.
 
+**Type.** Names, labels and buttons are set in Adwaita Sans (`fontFamily`);
+file contents, hashes and icon glyphs keep the desktop's fixed-width font
+(`monoFamily`). Omarchy's base size is meant for JetBrains Mono, so the
+proportional face is set 7/6 larger, which gives lines of the same length.
+Without Adwaita Sans everything falls back to the fixed-width font at the
+theme's own size.
+
+**Lines.** Inside the window `line` separates surfaces and `outline` frames a
+control, both from the foreground. The desktop's accent window border
+(`border`) belongs to menus, dialogs and other popups.
+
+**Sidebar.** Places, then Pinned (the GTK bookmarks), then Devices. Places
+keep their order. Its edge drags to resize between 156px and 40% of the
+window (times the spacing scale); the width is saved as `sidebar_width`, and
+a double click on the edge returns to the default. In a window under four
+default sidebar widths only the icons are shown, each named by a tip. F8 or
+the toolbar button hides it for this window.
+
 Font size and spacing come from theme metrics, so the window must work at
 sizes nobody chose while developing. The suite starts, lists and navigates at
 font 9, 12 and 18 with spacing 0.8, 1.0 and 1.3, and fails on any missing
@@ -1842,8 +1867,8 @@ pane. The header and delegates use the same measured column widths. When
 space runs out, Kind, Modified and Size can collapse in that order. Sorting
 remains available from the toolbar or the folder menu.
 Grid reserves two measured lines for filenames. Long names in each view
-can be read in full by resting the pointer on them. A narrow Columns pane
-gives space to the current folder before the preview and parent.
+can be read in full by resting the pointer on them. A narrow Browse
+gives space to the current folder before the preview.
 The path bar keeps the current folder and as many whole parent names as
 fit. An ellipsis replaces earlier folders. Omitted folders accept no clicks
 or drops. If needed, the current folder's own label elides in the middle.
@@ -2855,28 +2880,35 @@ is still a click.
 ## 6.21 File icons and emblems
 
 Gust draws its own file icons in the theme's colours instead of loading an
-icon theme (D51). The look was chosen from a design page of variants
-("3a · line drawing"): it reads at a glance, and it looks like Omarchy's
-Quattro surfaces rather than like Nautilus.
+icon theme (D51, D99), so they follow every theme and need no icon pack.
 
-- **Folders** are a thin outline in the accent colour with a lightly tinted
-  fill and a solid tab. Special folders (Home, Documents, Downloads, Music,
-  Pictures, Videos, Desktop, Templates, Public, from `user-dirs.dirs`) carry a
-  JetBrainsMono Nerd Font glyph inside, at Grid size only.
-- **Files** are a page with a folded corner, outlined in their family's
-  colour, with the extension printed on it (`RS`, `JSON`, `TAR`). A name with
-  no usable extension (LICENSE, .bashrc) shows lines of text instead.
+- **Folders** are solid: a back with a tab, sheets of paper and a front. In
+  Grid the papers rise a little while the folder is pointed at or chosen
+  (`FileIcon.open`). Desktop, Documents, Downloads, Music, Videos, Templates
+  and Public (from `user-dirs.dirs`) have a palette colour of their own;
+  every other folder is the accent. A colour never comes from a folder's
+  name, so renaming a folder cannot change it. The front carries a symbol: a
+  special folder's own, one for a well-known name anywhere (`named_folder`:
+  Projects, Games, Recipes, Travel…), else a plain folder.
+- **A folder of pictures** (at least half of its files) shows its first one
+  by name where the paper would be, as a sandboxed thumbnail. `start_faces`
+  counts the folders on screen and finds that picture on a worker
+  (`dirsize::children`, one level, never across a mount or a share).
+- **Files** are a shaded page with a folded corner in the family's colour and
+  the family's symbol. PDFs and spreadsheets have their own symbol and
+  colour. A family with no symbol prints the extension (`BLEND`) instead.
+- Symbols come from Gust's own icon font (§6.32), never from a desktop font.
 - **Families** (`icons::family_of`): code `ok`, data `cyan`, plain text
-  `foreground`, documents `blue`, images and video `magenta`, audio
-  `orange`, archives `warn`, programs `danger`, fonts `foreground`, anything
+  and documents `blue`, images and video `magenta`, audio
+  `orange`, archives `warn`, programs `danger`, fonts and anything
   else `dark_foreground`. A MIME type's family comes from shared-mime-info's
   own generic icon, its media type and a short fix list (`FAMILY_FIXES`), so
   new types sort themselves with no per-extension list to keep.
 - **The label** (`icons::label_for`) is the last extension, lowercase ASCII
   letters and digits, five characters at most; `.tar.*` says `tar`,
   `.AppImage` says `app`.
-- **Drawn with QtQuick.Shapes** (`ui/FileIcon.qml`): two paths and a label,
-  no image files. Every colour is a token, so a theme switch restyles icons
+- **Drawn with QtQuick.Shapes** (`ui/FileIcon.qml`): a few filled polygons and
+  a glyph, no image files. Every colour is a token, so a theme switch restyles icons
   with the window and the 22-theme screenshot matrix covers them.
   Icons must respect ancestor clipping, visibility and opacity when views
   scroll or reuse delegates. Qt Quick's software Shape render nodes can paint
@@ -2901,8 +2933,7 @@ Quattro surfaces rather than like Nautilus.
   from the mode bits against the process's uid and groups (no `access()` per
   row), `mount` for a mount point (`statx` `STATX_ATTR_MOUNT_ROOT` with
   `AT_NO_AUTOMOUNT`, so listing never triggers an autofs mount, and bind
-  mounts count), `link` or `broken-link` for a symlink. Without a Nerd Font
-  they fall back to plain characters.
+  mounts count), `link` or `broken-link` for a symlink.
 - Thumbnails still replace the icon in Grid when a sandboxed one exists.
 - QA reads the looks through the `icons` field of the state dump
   (`look` = `shape\tfamily\tlabel\tglyph`), qa §31.
@@ -3311,6 +3342,169 @@ durability after disconnect or repair a partial file left by the device.
 Proven with stand-ins over real pipes (`crates/agent/tests/mcp.rs`: a fake
 sysfs/udev tree, a `gio` that speaks the Trust protocol, `lsblk` and
 `tailscale` scripts). Transfers to a physical phone remain unqualified.
+
+## 6.29 Grid layout
+
+A folder holding both kinds shows **Folders**, then **Files**, each under a
+heading with its count: folders as large drawings with their name and how many
+items they hold, files as smaller tiles with a two-line name. Every section has
+its heading. *Folders, then a list* (`mixed`) draws the files as lines instead. A folder whose files are all pictures (three or more) shows them as
+a **mosaic**: blocks of ten filling five columns by three lines, one large and
+two wide, side by side where the window is wide enough. The last few have
+patterns of their own, so no hole is left. A picture's name shows while it is
+pointed at, chosen or under the cursor.
+
+- **The model says what the rows are.** `lead_dirs` is the number of folders
+  before the first file, or -1 when they mix (folders-first off, a reversed
+  folder sort, search results); then Grid is one plain run of tiles in the
+  model's order. `all_pictures` asks for the mosaic. Both are read off the
+  finished order on the projection worker (`projection::Shape`), by name.
+- **Row order never changes.** Tiles go left to right, top to bottom, in the
+  model's order, so selection ranges, type-ahead and the cursor mean the same
+  as in Rows.
+- **`ui/TileLayout.qml` is the only place that knows where a tile is.** It is
+  arithmetic over the counts and the width: `rect`, `indexAt`, `range`,
+  `step`, `page` and `rangesIn` cost the same for any row of any folder.
+- **Tiles are recycled only once the rows are in** (`grid.recycle`). While a
+  model arrives, a ListView may make a tile for one row and hand it to another
+  in the same call, and Qt leaves its bindings on the first row: the right name
+  over another file's picture.
+- **Delegates come from a ListView one pixel per row**, moved over the rows in
+  view and two lines either side; each draws its tile on the scrolling
+  surface. GridView cannot mix cell sizes. The Flickable offers the parts of
+  GridView that the anchor, rubber band and tests use.
+- **Up, Down and paging** go to the closest tile on the next line, across a
+  heading (`IconGridView.neighbour`). Left and Right follow the row order.
+- **A band** over tiles of different sizes sends the rows it touches as
+  ranges (`band_rows`); a plain grid still sends one rectangle.
+- **Picture folders use `x-large` (512px) thumbnails**, since a tile can be
+  400px wide; every other tile uses `normal`. The live preflight validates
+  the same size the view will ask for.
+- **Grid is how a folder opens** unless it has a remembered view; Settings →
+  "Folders open as" (`view`) changes that. Open and Save dialogs start in
+  the list (`rows`). `GUST_QA_VIEW` overrides it for the desktop suite, which starts in
+  Rows.
+
+## 6.30 Browse
+
+**Browse** (F4, or its button) puts the folder you are in into a narrow column
+and shows, beside it, what the entry under the cursor holds. It replaces the
+Columns view and keeps its name in code (`viewMode === "columns"`,
+`ColumnsView.qml`, `columns_side`).
+
+- **It is a switch, not a view.** Only F4, its button and "View: Browse" change
+  it. A remembered folder view, another tab, another window or choosing Rows or
+  Grid never open or close it. It is saved (`browse`) and read once as a window
+  opens; Open and Save dialogs neither inherit nor change it.
+- **Rows and Grid still apply while it is on**: they are how a previewed folder
+  is drawn, and what comes back when it closes.
+- **It needs the whole window.** Two panes put it away and one brings it back;
+  turning it on while split says so instead of closing a pane.
+- **The column names where you are**, with its count; the other side is headed
+  *Preview*, so the two are not confused. Several chosen entries show the
+  selection's summary, since no single entry stands for them. Its edge drags
+  between 70% of the default and 45% of the width (`browse_width`); a double
+  click on the edge resets it.
+- **A previewed folder** shows its first 60 entries with the Grid's layout
+  (§6.29), including the mosaic, or as rows. One click opens a folder, or shows
+  a file in its folder with the cursor on it (`columns_reveal`); nothing is
+  launched. A **file** shows its picture or first lines, and its facts.
+- **Everything comes from a bounded worker read** for one cursor row. Names and
+  facts publish first (`columns_side`); thumbnails follow (`columns_thumbs`)
+  after the cursor has rested for 80 ms, through the same sandboxed renderer,
+  tagged with the folder's token and dropped when the cursor moves. Network
+  places and the administrator window get none.
+- → enters the folder under the cursor and ← goes to the parent; a folder's
+  arrow in the column does the same as →.
+
+## 6.31 Search everywhere
+
+**Ctrl+F** opens one box over the window (`SearchPanel.qml`) that finds files
+and folders by name, as you type, wherever they are. `core::everywhere` does
+the work; the UI thread neither reads nor matches.
+
+**Where.** Home, local disks mounted inside it, and the mounted drives the
+sidebar shows (`places`). Never a network or cloud mount: filesystems are
+allowed by name, an unknown one is left out, and an `autofs` point is entered
+only when /etc/fstab says it is a local disk. Such places are named in results
+but not entered. A Home that is itself remote is not read; the box says so.
+Open and Save dialogs and the administrator window keep searching only the
+folder they show.
+
+**When.** Nothing is read until the box opens. The first time reads every name,
+nearest folders first, and results appear while it goes on. After that, opening
+the box looks at each folder's time and reads only those that changed; a
+FAT or NTFS drive, whose folder times are not dependable, is read in full.
+Closing the box stops the reading; the next opening goes on from there. Names
+live in memory only, are never written to disk, and are let go five minutes
+after the box was last closed. At most 6,000,000 names are kept, and the box
+says when that is reached.
+
+**Matching** (`matching`). Words in any order; each must be in the name or in
+the name of a folder above it, at least one in the name itself. Capitals and
+accents do not matter. A slip is a wrong, missing, extra or swapped letter: one
+is forgiven in words of 4 to 7 letters, two in longer ones, none in shorter.
+Names that only nearly match are added when fewer than five others (outside
+generated folders) match as typed.
+
+**Order**, most important first: as typed before nearly; generated folders
+(`node_modules`, `__pycache__`, anything holding CACHEDIR.TAG or pyvenv.cfg)
+last; whole name, start of the name, start of a word, inside a word, only in a
+folder above; recently used files; pinned folders and what is in them; Home
+before drives; nearer the top; folders before files; much shorter names. 100 rows
+are shown, all matches are counted. Hidden names follow the pane's setting.
+
+**Rows** carry their raw path token, and only a row on screen can be opened
+(`everywhere_go`). Enter opens, Ctrl+Enter shows it in its folder; programs are
+never started. Enter before the answer to the last letter waits for it. Ctrl+F
+again hands the words to the search of this folder. An empty box offers recent
+files and pinned folders. Thumbnails follow once typing pauses, from the same
+sandboxed renderer as everywhere else.
+
+## 6.32 The window
+
+The interface follows one drawing, chosen by the user from ten and called
+*Canopy* (D106). This section is what that drawing fixes; a new part of the
+window is built from the same pieces.
+
+- **One unit.** The drawing is made at 15px text. `Tokens.px(n)` is `n` of its
+  pixels at the theme's text size and spacing and the user's zoom and density,
+  and every length in QML is written that way. Type sizes are `fontTiny` (12)
+  to `fontDisplay` (27) in the same scale. A low window uses the drawing's
+  second, lower set of heights (`Tokens.lowWindow`).
+- **One set of surfaces**, all mixed from the theme: `line` separates, `hover`
+  is under the pointer and fills a field, `pick` is what is chosen, `hot` is
+  the accent for thin marks, `aside` is the side that shows, `scrim` lies
+  behind a dialog. Boxes are not drawn around things.
+- **Frame.** The sidebar takes the full height. Beside it, from the top: tabs
+  (two or more), the path with the buttons, a filter or search line, the files,
+  the selection bar, a running job.
+- **Sidebar.** Places, Pinned and Devices never move or hide. Drives show how
+  full they are; reading that happens with the device list, on its worker. Its
+  button and F8 switch between names and icons only. In a window narrower than
+  the drawing's step it shows icons, and the button opens the names over the
+  files.
+- **Nothing is marked in a folder just opened** (`win.quiet`). The cursor is on
+  the first row all the same: the first arrow key shows it, and so does the
+  first key that would act on it, without acting. Clicking empty space, or
+  Escape with nothing else to undo, returns to that. Going up marks the folder
+  you came from. Open and Save dialogs and Browse always mark a row.
+- **The selection bar** appears under the files when something is chosen: how
+  many, how large, and the actions people use most. Everything is also in the
+  menus and has its key.
+- **News is a toast** over the files (`Toast.qml`), which leaves by itself; a
+  problem stays until the next action. A folder's count stands by its heading.
+  `HintStrip` still ranks the messages, and is drawn only in Open and Save
+  dialogs, whose keys differ.
+- **Menus** have an icon per action, colour tags in one row, and the rare
+  actions under *More*. The view menu holds the layouts and the order.
+- **Dialogs stand in a `Sheet`**: a title, a way out, a line, the content. In
+  a window too low for its margins it takes less (`Sheet.pad`), and content
+  scrolls while the buttons stay.
+- **Icons** are drawn as paths in `ui/icons/icons.json` and built into
+  `gust-icons.ttf` and `ui/Icons.qml` by `ui/icons/make.py`. They ship inside
+  the binary, so no desktop font is needed. Run the script after changing the
+  JSON and commit all three.
 
 ## 7. Undo journal
 

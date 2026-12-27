@@ -138,6 +138,11 @@ delegate reuse, theme changes and icon sizes. `QT_SCALE_FACTOR` selects display
 scaling; CI runs 1, 1.5 and 2 with the selected Qt SDK's `qmltestrunner`
 (`--runner`). These pixel checks do not substitute for native desktop QA.
 
+`python3 tests/tile-layout.py` checks the Grid's arithmetic at several widths and
+folder sizes: tiles never overlap, every tile is found where it is placed, nothing
+in view is missed, the arrow keys reach both ends and a band takes exactly what it
+touches. It needs neither the application module nor a display.
+
 ## Contained fixtures and native acceptance
 
 `python3 tests/view-navigation.py` loads the shipped Rows/Grid/Columns QML against

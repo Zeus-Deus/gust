@@ -160,11 +160,10 @@ class Lab:
         for name in ("settings.toml", "sorts.toml", "views.toml"):
             (self.config / "gust" / name).unlink(missing_ok=True)
 
-    def key(self, key, modifier=None):
-        if modifier:
-            self.run("wtype", "-s", "55", "-M", modifier, "-k", key, "-m", modifier)
-        else:
-            self.run("wtype", "-s", "55", "-k", key)
+    def key(self, key, *modifiers):
+        down = [part for m in modifiers for part in ("-M", m)]
+        up = [part for m in modifiers for part in ("-m", m)]
+        self.run("wtype", "-s", "55", *down, "-k", key, *up)
 
     def type(self, text):
         self.run("wtype", "-s", "55", text)
@@ -216,7 +215,12 @@ class Lab:
             self.key("Return")
 
     def view(self, label):
-        self.palette(f"view: {label.lower()}", f"View: {label}")
+        # Rows and Grid are chosen beside Browse, which only F4 closes.
+        shown = {"Columns": "Browse"}.get(label, label)
+        if label != "Columns" and self.state().get("view") == "columns":
+            self.key("F4")
+            wait(lambda: self.state().get("view") != "columns", "Browse closes")
+        self.palette(f"view: {shown.lower()}", f"View: {shown}")
         wait(lambda: self.state().get("view") == label.lower(), f"{label} view shown")
 
     def jump(self, path):
@@ -696,7 +700,7 @@ def search_and_empty_actions(lab):
     lab.key("End")
     wait(lambda: lab.model().get("cursor_name") == "file-002.txt", "departure cursor after filtering")
 
-    lab.key("f", "ctrl")
+    lab.key("f", "ctrl", "shift")
     lab.run("wtype", "-s", "55", "field", "-k", "Return")
     kept("field", 1)
     assert lab.state()["hintStatus"] == '1 result for "field"'
@@ -741,13 +745,13 @@ def search_and_empty_actions(lab):
     lab.key("Escape")
     restored()
 
-    lab.key("f", "ctrl")
+    lab.key("f", "ctrl", "shift")
     lab.type("reports")
     wait(lambda: lab.model().get("count") == 1 and lab.state().get("finding"), "directory result")
     lab.key("a", "ctrl")
     lab.run("wtype", "-s", "55", "-k", "BackSpace", "-k", "Return")
     restored()
-    lab.key("f", "ctrl")
+    lab.key("f", "ctrl", "shift")
     lab.run("wtype", "-s", "55", "reports", "-k", "Return")
     kept("reports", 1)
     lab.key("Return")
@@ -776,7 +780,7 @@ def search_and_empty_actions(lab):
     click_control("emptyActionPoint")
     lab.ready(hidden, 1)
     assert lab.model()["cursor_name"] == ".private"
-    lab.key("f", "ctrl")
+    lab.key("f", "ctrl", "shift")
     lab.run("wtype", "-s", "55", "private", "-k", "Return")
     kept("private", 1)
     assert lab.model()["cursor_name"] == ".private"
@@ -803,7 +807,7 @@ def partial_search_status(lab):
     for path in (folder / "field notes.txt", folder / "field budget.csv", deep / "field log.txt"):
         path.write_text("survey")
     lab.launch(folder)
-    lab.key("f", "ctrl")
+    lab.key("f", "ctrl", "shift")
     lab.run("wtype", "-s", "55", "field", "-k", "Return")
 
     def check(count, prefix):
@@ -852,7 +856,7 @@ def fast_enter(lab, *, local_filter):
         lab.key("slash")
         field, query = "filterInput", "z"
     else:
-        lab.key("f", "ctrl")
+        lab.key("f", "ctrl", "shift")
         field, query = "searchInput", "zebra"
     wait(lambda: lab.state().get("focusOwner") == field, f"{field} has focus")
     lab.run("wtype", "-s", "55", query, "-k", "Return", "-k", "Return")

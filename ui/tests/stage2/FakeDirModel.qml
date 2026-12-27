@@ -25,6 +25,8 @@ SortFilterProxyModel {
     property string empty_reason: ""
     property string empty_scope: ""
     property bool settled: true
+    property int lead_dirs: 0
+    property bool all_pictures: false
     property bool finding: false
     property bool find_pending: false
     property string find_notice: ""
@@ -32,6 +34,11 @@ SortFilterProxyModel {
     property string sort_field: "name"
     property bool sort_ascending: true
     property string columns_side: ""
+    property string columns_thumbs: ""
+    property string columns_visual: ""
+    property string selection_text: ""
+    property string home_path: "/home/fixture"
+    property string location_display: location
     property bool show_hidden: false
     property string places_json: ""
 
@@ -170,6 +177,10 @@ SortFilterProxyModel {
         if (ok) fake.navigations.push(token)
         return ok
     }
+    function columns_reveal(token, revision) {
+        note("columns_reveal", [token, revision])
+        return revision !== "" && revision === fake.admittedRevision
+    }
     /// A waiting publication (a function that publishes real rows: reset or
     /// layout). Like the bridge, letting go of the live hold installs it
     /// synchronously, inside hold_live_updates(false).
@@ -237,6 +248,7 @@ SortFilterProxyModel {
     function drop_link_on_row(r) { note("drop_link_on_row", [r, fake.dragHold]); return "" }
     function band_begin(additive) { note("band_begin", [additive]) }
     function band_update(r1, r2, c1, c2, columns) { note("band_update", [r1, r2]) }
+    function band_rows(ranges) { note("band_rows", [ranges]) }
     function drag_count() { return 1 }
     function drag_preview(r, mode) { note("drag_preview", [r, mode]); return "" }
     function drag_drop_on_row(r, mode) { note("drag_drop_on_row", [r, mode]); return "" }

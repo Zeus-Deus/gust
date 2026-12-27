@@ -24,6 +24,7 @@ Item {
     QtObject { id: settingsPanel; property bool open: false }
     QtObject { id: trashPanel; property bool open: false }
     QtObject { id: recentPanel; property bool open: false }
+    QtObject { id: everywherePanel; property bool open: false }
     QtObject { id: connectPanel; property bool open: false }
     QtObject { id: deviceSharing; property bool open: false }
     QtObject {
@@ -111,6 +112,11 @@ Item {
         property var templateMenuModel: null
         property var dirModel: model
         property string alertText: ""
+        property bool quiet: false
+        property bool emptyTouch: false
+        property var pinnedPaths: []
+        function touched() { quiet = false }
+        function wake() { quiet = false }
         property var deleteModel: null
         property string deleteBody: ""
         property var dumps: []

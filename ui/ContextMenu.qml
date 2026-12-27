@@ -48,12 +48,36 @@ Item {
     }
     signal closed()
 
-    readonly property real rowH: Tokens.rowHeight
-    readonly property real sepH: Tokens.spaceSm * 2 + 1
-    readonly property real padY: Tokens.spaceSm
+    readonly property real rowH: Tokens.px(38)
+    readonly property real sepH: Tokens.px(13)
+    readonly property real padY: Tokens.px(7)
+    /// Room before the words: every entry has a place for an icon.
+    readonly property real textX: Tokens.px(7 + 10 + 17 + 10)
+    readonly property real endX: Tokens.px(17)
 
-    TextMetrics { id: labelMetrics; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontBody }
-    TextMetrics { id: hintMetrics; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontSmall }
+    /// Icons by action; an entry's own `icon` comes first.
+    readonly property var icons: ({
+        "new-tab": "plus", "close-tab": "close", split: "split", unsplit: "split", "open-other-pane": "split",
+        "new-folder": "new-folder", "new-file": "documents", "template-menu": "templates", connect: "drive",
+        keys: "keys", palette: "menu", jump: "open", settings: "settings", paste: "paste", "paste-into": "paste",
+        "select-all": "check", undo: "undo", reload: "refresh", "toggle-hidden": "preview",
+        "search-here": "search", grep: "search", search: "search", open: "open", "open-tab": "plus",
+        "open-with": "open", quicklook: "expand", copy: "copy", cut: "cut", rename: "edit", bulk: "edit",
+        duplicate: "copy", "copy-path": "link", "copy-path-folder": "link", "make-link": "link",
+        trash: "trash", "trash-view": "trash", "empty-trash": "trash", "pin-row": "pin", "unpin-row": "pin",
+        "pin-here": "pin", "unpin-here": "pin", "bm-remove": "pin", "bm-open": "open", "bm-open-tab": "plus",
+        "rp-open-tab": "plus", "rp-off": "eject", "dv-open": "open", "dv-eject": "eject", "ph-open": "open",
+        "ph-apps": "app", "ph-eject": "eject", terminal: "terminal", "open-admin": "shield",
+        permissions: "lock", owner: "user", compress: "archive", extract: "archive", run: "play",
+        "device-share-here": "share", "device-share-folder": "share", "device-send": "share",
+        "sort-menu": "sort", "more-menu": "more", "tag-menu": "tag", "tag-clear": "close"
+    })
+    function iconFor(item) { return item.icon || icons[item.action] || (item.action || "").startsWith("custom:") && "play" || "" }
+
+    TextMetrics { id: labelMetrics; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontSmall }
+    TextMetrics { id: hintMetrics; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontCaption }
+    /// The colour the keyboard is on, in a row of tags.
+    property int dot: -1
 
     function isPickable(i) {
         return i >= 0 && i < items.length && !items[i].separator && items[i].enabled !== false
@@ -80,7 +104,7 @@ Item {
         keys.forceActiveFocus()
     }
 
-    function hintFor(item) { return item.children ? "▸" : (item.hint || "") }
+    function hintFor(item) { return item.children ? "    " : (item.hint || "").replace(/^✓ */, "    ") }
 
     function showPage(list, selected) {
         items = list
@@ -93,7 +117,8 @@ Item {
             hintMetrics.text = hintFor(list[i])
             wh = Math.max(wh, hintMetrics.advanceWidth)
         }
-        menu.preferredWidth = Math.ceil(Tokens.rowPaddingX * 2 + wl + (wh > 0 ? Tokens.spaceXxl * 2 + wh : 0))
+        menu.preferredWidth = Math.max(Tokens.px(260), Math.ceil(textX + wl + (wh > 0 ? Tokens.px(24) + wh : 0) + endX))
+        dot = -1
         menu.fullHeight = Math.ceil(h)
         scroller.contentY = 0
         current = selected
@@ -135,6 +160,7 @@ Item {
             if (!it || items[i].separator) continue
             const p = it.mapToItem(null, it.width / 2, it.height / 2)
             out[items[i].label] = [Math.round(p.x), Math.round(p.y)]
+            if (it.tagged) Object.assign(out, it.swatches.points())
         }
         return out
     }
@@ -157,7 +183,8 @@ Item {
     function pick(i) {
         if (!isPickable(i)) return
         if (items[i].children) { enterSubmenu(i); return }
-        const a = items[i].action
+        if (items[i].tags !== undefined && dot < 0) { dot = 0; return }
+        const a = items[i].tags !== undefined ? "tag-" + (dot + 1) : items[i].action
         dispatching = true
         picking = true
         close()
@@ -206,8 +233,13 @@ Item {
             }
             else if (event.key === Qt.Key_Home) { root.current = root.step(-1, 1) }
             else if (event.key === Qt.Key_End) { root.current = root.step(0, -1) }
-            else if (event.key === Qt.Key_Right) { root.enterSubmenu(root.current) }
-            else if (event.key === Qt.Key_Left) { root.leaveSubmenu() }
+            else if (event.key === Qt.Key_Right || event.key === Qt.Key_Left) {
+                const item = root.items[root.current]
+                const by = event.key === Qt.Key_Right ? 1 : -1
+                if (item && item.tags !== undefined) root.dot = Math.max(0, Math.min(6, root.dot + by))
+                else if (by > 0) root.enterSubmenu(root.current)
+                else root.leaveSubmenu()
+            }
             else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
                      || event.key === Qt.Key_Space) { root.pick(root.current) }
             else if (event.key === Qt.Key_Escape || event.key === Qt.Key_Menu
@@ -224,9 +256,9 @@ Item {
         property real preferredWidth: 0
         width: Math.min(preferredWidth, Math.max(0, root.width - 2 * Tokens.spaceSm))
         x: Math.max(Tokens.spaceSm, Math.min(root.lastAt.x, root.width - width - Tokens.spaceSm))
-        color: Tokens.menuBackground
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.border
+        color: Tokens.background
+        border.width: Tokens.borderWidth
+        border.color: Tokens.line
         radius: Tokens.radius
         /// The height every entry needs; `height` is capped to the window.
         property real fullHeight: 0
@@ -251,10 +283,10 @@ Item {
             id: scroller
             objectName: "contextMenuScroller"
             anchors.fill: parent
-            anchors.topMargin: Math.max(1, Tokens.borderWidth)
-            anchors.bottomMargin: Math.max(1, Tokens.borderWidth)
+            anchors.topMargin: Tokens.borderWidth
+            anchors.bottomMargin: Tokens.borderWidth
             contentWidth: width
-            contentHeight: menu.fullHeight - Math.max(1, Tokens.borderWidth) * 2
+            contentHeight: menu.fullHeight - Tokens.borderWidth * 2
             interactive: menu.scrolls
             boundsBehavior: Flickable.StopAtBounds
             clip: menu.scrolls
@@ -262,7 +294,7 @@ Item {
 
         Column {
             id: entries
-            y: root.padY - Math.max(1, Tokens.borderWidth)
+            y: root.padY - Tokens.borderWidth
             width: parent.width
 
             Repeater {
@@ -274,52 +306,71 @@ Item {
                     required property int index
                     width: menu.width
                     height: modelData.separator ? root.sepH : root.rowH
-                    readonly property real textBudget: Math.max(0, width - 2 * Tokens.rowPaddingX
-                                                                - (shortcut.text ? Tokens.spaceSm : 0))
+                    readonly property real textBudget: Math.max(0, width - root.textX - root.endX
+                                                                - (shortcut.text ? Tokens.spaceXl : 0))
+                    readonly property bool lit: index === root.current && root.isPickable(index)
+                    readonly property bool ticked: (modelData.hint || "").startsWith("✓")
+                    readonly property bool tagged: modelData.tags !== undefined
+                    readonly property alias swatches: tagRow
 
                     Rectangle {
                         visible: modelData.separator === true
                         anchors.verticalCenter: parent.verticalCenter
-                        x: Tokens.spaceSm
-                        width: parent.width - Tokens.spaceSm * 2
-                        height: 1
-                        color: Tokens.withAlpha(Tokens.border, 0.6)
+                        x: Tokens.px(13)
+                        width: parent.width - x * 2
+                        height: Tokens.borderWidth
+                        color: Tokens.line
                     }
 
                     Rectangle {
-                        visible: !modelData.separator
+                        visible: !modelData.separator && !entry.tagged
                         anchors.fill: parent
-                        anchors.leftMargin: Math.max(1, Tokens.borderWidth)
-                        anchors.rightMargin: Math.max(1, Tokens.borderWidth)
-                        color: index === root.current && root.isPickable(index)
-                               ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.16))
-                               : "transparent"
-                        // The current entry also gets the list's accent bar:
-                        // a pale fill alone vanished on light themes.
-                        Rectangle {
-                            visible: index === root.current && root.isPickable(index)
-                            width: Math.max(2, Tokens.borderWidth * 2)
-                            height: parent.height
-                            color: Tokens.accent
-                        }
+                        anchors.leftMargin: Tokens.px(7)
+                        anchors.rightMargin: Tokens.px(7)
+                        color: entry.lit ? Tokens.hover : "transparent"
+                        radius: Tokens.radius
+                    }
+                    Glyph {
+                        visible: drawn && !modelData.separator && !entry.tagged
+                        x: Tokens.px(17)
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: { return root.iconFor(modelData) }
+                        size: Tokens.px(17)
+                        color: entryLabel.color
+                    }
+                    TagRow {
+                        id: tagRow
+                        visible: entry.tagged
+                        x: Tokens.px(14)
+                        anchors.verticalCenter: parent.verticalCenter
+                        keys: modelData.tags || ""
+                        current: entry.lit ? root.dot : -1
+                        onToggled: (number) => { root.dot = number - 1; root.pick(index) }
+                    }
+                    Glyph {
+                        visible: entry.ticked || !!modelData.children
+                        anchors.right: parent.right
+                        anchors.rightMargin: root.endX
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: entry.ticked ? "check" : "next"
+                        size: Tokens.px(15)
+                        color: Tokens.foregroundDim
                     }
 
                     Text {
                         id: entryLabel
                         objectName: "menuLabel"
                         textFormat: Text.PlainText
-                        visible: !modelData.separator
+                        visible: !modelData.separator && !entry.tagged
                         anchors.verticalCenter: parent.verticalCenter
-                        x: Tokens.rowPaddingX
+                        x: root.textX
                         width: entry.textBudget - shortcut.width
                         elide: Text.ElideRight
                         text: modelData.label || ""
                         font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                        color: modelData.enabled === false ? Tokens.foregroundDim
-                             : modelData.danger ? Tokens.danger
-                             : index === root.current ? Tokens.foregroundBright
-                             : Tokens.foreground
+                        font.pixelSize: Tokens.fontSmall
+                        opacity: modelData.enabled === false ? 0.33 : 1
+                        color: Tokens.foreground
                     }
                     Text {
                         id: shortcut
@@ -328,21 +379,22 @@ Item {
                         visible: !modelData.separator && text !== ""
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.right: parent.right
-                        anchors.rightMargin: Tokens.rowPaddingX
+                        anchors.rightMargin: root.endX + (entry.ticked && text !== "" ? Tokens.px(22) : 0)
                         // Share a crowded row. A short action or shortcut leaves
                         // its unused space to the other column.
                         width: Math.min(implicitWidth, Math.max(entry.textBudget / 2,
                                                                entry.textBudget - entryLabel.implicitWidth))
                         horizontalAlignment: Text.AlignRight
                         elide: Text.ElideRight
-                        text: modelData.children ? "▸" : (modelData.hint || "")
+                        text: modelData.children || entry.tagged ? "" : (modelData.hint || "").replace(/^✓ */, "")
                         font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontSmall
+                        font.pixelSize: Tokens.fontCaption
+                        font.weight: Font.Medium
                         color: Tokens.foregroundDim
                     }
 
                     MouseArea {
-                        visible: !modelData.separator
+                        visible: !modelData.separator && !entry.tagged
                         anchors.fill: parent
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
                         onClicked: root.pick(index)
@@ -361,7 +413,7 @@ Item {
             anchors.top: parent.top
             x: Tokens.spaceSm
             width: parent.width - Tokens.spaceSm * 2
-            height: Math.max(2, Tokens.borderWidth * 2)
+            height: Tokens.borderWidth * 2
             color: Tokens.accent
         }
         Rectangle {
@@ -369,7 +421,7 @@ Item {
             anchors.bottom: parent.bottom
             x: Tokens.spaceSm
             width: parent.width - Tokens.spaceSm * 2
-            height: Math.max(2, Tokens.borderWidth * 2)
+            height: Tokens.borderWidth * 2
             color: Tokens.accent
         }
     }

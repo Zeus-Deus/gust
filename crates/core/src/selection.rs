@@ -43,6 +43,11 @@ impl Selection {
         self.names.len()
     }
 
+    /// The chosen names, in no particular order.
+    pub fn names(&self) -> impl Iterator<Item = &OsStr> {
+        self.names.iter().map(OsString::as_os_str)
+    }
+
     pub fn contains(&self, name: &OsStr) -> bool {
         self.names.contains(name)
     }

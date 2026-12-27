@@ -1,5 +1,4 @@
-//! Bounded side listings for the Columns view: the parent folder beside the
-//! current one, and a peek into the folder under the cursor.
+//! A bounded listing for Browse: a peek into the folder under the cursor.
 //!
 //! These are glances, not listings: capped in count and time, folders first
 //! then natural order, symlinks never followed. Network mounts go through

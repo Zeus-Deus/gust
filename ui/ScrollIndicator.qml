@@ -16,10 +16,13 @@ Item {
     required property Flickable target
     property real thickness: Math.max(3, Math.round(4 * Tokens.spacingScale))
 
+    /// How far past the view's own edge it stands (the room beside a list).
+    property real beyond: 0
+
     // Keep the indicator slim while allowing a wider pointer target.
     width: Math.max(thickness, Tokens.spaceSm)
     height: target ? target.height : 0
-    x: target ? target.x + target.width - width : 0
+    x: target ? target.x + target.width + beyond - width : 0
     y: target ? target.y : 0
 
     // Only meaningful when there is something to scroll.
@@ -46,7 +49,7 @@ Item {
         anchors.right: parent.right
         width: root.thickness
         height: parent.height
-        color: Tokens.withAlpha(Tokens.foreground, 0.05)
+        color: "transparent"
     }
 
     Rectangle {
@@ -55,8 +58,7 @@ Item {
         width: root.thickness
         color: (pointer.containsMouse && pointer.mouseY >= y && pointer.mouseY < y + height)
                || pointer.dragging
-               ? Tokens.withAlpha(Tokens.accent, 0.8)
-               : Tokens.withAlpha(Tokens.foreground, 0.28)
+               ? Tokens.accent : Tokens.withAlpha(Tokens.foreground, 0.2)
 
         height: {
             if (!root.target || root.target.contentHeight <= 0) return 0

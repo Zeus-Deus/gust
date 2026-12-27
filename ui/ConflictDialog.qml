@@ -20,7 +20,7 @@ Rectangle {
     signal closed()
 
     anchors.fill: parent
-    color: Tokens.withAlpha(Tokens.background, 0.72)
+    color: Tokens.scrim
     visible: false
     z: 100
 
@@ -79,54 +79,58 @@ Rectangle {
         onClicked: root.cancel()
     }
 
-    Rectangle {
+    Sheet {
+        id: card
         anchors.centerIn: parent
-        width: Math.min(parent.width * 0.8, Math.round(460 * Tokens.spacingScale))
-        height: content.implicitHeight + Tokens.spaceXxl * 2
-        color: Tokens.menuBackground
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.border
-        radius: Tokens.radius
-
-        MouseArea { anchors.fill: parent } // swallow clicks
+        width: Math.min(parent.width * 0.94, Tokens.px(640))
+        height: headHeight + content.implicitHeight + Tokens.px(20) + Tokens.px(22)
+        title: root.clash ? qsTr("\u201c%1\u201d already exists").arg(root.clash.name) : ""
+        onDismissed: root.cancel()
 
         Column {
             id: content
-            anchors.centerIn: parent
-            width: parent.width - Tokens.spaceXxl * 2
-            spacing: Tokens.spaceXl
+            x: card.gutter
+            y: Tokens.px(20)
+            width: parent.width - x * 2
+            spacing: Tokens.px(18)
 
-            Text {
-                textFormat: Text.PlainText
+            // Old and new, one under the other: the facts the choice turns on.
+            Column {
                 width: parent.width
-                objectName: "conflictTitle"
-                text: root.clash
-                      ? qsTr("\u201c%1\u201d already exists").arg(root.clash.name)
-                      : ""
-                color: Tokens.foregroundBright
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSubtitle
-                font.bold: true
-                elide: Text.ElideMiddle
-            }
-
-            // Old and new, side by side: the two facts the choice turns on.
-            Grid {
-                columns: 3
-                columnSpacing: Tokens.spaceXl
-                rowSpacing: Tokens.spaceSm
                 Repeater {
                     model: root.clash ? [
-                        qsTr("There now"), root.clash.existingSize, root.clash.existingTime,
-                        root.clash.verb === "move" ? qsTr("Moving in") : qsTr("Copying in"),
-                        root.clash.incomingSize, root.clash.incomingTime
+                        [qsTr("There now"), root.clash.existingSize, root.clash.existingTime],
+                        [root.clash.verb === "move" ? qsTr("Moving in") : qsTr("Copying in"),
+                         root.clash.incomingSize, root.clash.incomingTime]
                     ] : []
-                    Text {
-                        textFormat: Text.PlainText
-                        text: modelData
-                        color: index % 3 === 0 ? Tokens.foregroundDim : Tokens.foreground
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
+                    delegate: Item {
+                        required property var modelData
+                        width: parent.width
+                        height: Tokens.px(42)
+                        Row {
+                            anchors.verticalCenter: parent.verticalCenter
+                            Repeater {
+                                model: modelData
+                                delegate: Text {
+                                    required property var modelData
+                                    required property int index
+                                    textFormat: Text.PlainText
+                                    width: Tokens.px([130, 130, 260][index])
+                                    text: modelData
+                                    color: index === 0 ? Tokens.foregroundDim : Tokens.foreground
+                                    elide: Text.ElideRight
+                                    font.family: Tokens.fontFamily
+                                    font.pixelSize: Tokens.fontSmall
+                                    font.weight: index === 0 ? Font.Normal : Font.Medium
+                                }
+                            }
+                        }
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            width: parent.width
+                            height: Tokens.borderWidth
+                            color: Tokens.line
+                        }
                     }
                 }
             }
@@ -161,24 +165,8 @@ Rectangle {
                 height: allRow.implicitHeight
                 Row {
                     id: allRow
-                    spacing: Tokens.spaceMd
-                    Rectangle {
-                        width: Tokens.fontBody; height: width
-                        anchors.verticalCenter: parent.verticalCenter
-                        radius: Math.max(2, Tokens.radius / 2)
-                        color: root.applyAll ? Tokens.accent : "transparent"
-                        border.width: Math.max(1, Tokens.borderWidth)
-                        border.color: root.applyAll ? Tokens.accent : Tokens.foregroundDim
-                        Text {
-                            textFormat: Text.PlainText
-                            anchors.centerIn: parent
-                            visible: root.applyAll
-                            text: "\u2713"
-                            color: Tokens.background
-                            font.pixelSize: Tokens.fontSmall
-                            font.bold: true
-                        }
-                    }
+                    spacing: Tokens.px(10)
+                    TickBox { anchors.verticalCenter: parent.verticalCenter; on: root.applyAll }
                     Text {
                         textFormat: Text.PlainText
                         text: qsTr("Do this for all %1 clashes").arg(root.remaining)
@@ -197,7 +185,7 @@ Rectangle {
 
             Row {
                 anchors.right: parent.right
-                spacing: Tokens.spaceLg
+                spacing: Tokens.px(8)
 
                 Repeater {
                     model: (root.clash && root.clash.canMerge) ? [
@@ -212,25 +200,18 @@ Rectangle {
                         { id: "replace", label: qsTr("Replace") },
                         { id: "keep-both", label: qsTr("Keep both") }
                     ]
-                    delegate: Rectangle {
+                    delegate: PushButton {
                         id: btn
-                        readonly property bool primary:
-                            modelData.id === ((root.clash && root.clash.canMerge) ? "merge" : "keep-both")
+                        required property var modelData
+                        raised: modelData.id === ((root.clash && root.clash.canMerge) ? "merge" : "keep-both")
                         readonly property bool enabledChoice:
                             modelData.id === "cancel"
                             || (!root.waiting && (modelData.id !== "replace" || (root.clash && root.clash.canReplace)))
                         objectName: "conflict-" + modelData.id
-                        width: lbl.implicitWidth + Tokens.spaceXxl
-                        height: Tokens.controlHeight
-                        radius: Tokens.radius
-                        opacity: enabledChoice ? 1.0 : 0.4
-                        color: activeFocus || hover.containsMouse
-                               ? Tokens.withAlpha(Tokens.accent, 0.2) : "transparent"
-                        border.width: Math.max(1, Tokens.borderWidth)
-                        border.color: activeFocus ? Tokens.accent
-                                      : btn.primary ? Tokens.accent
-                                      : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                        label: modelData.label
+                        available: enabledChoice
                         activeFocusOnTab: enabledChoice
+                        hint: ({ merge: "M", replace: "R", "keep-both": "K", skip: "S", cancel: "Esc" })[modelData.id]
                         function activate() {
                             if (modelData.id === "cancel") root.cancel()
                             else root.pick(modelData.id)
@@ -239,41 +220,12 @@ Rectangle {
                             if (modelData.id === "keep-both") keepButton.target = btn
                             if (modelData.id === "merge") mergeButton.target = btn
                         }
-
-                        Text {
-                            textFormat: Text.PlainText
-                            id: lbl
-                            anchors.centerIn: parent
-                            text: modelData.label
-                            color: btn.primary ? Tokens.foregroundBright : Tokens.foreground
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontBody
-                        }
-                        MouseArea {
-                            id: hover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: btn.enabledChoice
-                            onClicked: btn.activate()
-                        }
+                        onClicked: btn.activate()
                         Keys.onReturnPressed: (event) => { if (!event.isAutoRepeat) btn.activate() }
                         Keys.onEnterPressed: (event) => { if (!event.isAutoRepeat) btn.activate() }
                         Keys.onSpacePressed: (event) => { if (!event.isAutoRepeat) btn.activate() }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: modelData.label
                     }
                 }
-            }
-
-            Text {
-                textFormat: Text.PlainText
-                anchors.right: parent.right
-                text: (root.clash && root.clash.canMerge)
-                      ? qsTr("M merge · R replace · K keep both · S skip · A all · Esc cancel")
-                      : qsTr("R replace · K keep both · S skip · A all · Esc cancel")
-                color: Tokens.foregroundDim
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontCaption
             }
         }
     }

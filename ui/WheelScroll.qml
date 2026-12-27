@@ -15,6 +15,9 @@ WheelHandler {
     // already applied the user's touchpad scroll factor to these deltas.
     readonly property real touchpadScale: 2.5
 
+    /// One notch: three lines, but never past what was on screen (large
+    /// text in a small window).
+    readonly property real notch: Math.min(Tokens.rowHeight * 3, view ? view.height * 0.8 : Infinity)
     property real scrollPosition: 0
     property bool applyingScroll: false
 
@@ -59,7 +62,7 @@ WheelHandler {
         const continuous = event.phase !== Qt.NoScrollPhase
                         || event.angleDelta.y === 0
         const dy = continuous ? event.pixelDelta.y * touchpadScale
-                 : event.angleDelta.y / 120 * Tokens.rowHeight * 3
+                 : event.angleDelta.y / 120 * notch
         if (dy === 0) {
             // Keep subpixel gestures on the pixel path: Qt carries their
             // rounding error into later frames. Cancel pending wheel travel

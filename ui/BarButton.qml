@@ -8,24 +8,31 @@ Rectangle {
     id: root
     /// A Glyph name.
     property string icon: ""
+    property real iconSize: Tokens.iconSize
     /// What the button does, in words: its accessible name and its tip.
     property string label: ""
     property bool showLabel: false
+    /// Shorter words for the button itself, when its name says more.
+    property string caption: label
     /// The key that does the same, shown in the tip ("" for none).
     property string keys: ""
-    /// Chosen state (the current view, an open search).
+    /// Chosen state (an open menu, a switch that is on).
     property bool active: false
+    /// Mark the chosen state as a switch: a line under it, and a warm icon.
+    property bool underlined: false
     property bool available: true
+    property color ink: root.showLabel ? Tokens.foreground : Tokens.foregroundDim
     signal clicked()
 
-    width: Tokens.controlHeight + (showLabel ? caption.implicitWidth + Tokens.spaceLg : 0)
-    height: Tokens.controlHeight
+    readonly property real edge: Tokens.px(10)
+    implicitWidth: showLabel ? edge * 2 + glyph.width + Tokens.px(8) + (words.item ? words.item.implicitWidth : 0)
+                             : Tokens.controlHeight
+    width: implicitWidth
+    implicitHeight: Tokens.controlHeight
+    height: implicitHeight
     radius: Tokens.radius
-    color: root.active ? Tokens.withAlpha(Tokens.accent, 0.22)
-         : hover.hovered && root.available ? Tokens.withAlpha(Tokens.foreground, 0.1)
-         : "transparent"
-    border.width: root.active ? Math.max(1, Tokens.borderWidth) : 0
-    border.color: Tokens.accent
+    color: root.active ? Tokens.pick : hover.hovered && root.available ? Tokens.hover : "transparent"
+    opacity: root.available ? press.pressed ? 0.77 : 1 : 0.33
 
     function dismissTip() {
         tipDelay.stop()
@@ -42,32 +49,43 @@ Rectangle {
         }
     }
 
+    Rectangle {
+        visible: root.active && root.underlined
+        anchors.bottom: parent.bottom
+        width: parent.width
+        height: Tokens.borderWidth * 2
+        color: Tokens.accent
+    }
+
     Glyph {
         id: glyph
-        width: root.showLabel ? Tokens.controlHeight : parent.width
+        x: root.showLabel ? root.edge : Math.round((parent.width - width) / 2)
         anchors.verticalCenter: parent.verticalCenter
         name: root.icon
-        color: !root.available ? Tokens.withAlpha(Tokens.foreground, 0.3)
-             : root.active ? Tokens.foregroundBright : Tokens.foreground
+        size: root.iconSize
+        color: root.active && root.underlined ? Tokens.hot
+             : root.active || hover.hovered && root.available ? Tokens.foreground : root.ink
     }
 
     // The toolbar uses this width to decide which actions fit. It must
     // stay stable even while the parent row is hidden.
     Loader {
-        id: caption
+        id: words
         active: root.showLabel
-        anchors.left: glyph.right
+        x: glyph.x + glyph.width + Tokens.px(8)
         anchors.verticalCenter: parent.verticalCenter
         sourceComponent: Text {
             textFormat: Text.PlainText
-            text: root.label
-            color: glyph.color
+            text: root.caption
+            color: root.active ? Tokens.foreground : root.ink
             font.family: Tokens.fontFamily
             font.pixelSize: Tokens.fontSmall
+            font.weight: Font.Medium
         }
     }
 
     MouseArea {
+        id: press
         anchors.fill: parent
         cursorShape: root.available ? Qt.PointingHandCursor : Qt.ArrowCursor
         onPressed: root.dismissTip()
@@ -100,10 +118,10 @@ Rectangle {
 
         sourceComponent: Rectangle {
             width: tipText.implicitWidth + Tokens.spaceLg * 2
-            height: tipText.implicitHeight + Tokens.spaceSm * 2
-            color: Tokens.menuBackground
-            border.width: Math.max(1, Tokens.borderWidth)
-            border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+            height: tipText.implicitHeight + Tokens.spaceMd * 2
+            color: Tokens.background
+            border.width: Tokens.borderWidth
+            border.color: Tokens.line
             radius: Tokens.radius
             Text {
                 id: tipText
@@ -113,7 +131,7 @@ Rectangle {
                 text: root.keys !== "" ? root.label + "  " + root.keys : root.label
                 color: Tokens.foreground
                 font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSmall
+                font.pixelSize: Tokens.fontCaption
             }
         }
     }

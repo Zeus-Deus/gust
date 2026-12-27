@@ -325,7 +325,7 @@ FocusScope {
     // Scrim: a click outside is Cancel, as in the other cards.
     Rectangle {
         anchors.fill: parent
-        color: Tokens.withAlpha(Tokens.background, 0.72)
+        color: Tokens.scrim
         MouseArea {
             anchors.fill: parent
             onClicked: root.cancel()
@@ -351,20 +351,15 @@ FocusScope {
         text: qsTr("Other users")
     }
 
-    Rectangle {
+    Sheet {
         id: card
         objectName: "permCard"
         anchors.centerIn: parent
-        width: Math.min(parent.width - Tokens.spaceXl * 2,
-                        Math.round(560 * Tokens.spacingScale * Tokens.fontBase / 12))
+        width: Math.min(parent.width - Tokens.spaceXl * 2, Tokens.px(760))
         height: Math.min(parent.height - Tokens.spaceXl * 2,
-                         content.implicitHeight + Tokens.spaceXl + footer.implicitHeight + Tokens.spaceXxl * 2)
-        color: Tokens.menuBackground
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: root.errorText !== "" ? Tokens.danger : Tokens.border
-        radius: Tokens.radius
-
-        MouseArea { anchors.fill: parent } // swallow clicks
+                         headHeight + content.implicitHeight + pad(18) * 2 + footer.implicitHeight + pad(20))
+        title: qsTr("Permissions")
+        onDismissed: root.cancel()
 
         // The choices scroll when the window is small; the buttons below
         // them never do.
@@ -375,8 +370,10 @@ FocusScope {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: footer.top
-            anchors.margins: Tokens.spaceXxl
-            anchors.bottomMargin: Tokens.spaceXl
+            anchors.leftMargin: card.gutter
+            anchors.rightMargin: card.gutter
+            anchors.topMargin: card.pad(18)
+            anchors.bottomMargin: card.pad(18)
             contentWidth: width
             contentHeight: content.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
@@ -389,7 +386,7 @@ FocusScope {
                 id: content
                 objectName: "permContent"
                 width: flick.width
-                spacing: Tokens.spaceXl
+                spacing: Tokens.px(16)
 
                 // Columns as wide as their longest label, until that would
                 // crowd out who the row is for; then they narrow and their
@@ -398,7 +395,7 @@ FocusScope {
                                                           Tokens.controlHeight * 2)
                 readonly property real whoMin: Math.max(widestAudience.advanceWidth + Tokens.spaceMd,
                                                         Math.round(width * 0.3))
-                readonly property real colWidth: Math.max(Math.round(Tokens.fontBody * 1.35) + Tokens.spaceSm * 2,
+                readonly property real colWidth: Math.max(Tokens.px(20) + Tokens.spaceSm * 2,
                                                           Math.min(colIdeal, Math.floor((width - whoMin) / 3)))
                 readonly property real whoWidth: Math.max(0, width - colWidth * 3)
 
@@ -409,7 +406,7 @@ FocusScope {
 
                     FileIcon {
                         id: icon
-                        size: Math.round(Tokens.controlHeight * 1.3)
+                        size: Tokens.px(44)
                         look: Tokens.iconLook(root.kind === "folder" ? "d:" + (root.ready && root.facts.name ? root.facts.name : "")
                                               : "f:" + (root.ready && root.facts.name ? root.facts.name : ""))
                         anchors.verticalCenter: titleColumn.verticalCenter
@@ -421,21 +418,12 @@ FocusScope {
                         Text {
                             textFormat: Text.PlainText
                             width: parent.width
-                            text: qsTr("Permissions")
-                            color: Tokens.foregroundBright
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSubtitle
-                            font.bold: true
-                            objectName: "permissionsTitle"
-                        }
-                        Text {
-                            textFormat: Text.PlainText
-                            width: parent.width
                             text: root.loading ? qsTr("Reading permissions…") : root.context
                             visible: text !== ""
-                            color: Tokens.foregroundDim
+                            color: Tokens.foreground
                             font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
+                            font.pixelSize: Tokens.fontSubtitle
+                            font.weight: Font.DemiBold
                             elide: Text.ElideMiddle
                             objectName: "permissionsContext"
                         }
@@ -507,8 +495,8 @@ FocusScope {
 
                             Rectangle {
                                 width: parent.width
-                                height: Math.max(1, Tokens.borderWidth)
-                                color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                                height: Tokens.borderWidth
+                                color: Tokens.line
                             }
                             Row {
                                 height: Math.max(Tokens.controlHeight * 1.5,
@@ -523,7 +511,7 @@ FocusScope {
                                         width: parent.width - Tokens.spaceMd
                                         text: audienceRow.modelData.title
                                         objectName: "permAudience"
-                                        color: Tokens.foregroundBright
+                                        color: Tokens.foreground
                                         font.family: Tokens.fontFamily
                                         font.pixelSize: Tokens.fontBody
                                         font.bold: true
@@ -559,43 +547,20 @@ FocusScope {
                                             anchors.fill: parent
                                             anchors.margins: Tokens.spaceXs
                                             color: cell.activeFocus
-                                                   ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.14))
-                                                   : cellMouse.containsMouse && root.editable
-                                                     ? Tokens.withAlpha(Tokens.foreground, 0.06) : "transparent"
-                                            border.width: cell.activeFocus ? Math.max(1, Tokens.borderWidth) : 0
+                                                   ? Tokens.pick
+                                                   : cellMouse.containsMouse && root.editable ? Tokens.hover : "transparent"
+                                            border.width: cell.activeFocus ? Tokens.borderWidth : 0
                                             border.color: Tokens.accent
                                             radius: Tokens.radius
                                         }
 
-                                        Rectangle {
+                                        TickBox {
                                             id: box
                                             anchors.centerIn: parent
-                                            width: Math.round(Tokens.fontBody * 1.35)
-                                            height: width
-                                            radius: Tokens.radius
                                             opacity: root.editable || root.busy ? 1.0 : 0.5
-                                            color: cell.value === 2 ? Tokens.accent : Tokens.backgroundDark
-                                            border.width: Math.max(1, Tokens.borderWidth)
-                                            border.color: cell.value === 0 ? Tokens.foregroundDim : Tokens.accent
-
-                                            Text {
-                                                textFormat: Text.PlainText
-                                                anchors.centerIn: parent
-                                                visible: cell.value === 2
-                                                text: "✓"
-                                                color: Tokens.background
-                                                font.family: Tokens.fontFamily
-                                                font.pixelSize: Tokens.fontBody
-                                                font.bold: true
-                                            }
-                                            // Mixed: some items have it, some do not.
-                                            Rectangle {
-                                                anchors.centerIn: parent
-                                                visible: cell.value === 1
-                                                width: Math.round(parent.width * 0.5)
-                                                height: Math.max(2, Math.round(parent.height * 0.14))
-                                                color: Tokens.accent
-                                            }
+                                            on: cell.value === 2
+                                            some: cell.value === 1
+                                            lit: cellMouse.containsMouse && root.editable
                                         }
                                         // A changed cell is marked under its box.
                                         Rectangle {
@@ -604,7 +569,7 @@ FocusScope {
                                             anchors.topMargin: Tokens.spaceXs
                                             visible: cell.moved
                                             width: box.width
-                                            height: Math.max(2, Tokens.borderWidth * 2)
+                                            height: Tokens.borderWidth * 3
                                             color: Tokens.accent
                                         }
 
@@ -639,8 +604,8 @@ FocusScope {
                     }
                     Rectangle {
                         width: parent.width
-                        height: Math.max(1, Tokens.borderWidth)
-                        color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                        height: Tokens.borderWidth
+                        color: Tokens.line
                     }
                 }
 
@@ -648,24 +613,10 @@ FocusScope {
                 Row {
                     visible: root.ready && root.anyMixed
                     spacing: Tokens.spaceMd
-                    Rectangle {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: Math.round(Tokens.fontSmall * 1.2)
-                        height: width
-                        radius: Tokens.radius
-                        color: Tokens.backgroundDark
-                        border.width: Math.max(1, Tokens.borderWidth)
-                        border.color: Tokens.accent
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: Math.round(parent.width * 0.5)
-                            height: Math.max(2, Math.round(parent.height * 0.14))
-                            color: Tokens.accent
-                        }
-                    }
+                    TickBox { anchors.verticalCenter: parent.verticalCenter; some: true }
                     Text {
                         textFormat: Text.PlainText
-                        width: content.width - Tokens.fontSmall * 1.2 - Tokens.spaceMd
+                        width: content.width - Tokens.px(20) - Tokens.spaceMd
                         text: qsTr("Some of the items have this. Left as it is, each item keeps its own.")
                         color: Tokens.foregroundDim
                         font.family: Tokens.fontFamily
@@ -689,9 +640,8 @@ FocusScope {
                         Rectangle {
                             anchors.fill: parent
                             color: explainToggle.activeFocus
-                                   ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.14))
-                                   : explainMouse.containsMouse ? Tokens.withAlpha(Tokens.foreground, 0.06) : "transparent"
-                            border.width: explainToggle.activeFocus ? Math.max(1, Tokens.borderWidth) : 0
+                                   ? Tokens.pick : explainMouse.containsMouse ? Tokens.hover : "transparent"
+                            border.width: explainToggle.activeFocus ? Tokens.borderWidth : 0
                             border.color: Tokens.accent
                             radius: Tokens.radius
                         }
@@ -699,7 +649,7 @@ FocusScope {
                             id: explainLabel
                             textFormat: Text.PlainText
                             anchors.centerIn: parent
-                            text: (root.explaining ? "▾ " : "▸ ") + qsTr("What do these mean?")
+                            text: root.explaining ? qsTr("Hide the explanation") : qsTr("What do these mean?")
                             color: Tokens.foreground
                             font.family: Tokens.fontFamily
                             font.pixelSize: Tokens.fontSmall
@@ -743,7 +693,7 @@ FocusScope {
                                     textFormat: Text.PlainText
                                     width: termMetrics.advanceWidth + Tokens.spaceSm
                                     text: modelData[0]
-                                    color: modelData[1] === "" ? Tokens.foregroundDim : Tokens.foregroundBright
+                                    color: modelData[1] === "" ? Tokens.foregroundDim : Tokens.foreground
                                     font.family: Tokens.fontFamily
                                     font.pixelSize: Tokens.fontSmall
                                     font.bold: modelData[1] !== ""
@@ -778,8 +728,8 @@ FocusScope {
                     height: noticeColumn.implicitHeight + Tokens.spaceLg * 2
                     color: Tokens.backgroundDark
                     radius: Tokens.radius
-                    border.width: Math.max(1, Tokens.borderWidth)
-                    border.color: root.errorText !== "" ? Tokens.danger : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                    border.width: Tokens.borderWidth
+                    border.color: root.errorText !== "" ? Tokens.danger : Tokens.line
                     Column {
                         id: noticeColumn
                         anchors.left: parent.left
@@ -795,7 +745,7 @@ FocusScope {
                                 required property var modelData
                                 spacing: Tokens.spaceMd
                                 Rectangle {
-                                    width: Math.max(2, Tokens.borderWidth * 2)
+                                    width: Tokens.borderWidth * 3
                                     height: noticeText.height
                                     color: modelData.tone === "danger" ? Tokens.danger
                                            : modelData.tone === "warn" ? Tokens.warn : "transparent"
@@ -803,7 +753,7 @@ FocusScope {
                                 Text {
                                     id: noticeText
                                     textFormat: Text.PlainText
-                                    width: noticeColumn.width - Math.max(2, Tokens.borderWidth * 2) - Tokens.spaceMd
+                                    width: noticeColumn.width - Tokens.borderWidth * 3 - Tokens.spaceMd
                                     text: modelData.text
                                     color: modelData.tone === "danger" ? Tokens.danger : Tokens.foreground
                                     font.family: Tokens.fontFamily
@@ -821,7 +771,7 @@ FocusScope {
         // In the card's margin, clear of the Run column.
         ScrollIndicator {
             target: flick
-            x: flick.x + flick.width + Math.round((Tokens.spaceXxl - thickness) / 2)
+            x: flick.x + flick.width + Math.round((card.gutter - thickness) / 2)
         }
 
         Column {
@@ -829,14 +779,10 @@ FocusScope {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.margins: Tokens.spaceXxl
-            spacing: Tokens.spaceXl
-
-            Rectangle {
-                width: parent.width
-                height: Math.max(1, Tokens.borderWidth)
-                color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
-            }
+            anchors.leftMargin: card.gutter
+            anchors.rightMargin: card.gutter
+            anchors.bottomMargin: card.pad(20)
+            spacing: card.pad(16)
 
             // Status, then Cancel and Apply changes.
             Item {
@@ -864,98 +810,39 @@ FocusScope {
                     anchors.right: parent.right
                     spacing: Tokens.spaceLg
 
-                    Rectangle {
+                    PushButton {
                         id: cancelButton
-                        width: cancelLabel.implicitWidth + Tokens.spaceXxl
-                        height: Tokens.controlHeight
-                        color: activeFocus ? Tokens.withAlpha(Tokens.foreground, 0.14)
-                               : cancelMouse.containsMouse ? Tokens.backgroundLighter : "transparent"
-                        border.width: Math.max(1, Tokens.borderWidth)
-                        border.color: activeFocus ? Tokens.accent : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
-                        radius: Tokens.radius
                         activeFocusOnTab: true
                         objectName: "permCancel"
-                        opacity: root.busy ? 0.4 : 1.0
-                        Text {
-                            id: cancelLabel
-                            textFormat: Text.PlainText
-                            anchors.centerIn: parent
-                            // Nothing to cancel when nothing can change.
-                            text: root.loading || (root.ready && root.facts.owned > 0) ? qsTr("Cancel") : qsTr("Close")
-                            color: Tokens.foreground
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontBody
-                        }
-                        MouseArea {
-                            id: cancelMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            onClicked: root.cancel()
-                        }
+                        available: !root.busy
+                        // Nothing to cancel when nothing can change.
+                        label: root.loading || (root.ready && root.facts.owned > 0) ? qsTr("Cancel") : qsTr("Close")
+                        onClicked: root.cancel()
                         Keys.onPressed: (event) => {
                             if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                                 root.cancel()
                                 event.accepted = true
                             }
                         }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: cancelLabel.text
                     }
-
-                    Rectangle {
+                    PushButton {
                         id: applyButton
                         visible: root.ready && root.facts.owned > 0
                         enabled: root.editable && root.changed
-                        width: applyLabel.implicitWidth + Tokens.spaceXxl
-                        height: Tokens.controlHeight
-                        color: activeFocus ? Tokens.withAlpha(Tokens.accent, 0.2)
-                               : applyMouse.containsMouse ? Tokens.withAlpha(Tokens.accent, 0.22)
-                               : "transparent"
-                        border.width: Math.max(1, Tokens.borderWidth)
-                        border.color: activeFocus ? Tokens.foregroundBright : Tokens.accent
-                        radius: Tokens.radius
-                        opacity: enabled ? 1.0 : 0.4
+                        available: enabled
+                        raised: true
                         activeFocusOnTab: true
                         objectName: "permApply"
-                        Text {
-                            id: applyLabel
-                            textFormat: Text.PlainText
-                            anchors.centerIn: parent
-                            text: qsTr("Apply changes")
-                            color: Tokens.foregroundBright
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontBody
-                            font.bold: true
-                        }
-                        MouseArea {
-                            id: applyMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            onClicked: root.apply()
-                        }
+                        label: qsTr("Apply changes")
+                        onClicked: root.apply()
                         Keys.onPressed: (event) => {
                             if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                                 root.apply()
                                 event.accepted = true
                             }
                         }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("Apply changes")
                     }
                 }
-            }
-
-            Text {
-                textFormat: Text.PlainText
-                width: parent.width
-                horizontalAlignment: Text.AlignRight
-                // A short window keeps its room for the choices themselves.
-                visible: root.editable && root.height >= Tokens.controlHeight * 10
-                elide: Text.ElideLeft
-                text: qsTr("Space switch · arrows move · Enter apply · Esc cancel")
-                color: Tokens.foregroundDim
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontCaption
             }
         }
     }

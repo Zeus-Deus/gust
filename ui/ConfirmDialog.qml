@@ -21,7 +21,7 @@ Rectangle {
     signal closed()
 
     anchors.fill: parent
-    color: Tokens.withAlpha(Tokens.background, 0.72)
+    color: Tokens.scrim
     visible: false
     z: 100
 
@@ -51,114 +51,79 @@ Rectangle {
         onClicked: { root.rejected(); root.close() }
     }
 
-    Rectangle {
+    Sheet {
         anchors.centerIn: parent
-        width: Math.min(parent.width * 0.7, Math.round(420 * Tokens.spacingScale))
-        height: content.implicitHeight + Tokens.spaceXxl * 2
-        color: Tokens.menuBackground
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: root.dangerous ? Tokens.danger : Tokens.border
-        radius: Tokens.radius
-
-        MouseArea { anchors.fill: parent } // swallow clicks
+        width: Math.min(parent.width * 0.9, Tokens.px(560))
+        height: Math.min(parent.height * 0.92, headHeight + content.implicitHeight + Tokens.px(20) + Tokens.px(22))
+        title: root.title
+        onDismissed: { root.rejected(); root.close() }
 
         Column {
             id: content
-            anchors.centerIn: parent
-            width: parent.width - Tokens.spaceXxl * 2
-            spacing: Tokens.spaceXl
+            x: Tokens.px(22)
+            y: Tokens.px(20)
+            width: parent.width - x * 2
+            spacing: Tokens.px(22)
 
+            // The whole question, where the heading had no room for it.
             Text {
                 textFormat: Text.PlainText
                 width: parent.width
+                visible: titleMetrics.advanceWidth > parent.width - Tokens.px(60)
                 text: root.title
-                color: root.dangerous ? Tokens.danger : Tokens.foregroundBright
+                color: Tokens.foreground
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontSubtitle
-                font.bold: true
+                font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
                 objectName: "confirmTitle"
+                TextMetrics {
+                    id: titleMetrics
+                    font.family: Tokens.fontFamily
+                    font.pixelSize: Tokens.fontTitle
+                    font.weight: Font.DemiBold
+                    text: root.title
+                }
             }
-
             Text {
                 textFormat: Text.PlainText
                 width: parent.width
+                visible: text !== ""
                 text: root.body
                 color: Tokens.foreground
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontBody
+                lineHeight: 1.15
                 wrapMode: Text.Wrap
                 objectName: "confirmBody"
             }
 
             Row {
                 anchors.right: parent.right
-                spacing: Tokens.spaceLg
+                spacing: Tokens.px(10)
 
-                Rectangle {
+                PushButton {
                     id: cancelButton
-                    width: cancelLabel.implicitWidth + Tokens.spaceXxl
-                    height: Tokens.controlHeight
-                    color: activeFocus ? Tokens.withAlpha(Tokens.foreground, 0.14) : "transparent"
-                    border.width: Math.max(1, Tokens.borderWidth)
-                    border.color: activeFocus ? Tokens.accent
-                                              : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
-                    radius: Tokens.radius
+                    objectName: "cancelButton"
+                    label: "Cancel"
                     focus: root.dangerous || root.preferCancel
                     activeFocusOnTab: true
-                    objectName: "cancelButton"
-
-                    Text {
-                        textFormat: Text.PlainText
-                        id: cancelLabel
-                        anchors.centerIn: parent
-                        text: "Cancel"
-                        color: Tokens.foreground
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: { root.rejected(); root.close() }
-                    }
+                    onClicked: { root.rejected(); root.close() }
                     Keys.onReturnPressed: (event) => { if (!event.isAutoRepeat) { root.rejected(); root.close() } }
                     Keys.onEnterPressed: (event) => { if (!event.isAutoRepeat) { root.rejected(); root.close() } }
                     Keys.onSpacePressed: (event) => { if (!event.isAutoRepeat) { root.rejected(); root.close() } }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: "Cancel"
                 }
-
-                Rectangle {
+                PushButton {
                     id: confirmButton
-                    width: confirmLabel.implicitWidth + Tokens.spaceXxl
-                    height: Tokens.controlHeight
-                    color: activeFocus
-                           ? Tokens.withAlpha(root.dangerous ? Tokens.danger : Tokens.accent, 0.2)
-                           : "transparent"
-                    border.width: Math.max(1, Tokens.borderWidth)
-                    border.color: root.dangerous ? Tokens.danger : Tokens.accent
-                    radius: Tokens.radius
-                    activeFocusOnTab: true
                     objectName: "confirmButton"
-
-                    Text {
-                        textFormat: Text.PlainText
-                        id: confirmLabel
-                        anchors.centerIn: parent
-                        text: root.confirmText
-                        color: root.dangerous ? Tokens.danger : Tokens.foregroundBright
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: { root.accepted(); root.close() }
-                    }
+                    raised: true
+                    danger: root.dangerous
+                    label: root.confirmText
+                    activeFocusOnTab: true
+                    onClicked: { root.accepted(); root.close() }
                     Keys.onReturnPressed: (event) => { if (!event.isAutoRepeat) { root.accepted(); root.close() } }
                     Keys.onEnterPressed: (event) => { if (!event.isAutoRepeat) { root.accepted(); root.close() } }
                     Keys.onSpacePressed: (event) => { if (!event.isAutoRepeat) { root.accepted(); root.close() } }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: root.confirmText
                 }
             }
         }

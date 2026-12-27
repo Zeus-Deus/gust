@@ -81,16 +81,20 @@ Rectangle {
         return Math.floor((Date.now() - root.stoppingSince) / 1000)
     }
 
-    visible: height > 0
+    // At once, so a hint shown as the card opens is there to read.
+    visible: height > 0 || active || stopHintInCard
     Behavior on height {
         enabled: !root.stopHintInCard
         NumberAnimation { duration: Tokens.animFast }
     }
 
-    color: Tokens.menuBackground
-    border.color: Tokens.border
-    border.width: Tokens.borderWidth
+    color: Tokens.backgroundDark
     clip: true
+    Rectangle {
+        width: parent.width
+        height: Tokens.borderWidth
+        color: Tokens.line
+    }
 
     /// The job's state in words, as a BINDING for the same reason as
     /// stateColour: a function call would freeze at the first state.
@@ -119,7 +123,7 @@ Rectangle {
     /// or was cancelled kept the colour it had when the drawer appeared.
     readonly property color stateColour: {
         if (!root.active)
-            return Tokens.muted
+            return Tokens.foregroundDim
         if (root.job.stopping || root.job.paused)
             return Tokens.warn
         switch (root.job.state) {
@@ -134,14 +138,14 @@ Rectangle {
 
     // One line of facts and a bar. The height follows the content, so a
     // larger font or spacing scale can never clip the detail line.
-    height: active || stopHintInCard ? body.implicitHeight + Tokens.spaceMd * 2 : 0
+    height: active || stopHintInCard ? body.implicitHeight + Tokens.px(10) + Tokens.px(14) : 0
 
     Column {
         id: body
-        x: Tokens.spaceMd
-        y: Tokens.spaceMd
-        width: parent.width - Tokens.spaceMd * 2
-        spacing: Tokens.spaceSm
+        x: Tokens.px(22)
+        y: Tokens.px(10)
+        width: parent.width - x * 2
+        spacing: Tokens.px(8)
 
         Item {
             width: parent.width
@@ -156,7 +160,7 @@ Rectangle {
                 color: root.stateColour
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontSmall
-                font.bold: true
+                font.weight: Font.DemiBold
                 width: {
                     const base = Math.round(96 * Tokens.spacingScale)
                     if (root.writingToDisk && !root.stopping)
@@ -223,84 +227,43 @@ Rectangle {
                         parts.push(root.job.refused + qsTr(" could not be handled"))
                     return parts.join("  ·  ")
                 }
-                color: Tokens.muted
+                color: Tokens.foregroundDim
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontSmall
             }
 
             // Pause holds the copy between blocks; nothing is undone, and
             // Cancel still works while paused.
-            Rectangle {
+            PushButton {
                 id: pauseButton
                 objectName: "jobPause"
                 anchors.right: cancelButton.left
-                anchors.rightMargin: Tokens.spaceMd
+                anchors.rightMargin: Tokens.px(6)
                 anchors.verticalCenter: parent.verticalCenter
-                width: pauseText.implicitWidth + Tokens.spaceXxl
-                height: Tokens.controlHeight
                 visible: cancelButton.visible
-                color: pauseArea.containsMouse ? Tokens.withAlpha(Tokens.accent, 0.18) : "transparent"
-                border.color: pauseArea.containsMouse ? Tokens.accent : Tokens.border
-                border.width: Math.max(1, Tokens.borderWidth)
-                radius: Tokens.radius
-                Text {
-                    textFormat: Text.PlainText
-                    id: pauseText
-                    anchors.centerIn: parent
-                    text: root.paused ? qsTr("Resume") : qsTr("Pause")
-                    color: Tokens.foreground
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontSmall
-                }
-                MouseArea {
-                    id: pauseArea
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: root.paused ? root.requestResume() : root.requestPause()
-                }
-                Accessible.role: Accessible.Button
-                Accessible.name: root.paused ? qsTr("Resume") : qsTr("Pause")
+                icon: root.paused ? "play" : "pause"
+                label: root.paused ? qsTr("Resume") : qsTr("Pause")
+                onClicked: root.paused ? root.requestResume() : root.requestPause()
             }
-
-            Rectangle {
+            PushButton {
                 id: cancelButton
                 objectName: "jobCancel"
                 anchors.right: parent.right
-                anchors.rightMargin: Tokens.spaceSm
+                anchors.rightMargin: -Tokens.px(8)
                 anchors.verticalCenter: parent.verticalCenter
-                width: cancelText.implicitWidth + Tokens.spaceXxl
-                height: Tokens.controlHeight
                 visible: root.active && root.job.state === "Running" && !root.job.stopping
-                color: cancelArea.containsMouse ? Tokens.danger : "transparent"
-                border.color: cancelArea.containsMouse ? Tokens.danger : Tokens.border
-                border.width: Math.max(1, Tokens.borderWidth)
-                radius: Tokens.radius
-                Text {
-                    textFormat: Text.PlainText
-                    id: cancelText
-                    anchors.centerIn: parent
-                    text: qsTr("Cancel")
-                    color: cancelArea.containsMouse ? Tokens.selectedText : Tokens.foreground
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontSmall
-                }
-                MouseArea {
-                    id: cancelArea
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: root.requestCancel()
-                }
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Cancel")
+                icon: "close"
+                label: qsTr("Cancel")
+                onClicked: root.requestCancel()
             }
         }
 
         // Progress track. An unknown total shows no fake percentage.
         Rectangle {
             width: parent.width
-            height: Math.max(3, Math.round(4 * Tokens.spacingScale))
+            height: Tokens.px(5)
             opacity: root.writingToDisk ? 0 : 1
-            color: Tokens.backgroundDark
+            color: Tokens.line
             radius: Tokens.radius
 
             Rectangle {

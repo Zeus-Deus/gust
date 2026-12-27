@@ -44,15 +44,15 @@ Rectangle {
         return { name: [Math.round(n.x), Math.round(n.y)], filter: [Math.round(f.x), Math.round(f.y)] }
     }
 
-    height: shown ? Math.round(Tokens.controlHeight * 1.5) : 0
+    height: shown ? Tokens.px(59) : 0
     visible: shown
-    color: Tokens.barBackground
+    color: Tokens.backgroundDark
 
     Rectangle {
         anchors.top: parent.top
         width: parent.width
         height: Tokens.borderWidth
-        color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        color: Tokens.line
     }
 
     Text {
@@ -77,10 +77,14 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         height: Tokens.controlHeight
         radius: Tokens.radius
-        color: Tokens.background
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: nameField.activeFocus ? Tokens.accent
-                                            : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        color: Tokens.hover
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: Tokens.borderWidth * 2
+            visible: nameField.activeFocus
+            color: Tokens.accent
+        }
         TextInput {
             id: nameField
             objectName: "chooserName"
@@ -146,10 +150,9 @@ Rectangle {
                             Math.round(root.width * 0.4))
             height: Tokens.controlHeight
             radius: Tokens.radius
-            color: activeFocus ? Tokens.withAlpha(Tokens.foreground, 0.14)
-                               : filterHover.hovered ? Tokens.withAlpha(Tokens.foreground, 0.08) : "transparent"
-            border.width: Math.max(1, Tokens.borderWidth)
-            border.color: activeFocus ? Tokens.accent : Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+            color: filterHover.hovered ? Tokens.line : Tokens.hover
+            border.width: activeFocus ? Tokens.borderWidth * 2 : 0
+            border.color: Tokens.hot
             activeFocusOnTab: true
             HoverHandler { id: filterHover }
             Text {

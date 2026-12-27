@@ -41,7 +41,7 @@ QtObject {
         const cur = v.currentIndex
         const it = cur >= 0 ? v.itemAtIndex(cur) : null
         const onScreen = it && it.y < top + v.height && it.y + it.height > top
-        const first = v.indexAt(v.contentX, top)
+        const first = v.firstRow ? v.firstRow() : v.indexAt(v.contentX, top)
         const ti = first >= 0 ? v.itemAtIndex(first) : null
         return {
             model: v.model,

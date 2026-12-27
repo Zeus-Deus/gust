@@ -16,47 +16,8 @@ import shutil
 import subprocess
 import sys
 
-
-TOKENS = """pragma Singleton
-import QtQuick
-QtObject {
-    readonly property color background: "#101010"
-    readonly property color backgroundDark: "#0a0a0a"
-    readonly property color backgroundLighter: "#202020"
-    readonly property color menuBackground: "#111111"
-    readonly property color foreground: "#eeeeee"
-    readonly property color foregroundDim: "#999999"
-    readonly property color foregroundBright: "#ffffff"
-    readonly property color border: "#666666"
-    readonly property color accent: "#ccaa55"
-    readonly property color warn: "#ddaa33"
-    readonly property color danger: "#ff6666"
-    readonly property color selectedBackground: "#444444"
-    readonly property real selectedAlpha: 0.2
-    readonly property real borderAlpha: 1
-    readonly property int borderWidth: 1
-    readonly property int radius: 0
-    // Writable, and derived as in ui/Tokens.qml, so a test can zoom and
-    // change density the way Ctrl+= and Settings do.
-    property real fontBase: 12
-    property real spacingScale: 1
-    readonly property real fontCaption: Math.round(fontBase * 0.84)
-    readonly property real fontSmall: Math.round(fontBase * 0.92)
-    readonly property real fontBody: fontBase
-    readonly property real fontSubtitle: Math.round(fontBase * 1.083)
-    readonly property string fontFamily: "monospace"
-    readonly property real spaceXs: Math.round(3 * spacingScale)
-    readonly property real spaceSm: Math.round(4 * spacingScale)
-    readonly property real spaceMd: Math.round(6 * spacingScale)
-    readonly property real spaceLg: Math.round(8 * spacingScale)
-    readonly property real spaceXl: Math.round(10 * spacingScale)
-    readonly property real spaceXxl: Math.round(14 * spacingScale)
-    readonly property real rowHeight: Math.round(26 * spacingScale * (fontBase / 12))
-    readonly property real controlHeight: Math.round(28 * spacingScale * (fontBase / 12))
-    function iconLook(k) { return k }
-    function withAlpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
-}
-"""
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+import qml_module  # noqa: E402
 
 FILE_ICON = """import QtQuick
 Item { property string look: ""; property real size: 32; width: size; height: size }
@@ -82,8 +43,7 @@ def main():
     (output / "FileIcon.qml").write_text(FILE_ICON)
     module = output / "com/gust/app"
     module.mkdir(parents=True)
-    (module / "qmldir").write_text("module com.gust.app\nsingleton Tokens 1.0 Tokens.qml\n")
-    (module / "Tokens.qml").write_text(TOKENS)
+    qml_module.install(module, source)
 
     for directory in ["home", "runtime", "tmp"]:
         (output / directory).mkdir(mode=0o700)

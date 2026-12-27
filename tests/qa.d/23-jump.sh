@@ -23,7 +23,7 @@ wait_location "$deep" 10 >/dev/null
 expect_location "Enter lands in it" "$deep"
 
 ctrl l; sleep 1.0; typ "albums"; sleep 1.0
-expect_contains "a bookmark is offered too" "d['paletteResults'][0]" "Music/albums"
+expect_contains "a bookmark is offered too" "d['paletteResults'][0]" "albums"
 key Escape
 
 say "23b · Tab completes a typed path"

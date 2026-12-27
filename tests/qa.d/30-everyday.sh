@@ -60,6 +60,7 @@ if id -Gn | tr ' ' '\n' | grep -qx wheel; then
   if [[ "$MOUSE_OK" == 1 ]]; then
     wclick right "$(pt_of rowPoints o1.txt)"; sleep 0.6
     expect "a right-click inside the selection opens the menu" "d['menuOpen']" "True"
+    wclick left "$(pt_of menuPoints More)"; sleep 0.8
     wclick left "$(pt_of menuPoints 'Owner…')"; sleep 0.8
   else
     bad "no pointer injection: the Owner menu click did NOT run"; palette_run "Owner"
@@ -121,7 +122,7 @@ fi
 say "30d · Pause and Resume a running copy from the transfer card"
 # Enough small files that a person can reach Pause: batched flushing (D66)
 # copies 2000 of them on a local disk before the card is drawn.
-N30D=10000
+N30D=40000
 d30d="/var/tmp/gust-qa-pause"; rm -rf "$d30d"; mkdir -p "$d30d/src" "$d30d/dest"
 python3 -c "
 import os
@@ -200,7 +201,7 @@ if [[ "$MOUSE_OK" == 1 ]]; then
   # Arrow keys reach the list again after clicking a sidebar place.
   wclick left "$(pt_of placePoints Documents)"; sleep 0.8
   wait_location "$FIXTURE/Documents" 10 >/dev/null
-  key Down; key Down
+  key Down; key Down; key Down
   expect "after a sidebar click, arrows move the list cursor" "d['model']['cursor']" "2"
   # Clicking the folder already shown does not reload it.
   g1="$(state "d['model']['generation']")"
@@ -218,7 +219,7 @@ rm -f "$FIXTURE/.local/state/gust/tabs.toml"
 stop_gust; start_gust "$FIXTURE"
 wait_for "d['model']['settled']" "True" 20 >/dev/null
 ctrl comma; wait_for "d['settingsOpen']" "True" 8 >/dev/null
-key Down; key Down; key Down; key Down; key Right; sleep 0.6
+for _ in 1 2 3 4 5 6; do key Down; done; key Right; sleep 0.6
 expect "When Gust opens: Last time's tabs" "str(d['settings'].get('restore_tabs'))" "True"
 shot 30g-settings
 key Escape; sleep 0.4
@@ -241,7 +242,7 @@ m="$(stat -c %a "$FIXTURE/.local/state/gust/tabs.toml" 2>/dev/null)"
 shot 30g-restored-tabs
 ctrl w; sleep 0.6
 ctrl comma; wait_for "d['settingsOpen']" "True" 8 >/dev/null
-key Down; key Down; key Down; key Down; key Left; sleep 0.6
+for _ in 1 2 3 4 5 6; do key Down; done; key Left; sleep 0.6
 expect "When Gust opens: back to One new tab" "str(d['settings'].get('restore_tabs'))" "False"
 key Escape
 stop_gust; rm -f "$FIXTURE/.local/state/gust/tabs.toml"; start_gust "$FIXTURE"

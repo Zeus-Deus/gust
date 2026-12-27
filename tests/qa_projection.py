@@ -210,7 +210,15 @@ def run_native_cpu_control(api, app, observer, observe):
     api.shot("projection-cpu-control-complete")
 
 
+def leave_browse(api, label):
+    """Rows and Grid are chosen beside Browse, which only F4 closes."""
+    if label in ("View: Rows", "View: Grid") and api.state().get("view") == "columns":
+        api.run(["wtype", "-k", "F4"])
+        api.wait(lambda: api.state().get("view") != "columns", "Browse closes for " + label)
+
+
 def palette_command(api, text, label, after=()):
+    leave_browse(api, label)
     for _ in range(8):
         api.run(["wtype", ":"])
         time.sleep(.1)
@@ -271,7 +279,7 @@ def resources(pid):
 def context_menu_journey(api, palette_action, idle, observe):
     """One actual right click must select its row and open its own menu."""
     target = api.names[min(2, len(api.names) - 1)]
-    for label, mode in (("View: Rows", "rows"), ("View: Grid", "grid"), ("View: Columns", "columns")):
+    for label, mode in (("View: Rows", "rows"), ("View: Grid", "grid"), ("View: Browse", "columns")):
         palette_action(label)
         api.wait(lambda: api.state().get("view") == mode and idle(), "context test view: " + mode)
         api.key("Home")
@@ -1056,6 +1064,7 @@ def run_journey(api, app):
         return current
 
     def palette_action(label):
+        leave_browse(api, label)
         for _ in range(8):
             api.run(["wtype", ":"])
             time.sleep(.2)
@@ -1218,7 +1227,7 @@ def run_journey(api, app):
               "live reset preserves the visible cursor pixel offset")
     api.shot("projection-live")
 
-    for label, mode in (("View: Grid", "grid"), ("View: Columns", "columns"), ("View: Rows", "rows")):
+    for label, mode in (("View: Grid", "grid"), ("View: Browse", "columns"), ("View: Rows", "rows")):
         palette_action(label)
         api.wait(lambda: api.state().get("view") == mode and idle(), "published rows shown in " + mode)
         observe("view-" + mode)
@@ -1235,7 +1244,7 @@ def run_journey(api, app):
     api.wait(lambda: idle() and api.state()["model"].get("count") == len(api.names) + 2,
              "owned byte-name directory appears through live publication", 45)
     api.key("Home")
-    palette_action("View: Columns")
+    palette_action("View: Browse")
     api.wait(lambda: api.state().get("view") == "columns" and idle(), "Columns view opens for byte-token preview")
 
     def byte_preview_ready():

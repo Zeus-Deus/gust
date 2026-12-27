@@ -48,6 +48,9 @@ TestCase {
         function saveSession() { sessionSaves += 1; sessionDirty = false; return "" }
         function applySettings() { settingsApplied += 1 }
         function applyRememberedView() { rememberedViews += 1 }
+        property string defaultView: "grid"
+        property var adopted: []
+        function adoptView(view) { adopted.push(view) }
         // Main.qml's own capture in Component.onCompleted.
         function launch() {
             @CAPTURE_LAUNCH@
@@ -63,7 +66,7 @@ TestCase {
         dirModel.reloads = 0; dirModel.hiddenToggles = 0
         tabList.count = 1
         win.prefsStarted = false; win.viewMode = "rows"; win.defaultShowHidden = false; win.hasSession = false
-        win.restores = 0; win.rememberedViews = 0; win.settingsApplied = 0
+        win.restores = 0; win.rememberedViews = 0; win.settingsApplied = 0; win.adopted = []
         win.sessionDirty = false; win.sessionSaveError = ""; win.sessionSaves = 0
         win.launch()
     }
@@ -99,6 +102,18 @@ TestCase {
         win.hasSession = true
         win.startWithPrefs(true)
         compare(dirModel.reloads, 0)
+    }
+
+    function test_the_default_view_is_for_new_windows_not_restored_tabs() {
+        win.defaultView = "rows"
+        win.startWithPrefs(true)
+        compare(win.adopted, ["rows"])
+        compare(win.rememberedViews, 1, "a folder's own view still has the last word")
+        init()
+        win.hasSession = true
+        win.startWithPrefs(true)
+        compare(win.adopted, [], "restored tabs keep the view they had")
+        win.defaultView = "grid"
     }
 
     function test_later_preference_updates_never_relist() {

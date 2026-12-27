@@ -269,6 +269,67 @@ pub struct Frame {
     pub publication: Publication,
     pub marks_revision: u64,
     pub validated_thumbnail_count: usize,
+    pub shape: Shape,
+}
+/// What the visible rows are, for a view that lays kinds out differently
+/// (DESIGN §6.29). Read off the finished order, so it holds for any sort.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shape {
+    /// Folders before the first file, or -1 when folders and files mix.
+    pub lead_dirs: i32,
+    /// Every file is a picture, and there are enough of them for a mosaic.
+    pub pictures: bool,
+}
+impl Shape {
+    /// Fewer pictures than this read better as ordinary tiles.
+    const MOSAIC_MIN: usize = 3;
+    /// Whether files of these thumbnail types make a mosaic.
+    pub fn is_mosaic(files: impl Iterator<Item = Option<&'static str>>) -> bool {
+        let mut count = 0;
+        for mime in files {
+            if !mime.is_some_and(|m| m.starts_with("image/")) {
+                return false;
+            }
+            count += 1;
+        }
+        count >= Self::MOSAIC_MIN
+    }
+    pub fn size_for(pictures: bool) -> gust_thumbs::ThumbSize {
+        if pictures {
+            gust_thumbs::ThumbSize::XLarge
+        } else {
+            gust_thumbs::ThumbSize::Normal
+        }
+    }
+    fn of(
+        entries: &Entries,
+        visible: &[usize],
+        cancel: &impl Cancellation,
+    ) -> Result<Self, projection::ProjectionError> {
+        let (mut dirs, mut mixed, mut files, mut pictures) = (0, false, 0, true);
+        for (row, &i) in visible.iter().enumerate() {
+            if row % 128 == 0 && cancel.checkpoint() {
+                return Err(projection::ProjectionError::Cancelled);
+            }
+            let entry = &entries.raw[i];
+            if entry.kind == gust_core::entry::EntryKind::Dir {
+                mixed |= files > 0;
+                dirs += 1;
+            } else {
+                files += 1;
+                pictures = pictures
+                    && gust_core::mime::thumbnail_mime(&entry.name)
+                        .is_some_and(|m| m.starts_with("image/"));
+            }
+        }
+        Ok(Self {
+            lead_dirs: if mixed { -1 } else { dirs },
+            pictures: pictures && !mixed && files >= Self::MOSAIC_MIN,
+        })
+    }
+    pub fn thumbnail_size(self) -> gust_thumbs::ThumbSize {
+        Self::size_for(self.pictures)
+    }
 }
 impl Frame {
     pub fn empty(key: LocationKey) -> Arc<Self> {
@@ -303,6 +364,7 @@ impl Frame {
             publication: Publication::Rows,
             marks_revision: 0,
             validated_thumbnail_count: 0,
+            shape: Shape::default(),
         })
     }
 }
@@ -332,7 +394,9 @@ pub enum Gesture {
         base: Arc<BandBase>,
         all: Arc<Entries>,
         visible: Arc<Vec<usize>>,
-        rectangle: BandRect,
+        /// The parts of the rows the band covers: one for a plain grid, one
+        /// per line or tile for a view whose tiles differ in size.
+        rectangles: Vec<BandRect>,
     },
 }
 #[derive(Clone)]
@@ -368,6 +432,7 @@ pub struct Load {
     pub reuse: bool,
     pub live: bool,
     pub thumbnail_names: Vec<OsString>,
+    pub thumbnail_size: gust_thumbs::ThumbSize,
 }
 #[derive(Default)]
 pub struct Metrics {
@@ -1329,10 +1394,9 @@ impl Pane {
                     if cancel.is_cancelled() {
                         break;
                     }
-                    if let Some(thumbnail) = gust_thumbs::render::cached_thumbnail(
-                        &root.join(name),
-                        gust_thumbs::ThumbSize::Normal,
-                    ) {
+                    if let Some(thumbnail) =
+                        gust_thumbs::render::cached_thumbnail(&root.join(name), load.thumbnail_size)
+                    {
                         preflight.push((name.clone(), thumbnail.url()));
                     }
                 }
@@ -1723,6 +1787,11 @@ fn prepare(
     };
     #[cfg(test)]
     job_phase("mapping");
+    let shape = if selection_only {
+        base.shape
+    } else {
+        Shape::of(&entries, &visible, cancel)?
+    };
     let mapping = if selection_only {
         Vec::new()
     } else {
@@ -1832,7 +1901,7 @@ fn prepare(
                     base: band,
                     all,
                     visible,
-                    rectangle,
+                    rectangles,
                 } => {
                     if let Some(band) = &band.selection {
                         for (row, &i) in base.visible.iter().enumerate() {
@@ -1851,7 +1920,10 @@ fn prepare(
                         .as_ref()
                         .is_none_or(|selection| selection.is_empty());
                     let (mut known, mut bytes) = (true, 0u64);
-                    for row in rectangle.lo..=rectangle.hi {
+                    let lines = rectangles
+                        .iter()
+                        .flat_map(|r| (r.lo..=r.hi).map(move |row| (r, row)));
+                    for (rectangle, row) in lines {
                         if cancel.checkpoint() {
                             retirement.objects[3] = Some(Box::new(picked));
                             return Err(projection::ProjectionError::Cancelled);
@@ -1951,6 +2023,7 @@ fn prepare(
             dir_sizes: entries.dir_sizes.clone(),
             row_of,
             validated_thumbnail_count: entries.validated_thumbnail_count,
+            shape,
             clipboard: if selection_only {
                 base.clipboard.clone()
             } else {
@@ -2078,6 +2151,7 @@ fn prepare_marks(
         cursor: base.cursor,
         focus_revision: 0,
         validated_thumbnail_count: base.validated_thumbnail_count,
+        shape: base.shape,
         summary: base.summary.clone(),
         mapping: Vec::new(),
         keep: base.keep,

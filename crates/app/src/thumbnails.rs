@@ -26,6 +26,7 @@ pub fn retain_eligible(
 pub fn run(
     dir: &Path,
     want: Vec<(OsString, &'static str)>,
+    size: gust_thumbs::ThumbSize,
     cancel: &CancelToken,
     publish: impl FnMut(Vec<(OsString, String)>),
 ) {
@@ -33,19 +34,11 @@ pub fn run(
         want,
         cancel,
         gust_core::stall::needs_probe(dir),
-        |(name, _)| {
-            gust_thumbs::render::cached_thumbnail(&dir.join(name), gust_thumbs::ThumbSize::Normal)
-                .map(|t| t.url())
-        },
+        |(name, _)| gust_thumbs::render::cached_thumbnail(&dir.join(name), size).map(|t| t.url()),
         |(name, mime)| {
-            gust_thumbs::render::thumbnail_cancellable(
-                &dir.join(name),
-                mime,
-                gust_thumbs::ThumbSize::Normal,
-                cancel,
-            )
-            .ok()
-            .map(|t| t.url())
+            gust_thumbs::render::thumbnail_cancellable(&dir.join(name), mime, size, cancel)
+                .ok()
+                .map(|t| t.url())
         },
         publish,
     );

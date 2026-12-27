@@ -1,11 +1,11 @@
 import QtQuick
 import com.gust.app
 
-// Compact hint strip. Shows the keys for the ACTIVE preset only — Vim hints
-// must never be presented as mandatory to a Standard-preset user.
+// What just happened, in words. An ordinary window says it for a moment over
+// the files (Toast); what the folder holds and what is chosen have places of
+// their own. An Open or Save window keeps a strip, which also lists its keys.
 Rectangle {
     id: root
-    property string preset: "standard"
     /// The folder's own status ("12 items"), bound to the model.
     property string status: ""
     property string searchNotice: ""
@@ -41,10 +41,10 @@ Rectangle {
     /// Replaces the preset's list where the general keys do not apply: in an
     /// Open or Save dialog Enter chooses, and half the list is not there.
     property var pickerKeys: []
+    readonly property var keys: root.dialog ? root.dialogKeys : root.pickerKeys
     /// The key labels shown now, for tests.
     readonly property string shownKeys: {
-        const m = root.dialog ? root.dialogKeys : hintRep.model
-        return m.map(x => x.k + " " + x.d).join(" · ")
+        return root.keys.map(x => x.k + " " + x.d).join(" · ")
     }
 
     readonly property string displayText:
@@ -56,14 +56,21 @@ Rectangle {
         : (root.selection !== "" ? root.selection
            : (root.message !== "" ? root.message : root.status))
 
+    readonly property bool strip: pickerKeys.length > 0
+    /// What the toast says: news and problems, never the folder's own count.
+    readonly property bool news: root.alert !== "" || root.message !== ""
+        || root.selection === "" && root.status !== "" && !/^[\d.,\u202f\u00a0]+ |^(reading|Reading|Searching|Loading|No |Empty)|…$/.test(root.status)
+    readonly property string toast: !news ? "" : root.alert !== "" ? root.alert + (root.queuedOpenFailures > 0 ? qsTr(" (%1 more)").arg(root.queuedOpenFailures) : "")
+        : root.message !== "" ? root.message : root.status
     implicitHeight: Tokens.controlHeight
+    visible: strip
     color: Tokens.backgroundDark
 
     Rectangle {
         anchors.top: parent.top
         width: parent.width
         height: Tokens.borderWidth
-        color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        color: Tokens.line
     }
 
     /// Hints drawn but not whole (qa): must always be 0.
@@ -90,27 +97,7 @@ Rectangle {
 
         Repeater {
             id: hintRep
-            model: root.dialog ? root.dialogKeys
-                : root.pickerKeys.length > 0 ? root.pickerKeys
-                : root.preset === "vim"
-                ? [
-                    { k: "j k", d: "move" },
-                    { k: "l", d: "open" },
-                    { k: "h", d: "up" },
-                    { k: "Space", d: "quick look" },
-                    { k: "/", d: "filter" },
-                    { k: ":", d: "commands" },
-                    { k: "?", d: "shortcuts" }
-                  ]
-                : [
-                    { k: "↑ ↓", d: "move" },
-                    { k: "Enter", d: "open" },
-                    { k: "Backspace", d: "up" },
-                    { k: "Space", d: "quick look" },
-                    { k: "/", d: "filter" },
-                    { k: ":", d: "commands" },
-                    { k: "F1", d: "shortcuts" }
-                  ]
+            model: root.keys
 
             delegate: Row {
                 spacing: Tokens.spaceSm
@@ -121,7 +108,7 @@ Rectangle {
                 Text {
                     textFormat: Text.PlainText
                     text: modelData.k
-                    color: Tokens.accent
+                    color: Tokens.hot
                     font.family: Tokens.fontFamily
                     font.pixelSize: Tokens.fontCaption
                 }
@@ -139,14 +126,14 @@ Rectangle {
     Text {
         textFormat: Text.PlainText
         id: statusText
-        anchors.right: parent.right
-        anchors.rightMargin: Tokens.rowPaddingX
+        // Beside keys it keeps to the right; alone it starts the line.
+        x: root.keys.length > 0 ? parent.width - width - Tokens.rowPaddingX : Tokens.rowPaddingX
         anchors.verticalCenter: parent.verticalCenter
         // A search limit matters more than a repeated query or key hints.
-        width: Math.min(implicitWidth, root.alertAction !== "" || root.showingSearchNotice
+        width: Math.min(implicitWidth, root.alertAction !== "" || root.showingSearchNotice || root.keys.length === 0
                         ? root.width - 2 * Tokens.rowPaddingX : Math.round(root.width * 0.66))
         elide: root.showingSearchNotice ? Text.ElideLeft : Text.ElideMiddle
-        horizontalAlignment: Text.AlignRight
+        horizontalAlignment: root.keys.length > 0 ? Text.AlignRight : Text.AlignLeft
         text: root.displayText
         // An alert is the one thing here the user must actually read.
         color: root.alert !== "" ? Tokens.danger : Tokens.foregroundDim
@@ -171,5 +158,5 @@ Rectangle {
     }
 
     Accessible.role: Accessible.StaticText
-    Accessible.name: "Keyboard hints and status: " + root.displayText
+    Accessible.name: "Status: " + root.displayText
 }

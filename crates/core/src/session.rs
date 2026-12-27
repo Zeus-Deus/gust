@@ -18,7 +18,8 @@ pub const MAX_TABS: usize = 40;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTab {
     pub key: LocationKey,
-    /// "rows", "grid" or "columns". Anything else reads as "rows".
+    /// "rows", "grid", "mixed" (folders, then a list) or "columns", from
+    /// before Browse was a switch. Anything else reads as "rows".
     pub view: String,
 }
 
@@ -31,7 +32,7 @@ pub struct Session {
 
 fn clean_view(v: &str) -> String {
     match v {
-        "grid" | "columns" => v.to_string(),
+        "grid" | "mixed" | "columns" => v.to_string(),
         _ => "rows".to_string(),
     }
 }
@@ -191,6 +192,7 @@ mod tests {
                 (tok(Path::new("/a")), "grid".into()),
                 (tok(Path::new("/b")), "columns".into()),
                 (tok(Path::new("/c")), "nonsense".into()),
+                (tok(Path::new("/d")), "mixed".into()),
             ],
             1,
         );
@@ -198,6 +200,7 @@ mod tests {
         assert_eq!(back, s);
         assert_eq!(back.active, 1);
         assert_eq!(back.tabs[2].view, "rows", "an unknown view reads as rows");
+        assert_eq!(back.tabs[3].view, "mixed");
     }
 
     #[test]

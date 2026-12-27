@@ -271,9 +271,9 @@ Item {
     readonly property real rowsHeight: {
         let h = 0
         for (const r of root.rows)
-            h += r.type === "head" ? Tokens.rowHeight * 1.4
-               : r.type === "note" ? Math.max(Tokens.rowHeight, Tokens.fontSmall * 2.8 + Tokens.spaceSm)
-               : r.type === "place" ? Tokens.rowHeight * 1.7 : Tokens.rowHeight * 1.3
+            h += r.type === "head" ? Tokens.px(48)
+               : r.type === "note" ? Math.max(Tokens.px(38), Tokens.fontSmall * 2.8 + Tokens.spaceSm)
+               : r.type === "place" ? Tokens.px(63) : Tokens.px(50)
         return h
     }
     /// Rows that Enter can act on.
@@ -352,7 +352,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: Tokens.withAlpha(Tokens.background, 0.82)
+        color: Tokens.scrim
         MouseArea { anchors.fill: parent; onClicked: root.hide() }
     }
 
@@ -384,38 +384,26 @@ Item {
         }
     }
 
-    Rectangle {
+    Sheet {
         id: card
         objectName: "connectPanel"
         anchors.centerIn: parent
-        width: Math.min(parent.width - Tokens.spaceXl * 4, Math.round(Tokens.rowHeight * 30))
-        // Sized from what it lists: the title block, every row at its own
-        // height, and the footer, so a short list is a short card (it was a
-        // fixed 24 rows tall, mostly empty). A long list scrolls.
-        height: Math.min(parent.height - Tokens.spaceLg * 2,
-                         Math.round(head.implicitHeight + Tokens.spaceXl + Tokens.spaceLg
-                                    + root.rowsHeight + Tokens.spaceSm * 2
-                                    + foot.implicitHeight + Tokens.spaceXl * 2))
-        color: Tokens.backgroundDark
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
-        MouseArea { anchors.fill: parent }
+        width: Math.min(parent.width * 0.94, Tokens.px(760))
+        // Sized from what it lists, so a short list is a short card. A long
+        // list scrolls.
+        height: Math.min(parent.height * 0.92, Math.round(headHeight + head.implicitHeight + Tokens.px(17) * 2
+                                                          + root.rowsHeight + Tokens.px(16)))
+        title: root.shareChoices !== null ? qsTr("Shares on %1").arg(root.shareChoices.server)
+               : root.selectedComputer ? qsTr("Connections to %1").arg(root.selectedComputer.name) : qsTr("Connect to a device")
+        closeName: "connectClose"
+        onDismissed: root.hide()
 
         Column {
             id: head
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: Tokens.spaceXl
-            spacing: Tokens.spaceSm
-            Text {
-                textFormat: Text.PlainText
-                text: root.shareChoices !== null ? qsTr("Shares on %1").arg(root.shareChoices.server)
-                      : root.selectedComputer ? qsTr("Connections to %1").arg(root.selectedComputer.name) : qsTr("Connect")
-                color: Tokens.foregroundBright
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSubtitle
-            }
+            x: Tokens.px(21)
+            y: Tokens.px(17)
+            width: parent.width - x * 2
+            spacing: Tokens.px(12)
             Text {
                 textFormat: Text.PlainText
                 width: parent.width
@@ -431,18 +419,23 @@ Item {
                 objectName: "connectionNotice"
                 visible: root.statusTitle !== "" && root.shareChoices === null
                 width: parent.width
-                height: visible ? Math.min(noticeContents.implicitHeight + noticeActions.height + Tokens.spaceSm + Tokens.spaceMd * 2,
+                height: visible ? Math.min(noticeContents.implicitHeight + noticeActions.height + Tokens.spaceSm + Tokens.px(14) * 2,
                                            Math.max(Tokens.controlHeight * 2, root.height * 0.30)) : 0
-                color: Tokens.withAlpha(root.feedbackFailed ? Tokens.danger : Tokens.accent, 0.08)
-                border.color: root.feedbackFailed ? Tokens.danger : Tokens.accent
-                border.width: Tokens.borderWidth
+                color: Tokens.mix(root.feedbackFailed ? Tokens.danger : Tokens.accent, 0.1, Tokens.background)
+                radius: Tokens.radius
+                Rectangle {
+                    width: Tokens.borderWidth * 3
+                    height: parent.height
+                    color: root.feedbackFailed ? Tokens.danger : Tokens.accent
+                }
                 Flickable {
                     id: noticeView
                     anchors.top: parent.top
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: noticeActions.top
-                    anchors.margins: Tokens.spaceMd
+                    anchors.margins: Tokens.px(14)
+                    anchors.leftMargin: Tokens.px(17)
                     anchors.bottomMargin: Tokens.spaceSm
                     contentHeight: noticeContents.implicitHeight
                     clip: true
@@ -457,10 +450,10 @@ Item {
                             width: parent.width
                             text: root.statusTitle
                             textFormat: Text.PlainText
-                            color: root.feedbackFailed ? Tokens.danger : Tokens.foregroundBright
+                            color: Tokens.foreground
                             font.family: Tokens.fontFamily
                             font.pixelSize: Tokens.fontBody
-                            font.bold: true
+                            font.weight: Font.DemiBold
                             wrapMode: Text.Wrap
                         }
                         Text {
@@ -479,8 +472,9 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
-                    anchors.margins: Tokens.spaceMd
-                    spacing: Tokens.spaceSm
+                    anchors.margins: Tokens.px(14)
+                    anchors.leftMargin: Tokens.px(17)
+                    spacing: Tokens.px(8)
                     height: root.busy && !root.canCancelConnect ? 0 : Tokens.controlHeight
                     SharingButton {
                         id: loginButton
@@ -503,59 +497,27 @@ Item {
                         onClicked: root.retrySshRequested()
                         onFocusStep: keys.forceActiveFocus()
                     }
-                        Rectangle {
-                            id: installButton
-                            objectName: "connectionInstallSupport"
-                            visible: root.canInstallSupport
-                            width: installLabel.implicitWidth + Tokens.spaceLg
-                            height: visible ? Tokens.controlHeight : 0
-                            color: Tokens.accent
-                            activeFocusOnTab: true
-                            Keys.onReturnPressed: root.installSupport()
-                            Keys.onEnterPressed: root.installSupport()
-                            Keys.onSpacePressed: root.installSupport()
-                            Text {
-                                id: installLabel
-                                anchors.centerIn: parent
-                                text: qsTr("Install support")
-                                textFormat: Text.PlainText
-                                color: Tokens.background
-                                font.family: Tokens.fontFamily
-                                font.pixelSize: Tokens.fontBody
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.installSupport()
-                            }
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Install missing connection support")
-                        }
-                        Rectangle {
-                            objectName: "connectionCheckAgain"
-                            visible: !root.busy && !root.sshRetry && root.shareChoices === null
-                            width: checkLabel.implicitWidth + Tokens.spaceLg
-                            height: Tokens.controlHeight
-                            color: "transparent"
-                            border.color: Tokens.accent
-                            border.width: Tokens.borderWidth
-                            Text {
-                                id: checkLabel
-                                anchors.centerIn: parent
-                                text: qsTr("Check again")
-                                textFormat: Text.PlainText
-                                color: Tokens.foreground
-                                font.family: Tokens.fontFamily
-                                font.pixelSize: Tokens.fontSmall
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.checkAgain()
-                            }
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Check connection requirements again")
-                        }
+                    PushButton {
+                        id: installButton
+                        objectName: "connectionInstallSupport"
+                        visible: root.canInstallSupport
+                        raised: true
+                        label: qsTr("Install support")
+                        activeFocusOnTab: true
+                        onClicked: root.installSupport()
+                        Keys.onReturnPressed: root.installSupport()
+                        Keys.onEnterPressed: root.installSupport()
+                        Keys.onSpacePressed: root.installSupport()
+                        Accessible.name: qsTr("Install missing connection support")
+                    }
+                    PushButton {
+                        objectName: "connectionCheckAgain"
+                        visible: !root.busy && !root.sshRetry && root.shareChoices === null
+                        icon: "refresh"
+                        label: qsTr("Check again")
+                        onClicked: root.checkAgain()
+                        Accessible.name: qsTr("Check connection requirements again")
+                    }
                 }
             }
         }
@@ -565,18 +527,21 @@ Item {
             WheelScroll { view: list }
             objectName: "connectList"
             anchors.top: head.bottom
-            anchors.topMargin: Tokens.spaceLg
+            anchors.topMargin: Tokens.px(8)
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.bottom: foot.top
-            anchors.margins: Tokens.spaceSm
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: Tokens.borderWidth
+            anchors.rightMargin: Tokens.borderWidth
+            anchors.bottomMargin: Tokens.px(8)
+            highlightMoveDuration: 0
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             // Discovery continues while closed. Only build the buttons
             // and labels for a snapshot when someone can see them.
             model: root.open ? root.rows : []
             currentIndex: root.current
-            delegate: Rectangle {
+            delegate: Item {
                 id: row
                 required property var modelData
                 required property int index
@@ -585,43 +550,29 @@ Item {
                 property alias mainButton: mainBtn
                 property alias offButton: offBtn
                 width: list.width
-                height: modelData.type === "head" ? Tokens.rowHeight * 1.4
-                      : modelData.type === "note" ? Math.max(Tokens.rowHeight, noteText.implicitHeight + Tokens.spaceSm)
-                      : isPlace ? Tokens.rowHeight * 1.7 : Tokens.rowHeight * 1.3
-                color: (isPlace || isAction) && index === root.current
-                       ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.14))
-                       : (isPlace || isAction) && rowMouse.containsMouse ? Tokens.withAlpha(Tokens.foreground, 0.05)
-                       : "transparent"
-                MouseArea {
-                    id: rowMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    enabled: row.isPlace || row.isAction
-                    onClicked: root.select(row.index)
-                    onDoubleClicked: root.activate(row.index)
-                }
+                height: modelData.type === "head" ? Tokens.px(48)
+                      : modelData.type === "note" ? Math.max(Tokens.px(38), noteText.implicitHeight + Tokens.spaceSm)
+                      : isPlace ? Tokens.px(63) : Tokens.px(50)
 
                 // Section heading.
                 Text {
                     textFormat: Text.PlainText
                     visible: row.modelData.type === "head"
-                    anchors.left: parent.left
-                    anchors.leftMargin: Tokens.rowPaddingX
+                    x: Tokens.px(20)
                     anchors.bottom: parent.bottom
-                    anchors.bottomMargin: Tokens.spaceXs
+                    anchors.bottomMargin: Tokens.px(8)
                     text: row.modelData.text || ""
                     color: Tokens.foregroundDim
                     font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontCaption
-                    font.bold: true
+                    font.pixelSize: Tokens.fontSmall
+                    font.weight: Font.DemiBold
                 }
                 // Why a section is empty, in words.
                 Text {
                     id: noteText
                     visible: row.modelData.type === "note"
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.leftMargin: Tokens.rowPaddingX
+                    x: Tokens.px(20)
+                    width: parent.width - x * 2
                     anchors.verticalCenter: parent.verticalCenter
                     text: row.modelData.text || ""
                     color: Tokens.foregroundDim
@@ -631,161 +582,72 @@ Item {
                     textFormat: Text.PlainText
                 }
 
-                Column {
+                SheetRow {
+                    anchors.fill: parent
                     visible: row.isPlace || row.isAction
-                    anchors.left: parent.left
-                    anchors.leftMargin: Tokens.rowPaddingX
-                    anchors.right: btns.left
-                    anchors.rightMargin: Tokens.spaceLg
-                    anchors.verticalCenter: parent.verticalCenter
-                    Text {
-                        width: parent.width
-                        text: (row.isAction ? row.modelData.text : row.modelData.label || row.modelData.name) || ""
-                        color: row.isPlace && !row.modelData.online ? Tokens.foregroundDim : Tokens.foreground
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                        elide: Text.ElideRight
-                        textFormat: Text.PlainText
-                    }
-                    Text {
-                        visible: row.isPlace
-                        width: parent.width
-                        // State in words, never colour alone.
-                        text: !row.isPlace ? ""
-                              : [row.modelData.computer ? row.modelData.detail
-                                 : (row.modelData.user ? row.modelData.user + "@" : "") + row.modelData.detail
-                                   + (row.modelData.port ? ":" + row.modelData.port : ""),
-                                 row.modelData.computer || row.modelData.kind === "mobile" ? "" : row.modelData.remote_path || qsTr("login folder"),
-                                 row.modelData.extra,
-                                 row.modelData.lost ? qsTr("connection lost")
-                                 : row.modelData.connected ? qsTr("connected") : ""]
-                                .filter(x => x).join("  ·  ")
-                        color: row.isPlace && row.modelData.lost ? Tokens.danger
-                               : row.isPlace && row.modelData.connected ? Tokens.accent : Tokens.foregroundDim
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontCaption
-                        elide: Text.ElideMiddle
-                        textFormat: Text.PlainText
-                    }
-                }
+                    current: row.index === root.current
+                    faded: row.isPlace && !row.modelData.online
+                    icon: row.isAction ? ({ back: "back", "cloud-setup": "cloud", "share-add": "network", "device-sharing": "share" })[row.modelData.action] || "plus"
+                        : row.modelData.kind === "mobile" ? "phone" : row.modelData.kind === "cloud" ? "cloud"
+                        : row.modelData.kind === "share" ? "network" : "server"
+                    title: (row.isAction ? row.modelData.text : row.modelData.label || row.modelData.name) || ""
+                    // State in words, never colour alone.
+                    detail: !row.isPlace ? ""
+                          : [row.modelData.computer ? row.modelData.detail
+                             : (row.modelData.user ? row.modelData.user + "@" : "") + row.modelData.detail
+                               + (row.modelData.port ? ":" + row.modelData.port : ""),
+                             row.modelData.computer || row.modelData.kind === "mobile" ? "" : row.modelData.remote_path || qsTr("login folder"),
+                             row.modelData.extra,
+                             row.modelData.lost ? qsTr("connection lost")
+                             : row.modelData.connected ? qsTr("connected") : ""]
+                            .filter(x => x).join("  ·  ")
+                    detailInk: row.isPlace && row.modelData.lost ? Tokens.danger
+                             : row.isPlace && row.modelData.connected ? Tokens.hot
+                             : current ? Tokens.foreground : Tokens.foregroundDim
+                    onChosen: root.select(row.index)
+                    onActivated: root.activate(row.index)
 
-                Row {
-                    id: btns
-                    anchors.right: parent.right
-                    anchors.rightMargin: Tokens.spaceLg
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Tokens.spaceSm
-                    Rectangle {
+                    PushButton {
                         visible: row.isPlace && !!row.modelData.computer
                                  && row.modelData.computer.routes.length > 1
                                  && row.modelData.connected && !row.modelData.lost
-                        width: routesLabel.implicitWidth + Tokens.spaceLg
-                        height: Tokens.controlHeight - Tokens.spaceSm
-                        color: "transparent"
-                        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
-                        border.width: Tokens.borderWidth
-                        Text {
-                            id: routesLabel
-                            anchors.centerIn: parent
-                            text: qsTr("Connections…")
-                            textFormat: Text.PlainText
-                            color: Tokens.foreground
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.showRoutes(row.modelData.kind + ":" + row.modelData.name)
-                        }
-                        Accessible.role: Accessible.Button
+                        label: qsTr("Connections…")
+                        onClicked: root.showRoutes(row.modelData.kind + ":" + row.modelData.name)
                         Accessible.name: qsTr("Connections to %1").arg(row.modelData.label || "")
                     }
-                    Rectangle {
+                    PushButton {
                         id: offBtn
                         objectName: "connectOff"
                         visible: row.isPlace && row.modelData.connected
-                        width: offLabel.implicitWidth + Tokens.spaceLg * 2
-                        height: Tokens.controlHeight - Tokens.spaceSm
-                        color: offMouse.containsMouse ? Tokens.withAlpha(Tokens.danger, 0.2) : "transparent"
-                        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
-                        border.width: Tokens.borderWidth
-                        Text {
-                            textFormat: Text.PlainText
-                            id: offLabel
-                            anchors.centerIn: parent
-                            text: qsTr("Disconnect")
-                            color: Tokens.foreground
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
-                        }
-                        MouseArea {
-                            id: offMouse
-                            enabled: !root.busy
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: { root.select(row.index); root.disconnectRequested(row.modelData.kind, row.modelData.name) }
-                        }
-                        Accessible.role: Accessible.Button
+                        available: !root.busy
+                        label: qsTr("Disconnect")
+                        onClicked: { root.select(row.index); root.disconnectRequested(row.modelData.kind, row.modelData.name) }
                         Accessible.name: qsTr("Disconnect %1").arg(row.modelData.name || "")
                     }
-                    Rectangle {
+                    PushButton {
                         id: mainBtn
                         objectName: "connectMain"
                         visible: row.isPlace || row.isAction
-                        width: mainLabel.implicitWidth + Tokens.spaceLg * 2
-                        height: Tokens.controlHeight - Tokens.spaceSm
-                        color: mainMouse.containsMouse ? Tokens.withAlpha(Tokens.accent, 0.25) : "transparent"
+                        // The one that is chosen is the one to press.
+                        raised: row.index === root.current
+                        focused: false
                         opacity: row.isPlace && row.modelData.available === false
                                  && !(row.modelData.computer && row.modelData.computer.routes.length > 1) ? 0.5 : 1
-                        border.color: Tokens.accent
-                        border.width: Tokens.borderWidth
-                        Text {
-                            textFormat: Text.PlainText
-                            id: mainLabel
-                            anchors.centerIn: parent
-                            text: root.busy ? qsTr("Please wait")
-                                  : row.isAction && row.modelData.action === "back" ? qsTr("Back")
-                                  : row.isAction ? (root.shareChoices !== null ? qsTr("Connect") : qsTr("Set up"))
-                                  : row.modelData.kind === "mobile" ? qsTr("Share…")
-                                  : row.modelData.connected && !row.modelData.lost ? qsTr("Open")
-                                  : row.modelData.computer && row.modelData.computer.routes.length > 1 ? qsTr("Connections…")
-                                  : row.modelData.lost ? qsTr("Disconnect first")
-                                  : row.modelData.kind !== "ssh" && row.modelData.available === false ? qsTr("Unavailable") : qsTr("Connect")
-                            color: Tokens.foreground
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
-                        }
-                        MouseArea {
-                            id: mainMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: { root.select(row.index); root.activate(row.index) }
-                        }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: mainLabel.text + " " + (row.modelData.name || row.modelData.text || "")
+                        label: root.busy ? qsTr("Please wait")
+                             : row.isAction && row.modelData.action === "back" ? qsTr("Back")
+                             : row.isAction ? (root.shareChoices !== null ? qsTr("Connect") : qsTr("Set up"))
+                             : row.modelData.kind === "mobile" ? qsTr("Share…")
+                             : row.modelData.connected && !row.modelData.lost ? qsTr("Open")
+                             : row.modelData.computer && row.modelData.computer.routes.length > 1 ? qsTr("Connections…")
+                             : row.modelData.lost ? qsTr("Disconnect first")
+                             : row.modelData.kind !== "ssh" && row.modelData.available === false ? qsTr("Unavailable") : qsTr("Connect")
+                        onClicked: { root.select(row.index); root.activate(row.index) }
+                        Accessible.name: label + " " + (row.modelData.name || row.modelData.text || "")
                     }
                 }
             }
         }
-
-        Text {
-            textFormat: Text.PlainText
-            id: foot
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.margins: Tokens.spaceXl
-            text: root.busy ? qsTr("Esc close")
-                  : root.sshRetry ? qsTr("R retry · Esc close")
-                  : root.shareChoices !== null ? qsTr("Enter connect · Esc back")
-                  : root.routeKey !== "" ? qsTr("Enter choose · R refresh · Esc back")
-                  : qsTr("Enter connect · R refresh · Esc close")
-            color: Tokens.foregroundDim
-            font.family: Tokens.fontFamily
-            font.pixelSize: Tokens.fontCaption
-        }
+        ScrollIndicator { target: list }
     }
 
     Accessible.role: Accessible.Dialog

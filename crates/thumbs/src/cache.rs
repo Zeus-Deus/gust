@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 pub enum ThumbSize {
     Normal, // 128px
     Large,  // 256px
+    /// 512px, the spec's `x-large`: a picture folder's big tiles.
+    XLarge,
     /// 1024px, the freedesktop spec's `xx-large`: what Quick Look shows.
     /// A 256px render stretched across the panel was visibly blurry.
     XxLarge,
@@ -16,6 +18,7 @@ impl ThumbSize {
         match self {
             ThumbSize::Normal => "normal",
             ThumbSize::Large => "large",
+            ThumbSize::XLarge => "x-large",
             ThumbSize::XxLarge => "xx-large",
         }
     }
@@ -23,6 +26,7 @@ impl ThumbSize {
         match self {
             ThumbSize::Normal => 128,
             ThumbSize::Large => 256,
+            ThumbSize::XLarge => 512,
             ThumbSize::XxLarge => 1024,
         }
     }

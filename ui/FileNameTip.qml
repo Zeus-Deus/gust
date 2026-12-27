@@ -44,11 +44,11 @@ Item {
         objectName: "fileNameTip"
         visible: false
         width: Math.min(root.width, fullName.implicitWidth + Tokens.spaceLg * 2)
-        height: Math.min(root.height, fullName.implicitHeight + Tokens.spaceSm * 2)
+        height: Math.min(root.height, fullName.implicitHeight + Tokens.spaceMd * 2)
         clip: true
-        color: Tokens.menuBackground
+        color: Tokens.background
         border.width: Tokens.borderWidth
-        border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+        border.color: Tokens.line
         radius: Tokens.radius
         Text {
             id: fullName
@@ -56,12 +56,12 @@ Item {
             text: root.target ? root.target.text : ""
             onTextChanged: card.visible = false
             x: Tokens.spaceLg
-            y: Tokens.spaceSm
+            y: Tokens.spaceMd
             width: Math.max(0, parent.width - Tokens.spaceLg * 2)
             wrapMode: Text.Wrap
             color: Tokens.foregroundBright
             font.family: Tokens.fontFamily
-            font.pixelSize: Tokens.fontBody
+            font.pixelSize: Tokens.fontCaption
         }
     }
 }

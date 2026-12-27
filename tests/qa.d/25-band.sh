@@ -14,16 +14,15 @@ if [[ "$MOUSE_OK" == 1 ]]; then
   wait_for "d['model']['count']" "6" 10 >/dev/null
   read -r WX WY WW WH <<<"$(win_geo)"
   key Home
-  pt="$(state "' '.join(map(str, d['cursorPoint']))")"; read -r PX PY <<<"$pt"
+  read -r PX P1 <<<"$(pt_of rowPoints f1.txt)"; read -r _ P4 <<<"$(pt_of rowPoints f4.txt)"; read -r _ P6 <<<"$(pt_of rowPoints f6.txt)"
   # Start right of the names (empty row space is still a row), so start
-  # BELOW the last row: 6 rows down plus two more.
-  rh="$(state "int(d['rowHeight'])")"
-  sx=$((WX + WW - 60)); sy=$((WY + PY + rh * 7))
-  ex=$((WX + PX + 40));  ey=$((WY + PY + rh * 3))
+  # BELOW the last row, and end on the fourth.
+  sx=$((WX + WW - 60)); sy=$((WY + P6 + (P6 - P1) / 3))
+  ex=$((WX + PX + 40)); ey=$((WY + P4))
   mouse drag "$sx" "$sy" "$ex" "$ey"; sleep 0.8
   sel="$(state "d['selCount']")"
-  [[ "$sel" =~ ^[0-9]+$ && "$sel" -ge 3 && "$sel" -le 4 ]] \
-    && ok "the band selected the $sel rows it covered" || bad "band selected '$sel' rows (want 3–4)"
+  [[ "$sel" =~ ^[0-9]+$ && "$sel" == 3 ]] \
+    && ok "the band selected the $sel rows it covered" || bad "band selected '$sel' rows (want 3)"
   shot 25a-band
   mouse click "$sx" "$sy"; sleep 0.6
   expect "a click on empty space selects nothing" "d['selCount']" "0"

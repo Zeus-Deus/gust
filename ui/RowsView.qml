@@ -9,6 +9,8 @@ FocusScope {
     signal emptyAction(string action)
     function emptyActionPoint() { return emptyState.actionPoint() }
     signal selectionTouched()
+    /// The click just reported was on empty space.
+    signal emptied()
     signal scrollObserved()
     // Drag and drop. The view owns the gesture; Main.qml owns the policy.
     signal dragStarted(int row)
@@ -45,25 +47,11 @@ FocusScope {
     /// Middle-click on a row: open it in a new tab (Main decides).
     signal middleClicked(int row)
 
-    readonly property int iconSize: Math.round(Tokens.rowHeight * 0.7)
-    readonly property int emblemSize: Math.round(Tokens.rowHeight * 0.6)
+    /// Nothing is marked as chosen until the user chooses.
+    property bool quiet: false
+    readonly property real lineHeight: Tokens.listRowHeight + Tokens.borderWidth
 
-    // Reserve room for a useful filename first. Each header and all its
-    // cells share a single measurement, including in a split or zoomed pane.
-    // TextMetrics emits advanceWidthChanged when the user changes zoom.
-    TextMetrics { id: sizeSample; font: nameHeaderText.font; text: "≥ 999.9 MB" }
-    TextMetrics { id: dateSample; font: nameHeaderText.font; text: "30/12/2026" }
-    TextMetrics { id: kindSample; font: nameHeaderText.font; text: "document" }
-    readonly property int sizeWidth: Math.ceil(sizeSample.advanceWidth) + Tokens.spaceLg * 2
-    readonly property int dateWidth: Math.ceil(dateSample.advanceWidth) + Tokens.spaceXl * 2
-    readonly property int kindWidth: Math.max(Math.ceil(kindSample.advanceWidth) + Tokens.spaceXl,
-                                               Math.round(list.width * 0.12))
-    readonly property real available: list.width - Tokens.rowPaddingX * 2
-                                      - root.iconSize - Tokens.spaceLg * 2 - Tokens.fontBody * 15
-    readonly property int nameWidth: Math.max(0, list.width - Tokens.rowPaddingX * 2
-                                                 - kindCol.width - sizeCol.width - modCol.width)
-
-    function pageDistance() { return Math.max(1, Math.floor(list.height / Tokens.rowHeight) - 1) }
+    function pageDistance() { return Math.max(1, Math.floor(list.height / root.lineHeight) - 1) }
 
     /// How far the list is scrolled, in pixels (qa).
     function scrollTop() { return Math.round(list.contentY - list.originY) }
@@ -100,8 +88,8 @@ FocusScope {
         if (!root.visible || !root.model || list.count === 0) return
         // Arithmetic, not indexAt(): at the very bottom indexAt() can miss
         // and answer -1, which read as "row 0" and fetched nothing.
-        const first = Math.max(0, Math.floor((list.contentY - list.originY) / Tokens.rowHeight))
-        root.model.want_rows(first, Math.ceil(list.height / Tokens.rowHeight) + 1)
+        const first = Math.max(0, Math.floor(Math.max(0, list.contentY - list.originY) / root.lineHeight))
+        root.model.want_rows(first, Math.ceil(list.height / root.lineHeight) + 1)
     }
     Timer { id: rowsReport; interval: 40; onTriggered: root.reportRows() }
     onVisibleChanged: if (visible) rowsReport.restart()
@@ -113,11 +101,11 @@ FocusScope {
 
     /// Centre of the Name column header in window coordinates (qa clicks it).
     function nameHeaderPoint() {
-        return header.mapToItem(null, Tokens.rowPaddingX * 3, header.height / 2)
+        return header.point("name")
     }
     /// The four header labels as drawn, for the qa probe (sort arrows).
     function headerTexts() {
-        return [nameHeaderText.text, kindHeaderText.text, sizeHeaderText.text, modHeaderText.text]
+        return header.texts()
     }
 
     /// Centre of each visible row by name, in window coordinates (qa).
@@ -157,126 +145,21 @@ FocusScope {
 
         Column {
             anchors.fill: parent
+            anchors.leftMargin: side
+            anchors.rightMargin: side
+            readonly property real side: Tokens.px(parent.width <= Tokens.px(735) ? 9 : parent.width <= Tokens.px(980) ? 20 : 32)
 
             // Column headers double as sort controls.
-            Rectangle {
+            FileColumns {
                 id: header
                 width: parent.width
-                height: Tokens.controlHeight
-                color: Tokens.backgroundDark
-
+                height: Tokens.px(Tokens.lowWindow ? 48 : 60)
+                model: root.model
                 Rectangle {
                     anchors.bottom: parent.bottom
                     width: parent.width
                     height: Tokens.borderWidth
-                    color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
-                }
-
-                Row {
-                    anchors.fill: parent
-                    anchors.leftMargin: Tokens.rowPaddingX
-                    anchors.rightMargin: Tokens.rowPaddingX
-
-                    Item {
-                        width: root.nameWidth
-                        height: parent.height
-                        Text {
-                            textFormat: Text.PlainText
-                            anchors.verticalCenter: parent.verticalCenter
-                            id: nameHeaderText
-                            width: parent.width
-                            elide: Text.ElideRight
-                            text: "Name" + ((root.model ? root.model.sort_field : "") === "name"
-                                            ? ((root.model ? root.model.sort_ascending : true) ? " ▲" : " ▼") : "")
-                            color: (root.model ? root.model.sort_field : "") === "name" ? Tokens.foregroundBright : Tokens.foregroundDim
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: root.model.set_sort("name")
-                            cursorShape: Qt.PointingHandCursor
-                        }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: "Sort by name"
-                        Accessible.onPressAction: root.model.set_sort("name")
-                    }
-                    Item {
-                        id: kindCol
-                        width: root.available >= root.sizeWidth + root.dateWidth + root.kindWidth ? root.kindWidth : 0
-                        visible: width > 0
-                        height: parent.height
-                        Text {
-                            textFormat: Text.PlainText
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                            id: kindHeaderText
-                            text: "Kind" + ((root.model ? root.model.sort_field : "") === "kind"
-                                            ? ((root.model ? root.model.sort_ascending : true) ? " ▲" : " ▼") : "")
-                            color: (root.model ? root.model.sort_field : "") === "kind" ? Tokens.foregroundBright : Tokens.foregroundDim
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: root.model.set_sort("kind")
-                            cursorShape: Qt.PointingHandCursor
-                        }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: "Sort by kind"
-                        Accessible.onPressAction: root.model.set_sort("kind")
-                    }
-                    Item {
-                        id: sizeCol
-                        width: root.available >= root.sizeWidth ? root.sizeWidth : 0
-                        visible: width > 0
-                        height: parent.height
-                        Text {
-                            textFormat: Text.PlainText
-                            anchors.right: parent.right
-                            anchors.rightMargin: modCol.visible ? Tokens.spaceLg : 0
-                            anchors.verticalCenter: parent.verticalCenter
-                            id: sizeHeaderText
-                            text: "Size" + ((root.model ? root.model.sort_field : "") === "size"
-                                            ? ((root.model ? root.model.sort_ascending : true) ? " ▲" : " ▼") : "")
-                            color: (root.model ? root.model.sort_field : "") === "size" ? Tokens.foregroundBright : Tokens.foregroundDim
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: root.model.set_sort("size")
-                            cursorShape: Qt.PointingHandCursor
-                        }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: "Sort by size"
-                        Accessible.onPressAction: root.model.set_sort("size")
-                    }
-                    Item {
-                        id: modCol
-                        width: root.available >= root.sizeWidth + root.dateWidth ? root.dateWidth : 0
-                        visible: width > 0
-                        height: parent.height
-                        Text {
-                            textFormat: Text.PlainText
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            id: modHeaderText
-                            text: "Modified" + ((root.model ? root.model.sort_field : "") === "modified"
-                                            ? ((root.model ? root.model.sort_ascending : true) ? " ▲" : " ▼") : "")
-                            color: (root.model ? root.model.sort_field : "") === "modified" ? Tokens.foregroundBright : Tokens.foregroundDim
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: root.model.set_sort("modified")
-                            cursorShape: Qt.PointingHandCursor
-                        }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: "Sort by modified date"
-                        Accessible.onPressAction: root.model.set_sort("modified")
-                    }
+                    color: Tokens.line
                 }
             }
 
@@ -284,6 +167,7 @@ FocusScope {
                 id: list
                 width: parent.width
                 height: parent.height - header.height
+                footer: Item { width: 1; height: Tokens.px(24) }
                 model: root.visible ? root.model : null
                 clip: true
                 focus: true
@@ -297,7 +181,8 @@ FocusScope {
                 reuseItems: true
                 // Only realise a screenful plus a little, never the whole
                 // model, whatever its size.
-                cacheBuffer: Math.round(Tokens.rowHeight * 12)
+                cacheBuffer: Math.round(root.lineHeight * 12)
+                spacing: Tokens.borderWidth
                 boundsBehavior: Flickable.StopAtBounds
                 // Keys belong to the window's handler; a view that took
                 // focus must not quietly consume them (DESIGN §6.22).
@@ -311,28 +196,27 @@ FocusScope {
 
                 delegate: Rectangle {
                     id: rowItem
-                    property bool iconShown: rowIcon.visible
-                    property alias modifiedLabel: modText.text
+                    property bool iconShown: rowIcon.visible || rowThumb.visible
+                    property alias modifiedLabel: facts.modifiedLabel
                     width: list.width
-                    height: Tokens.rowHeight
-                    readonly property color secondary: isSelected || rowItem.ListView.isCurrentItem
-                                                       ? Tokens.foreground : Tokens.foregroundDim
-                    // Three distinct states: selected (band), cursor (bar),
-                    // hover. Selection and cursor are different things and
-                    // must be separately visible.
-                    color: isSelected
-                           ? Tokens.withAlpha(Tokens.accent, 0.22)
-                           : (rowItem.ListView.isCurrentItem
-                              ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.14))
-                              : (hover.hovered ? Tokens.withAlpha(Tokens.foreground, 0.05) : "transparent"))
+                    height: Tokens.listRowHeight
+                    readonly property bool current: rowItem.ListView.isCurrentItem && !root.quiet
+                    readonly property bool chosen: isSelected || current
+                    color: chosen ? Tokens.pick : hover.hovered ? Tokens.hover : "transparent"
 
-                    // Focus ring: visible keyboard focus, not colour alone.
                     Rectangle {
-                        visible: rowItem.ListView.isCurrentItem
-                        anchors.left: parent.left
-                        width: Math.max(2, Tokens.borderWidth * 2)
+                        visible: rowItem.chosen
+                        width: Tokens.borderWidth * 3
                         height: parent.height
                         color: Tokens.accent
+                    }
+                    // Where the keyboard is, among several chosen.
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: rowItem.current && !!root.model && !!root.model.selection_text
+                        color: "transparent"
+                        border.width: Tokens.borderWidth * 2
+                        border.color: Tokens.hot
                     }
 
                     HoverHandler {
@@ -340,140 +224,119 @@ FocusScope {
                         onHoveredChanged: nameTip.hover(fileName, hovered && !root.dragActive)
                     }
 
-                    Row {
-                        anchors.fill: parent
-                        anchors.leftMargin: Tokens.rowPaddingX
-                        anchors.rightMargin: Tokens.rowPaddingX
-                        spacing: 0
-
+                    Item {
+                        id: rowArt
+                        x: Tokens.px(14)
+                        width: Tokens.px(40)
+                        height: parent.height
+                        opacity: clipMark === "cut" || isHidden ? 0.55 : 1
+                        FileIcon {
+                            id: rowIcon
+                            x: isDir ? 0 : Tokens.px(3)
+                            anchors.verticalCenter: parent.verticalCenter
+                            size: Tokens.px(isDir ? 35 : 36)
+                            visible: !rowThumb.visible
+                            look: Tokens.iconLook(iconKey)
+                            cover: isDir ? coverUrl : ""
+                            open: hover.hovered || rowItem.chosen
+                        }
                         Item {
-                            id: nameCell
-                            objectName: "nameCell"
-                            width: root.nameWidth
-                            height: parent.height
-                            readonly property real textSpace: Math.max(0, width - root.iconSize - Tokens.spaceLg * 2)
-                            clip: width < root.iconSize
-                            Row {
+                            width: Tokens.px(40)
+                            height: Tokens.px(32)
+                            anchors.verticalCenter: parent.verticalCenter
+                            clip: rowThumb.visible
+                            GridThumbnail {
+                                id: rowThumb
+                                anchors.centerIn: parent
+                                cover: true
+                                decode: 128
+                                source: isDir ? "" : thumbUrl
+                            }
+                        }
+                    }
+                    Item {
+                        id: nameCell
+                        objectName: "nameCell"
+                        x: rowArt.x + rowArt.width + Tokens.px(14)
+                        width: Math.max(0, facts.x - x - Tokens.px(12))
+                        height: parent.height
+                        readonly property real textSpace: width
+                        Row {
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: Tokens.spaceLg
+                            Text {
+                                textFormat: Text.PlainText
+                                id: fileName
+                                objectName: "fileName"
                                 anchors.verticalCenter: parent.verticalCenter
-                                spacing: Tokens.spaceLg
-                                // The drawn file icon (DESIGN §6.21).
-                                FileIcon {
-                                    id: rowIcon
-                                    size: root.iconSize
+                                text: name
+                                // A cut row is dimmed: it is about to leave.
+                                color: clipMark === "cut" || isHidden ? Tokens.foregroundDim : Tokens.foreground
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.fontBody
+                                font.weight: Font.Medium
+                                elide: Text.ElideMiddle
+                                maximumLineCount: 1
+                                width: Math.max(0, Math.min(implicitWidth, nameCell.textSpace
+                                    - (badges.visible ? badges.width + Tokens.spaceLg : 0)))
+                            }
+                            Row {
+                                id: badges
+                                objectName: "nameBadges"
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: Tokens.spaceMd
+                                // Even a heavily tagged link leaves a readable name.
+                                visible: width > 0 && width + Tokens.fontBody * 5 <= nameCell.textSpace
+                                // Colour tags (DESIGN §6.25).
+                                TagDots {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    look: Tokens.iconLook(iconKey)
-                                    opacity: clipMark === "cut" || isHidden ? 0.55 : 1
+                                    keys: tagKeys
+                                }
+                                // Read-only, no access, mount point, link.
+                                Row {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: Tokens.spaceXs
+                                    visible: emblems !== ""
+                                    Repeater {
+                                        model: emblems === "" ? [] : emblems.split(",")
+                                        delegate: Emblem {
+                                            required property string modelData
+                                            kind: modelData
+                                            size: Tokens.px(14)
+                                            framed: false
+                                        }
+                                    }
+                                }
+                                // Copied / cut, after the name (Flea #169).
+                                Glyph {
+                                    visible: clipMark !== ""
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: clipMark === "cut" ? "cut" : "copy"
+                                    size: Tokens.px(14)
+                                    color: clipMark === "cut" ? Tokens.warn : Tokens.hot
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: clipMark === "cut" ? qsTr("cut") : qsTr("copied")
                                 }
                                 Text {
                                     textFormat: Text.PlainText
-                                    id: fileName
-                                    objectName: "fileName"
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: name
-                                    // A cut row is dimmed: it is about to leave.
-                                    color: clipMark === "cut" || isHidden ? Tokens.foregroundDim
-                                                    : (isDir ? Tokens.foregroundBright : Tokens.foreground)
+                                    visible: isSymlink && !linkOk && nameCell.textSpace >= Tokens.fontBody * 18
+                                    text: qsTr("(broken link)")
+                                    color: Tokens.danger
                                     font.family: Tokens.fontFamily
-                                    font.pixelSize: Tokens.fontBody
-                                    elide: Text.ElideMiddle
-                                    maximumLineCount: 1
-                                    width: Math.max(0, Math.min(implicitWidth, nameCell.textSpace
-                                        - (badges.visible ? badges.width + Tokens.spaceLg : 0)))
-                                }
-                                Row {
-                                    id: badges
-                                    objectName: "nameBadges"
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: Tokens.spaceMd
-                                    // Even a heavily tagged link leaves a readable name.
-                                    visible: width > 0 && width + Tokens.fontBody * 5 <= nameCell.textSpace
-                                    // Colour tags (DESIGN §6.25).
-                                    TagDots {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        keys: tagKeys
-                                    }
-                                    // Read-only, no access, mount point, link.
-                                    Row {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        spacing: Tokens.spaceXs
-                                        visible: emblems !== ""
-                                        Repeater {
-                                            model: emblems === "" ? [] : emblems.split(",")
-                                            delegate: Emblem {
-                                                required property string modelData
-                                                kind: modelData
-                                                size: root.emblemSize
-                                                framed: false
-                                            }
-                                        }
-                                    }
-                                    // Copied / cut, after the name (Flea #169).
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        visible: clipMark !== ""
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: clipMark === "cut" ? qsTr("cut") : qsTr("copied")
-                                        color: clipMark === "cut" ? Tokens.warn : Tokens.accent
-                                        font.family: Tokens.fontFamily
-                                        font.pixelSize: Tokens.fontCaption
-                                    }
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        visible: isSymlink && !linkOk && nameCell.textSpace >= Tokens.fontBody * 18
-                                        text: qsTr("(broken link)")
-                                        color: Tokens.danger
-                                        font.family: Tokens.fontFamily
-                                        font.pixelSize: Tokens.fontCaption
-                                    }
+                                    font.pixelSize: Tokens.fontCaption
                                 }
                             }
                         }
-                        Text {
-                            textFormat: Text.PlainText
-                            id: kindText
-                            objectName: "kindCell"
-                            width: kindCol.width
-                            visible: width > 0
-                            anchors.verticalCenter: parent.verticalCenter
-                            rightPadding: Tokens.spaceLg
-                            text: typeText
-                            color: rowItem.secondary
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
-                            elide: Text.ElideRight
-                        }
-                        Text {
-                            textFormat: Text.PlainText
-                            id: sizeText
-                            objectName: "sizeCell"
-                            width: sizeCol.width
-                            visible: width > 0
-                            horizontalAlignment: Text.AlignRight
-                            rightPadding: modCol.visible ? Tokens.spaceLg : 0
-                            anchors.verticalCenter: parent.verticalCenter
-                            elide: Text.ElideRight
-                            text: sizeText_
-                            property string sizeText_: model.sizeText
-                            color: rowItem.secondary
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
-                        }
-                        Text {
-                            textFormat: Text.PlainText
-                            id: modText
-                            objectName: "modCell"
-                            width: modCol.width
-                            visible: width > 0
-                            horizontalAlignment: Text.AlignRight
-                            anchors.verticalCenter: parent.verticalCenter
-                            elide: Text.ElideRight
-                            leftPadding: Tokens.spaceLg
-                            text: modifiedText
-                            color: rowItem.secondary
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
-                        }
+                    }
+                    FileFacts {
+                        id: facts
+                        readonly property string modifiedLabel: modifiedText
+                        anchors.right: parent.right
+                        height: parent.height
+                        whole: list.width
+                        values: [typeText, isDir ? itemsText : sizeText, modifiedText]
+                        ink: rowItem.chosen ? Tokens.foreground : Tokens.foregroundDim
                     }
 
                     // A drop target: any row can receive, but only a folder
@@ -484,7 +347,7 @@ FocusScope {
                         id: dropRing
                         anchors.fill: parent
                         color: "transparent"
-                        border.width: visible ? Math.max(2, Tokens.borderWidth * 2) : 0
+                        border.width: visible ? Tokens.borderWidth * 2 : 0
                         border.color: Tokens.accent
                         visible: root.dropRow === index && (root.dragActive || root.platformDrop)
                         z: 5
@@ -577,7 +440,7 @@ FocusScope {
                     Accessible.role: Accessible.ListItem
                     Accessible.name: name + (isDir ? ", folder" : ", file")
                     Accessible.selectable: true
-                    Accessible.selected: isSelected || rowItem.ListView.isCurrentItem
+                    Accessible.selected: rowItem.chosen
                 }
             }
         }
@@ -587,21 +450,25 @@ FocusScope {
         ScrollIndicator {
             id: rowsScroll
             target: list
+            x: parent.width - width
+            y: header.height
             onOffsetChanged: root.scrollObserved()
         }
 
         // Drag on empty space draws a selection band (Nautilus, Dolphin).
         RubberBand {
             id: rowsBand
-            x: list.x; y: header.height
-            width: list.width; height: list.height
+            // The margins beside the rows are empty space too.
+            x: 0; y: header.height
+            width: parent.width; height: list.height
             view: list
             model: root.model
-            leadingGutter: Tokens.spaceXs
+            inset: header.parent.side
             cellWidth: list.width
-            cellHeight: Tokens.rowHeight
+            cellHeight: root.lineHeight
             columns: 1
             onBandChanged: root.selectionTouched()
+            onEmptied: root.emptied()
         }
         EmptyState {
             id: emptyState

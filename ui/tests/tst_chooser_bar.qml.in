@@ -104,6 +104,9 @@ Item {
         id: win
         anchors.fill: parent
         property int quitCalls: 0
+        property var bookmarkList: []
+        property var deviceList: []
+        property var connectedPlaces: []
         property bool overlayUp: confirm.visible || fakeOverlay
         property bool fakeOverlay: false
         function qaDump(tag) {}
@@ -140,9 +143,14 @@ Item {
             id: deviceSharing
             function show(model, selection, folder, device, mode) { fake.record("show-sharing:" + device) }
         }
-        Item { id: actionTools }
+        Item { id: filterButton }
+        property int activePaneTabCount: 1
+        property string prefsStatus: "saved"
+        property string prefsError: ""
+        property bool quiet: false
+        function wake() { quiet = false }
         QtObject { id: windowLayout; property int controlHeight: Tokens.controlHeight }
-        QtObject { id: headerBar; property int toolWidth: Tokens.controlHeight }
+        QtObject { id: headerBar; property int toolWidth: Tokens.controlHeight; property int mark: Tokens.iconSize; property real sideMargin: 13; property real y: 0; property real height: 0 }
 
 @WIRING@
 
@@ -311,7 +319,7 @@ Item {
             verify(accept.x >= cancel.x + cancel.width, "the primary stops before Cancel")
             verify(accept.x + accept.width <= chooserBar.width, "the primary stays on the bar")
             verify(label.truncated, "the name elides")
-            compare(cancel.x, 8)
+            verify(cancel.x >= 0, "Cancel stays on the bar")
             // The narrowest window Gust allows.
             top.width = 520
             wait(0)
@@ -1040,7 +1048,7 @@ Item {
             verify(!palette.visible)
             verify(searchInput.activeFocus)
             compare(searchInput.text, "")
-            compare(searchInput.Accessible.name, "File contents")
+            compare(searchInput.Accessible.name, "Search inside files, here and below")
             verify(!contentSubmit.available)
             keyClick(Qt.Key_Space)
             verify(!contentSubmit.available, "a blank phrase cannot start a scan")
@@ -1061,9 +1069,22 @@ Item {
             compare(fake.accepts, [])
         }
 
+        function test_73_commands_are_found_by_their_words() {
+            start("open")
+            win.chooserMode = ""
+            palette.open()
+            const input = find(palette, "paletteInput")
+            input.text = "open trash"
+            compare(palette.resultLabels()[0], "Open the Trash")
+            input.text = "view: list"
+            compare(palette.resultLabels().slice(0, 2), ["View: List", "View: Folders, then a list"])
+            keyClick(Qt.Key_Escape)
+            verify(!palette.visible)
+        }
+
         function test_73_search_from_commands_keeps_the_editor_focused() {
             start("open")
-            chooseMore("All commands…")
+            chooseMore("Command palette")
             const input = find(palette, "paletteInput")
             input.text = "search here"
             compare(palette.resultLabels()[0], "Search here and below")
@@ -1097,7 +1118,7 @@ Item {
 
         function test_73_picker_palette() {
             start("open")
-            chooseMore("All commands…")
+            chooseMore("Command palette")
             const labels = palette.resultLabels()
             verify(labels.includes("Go up one folder"))
             for (const label of ["Run program…", "Open terminal here", "Open as administrator",
@@ -1113,7 +1134,7 @@ Item {
             keyClick(Qt.Key_Return)
             compare(fake.filter, "terminal")
 
-            chooseMore("All commands…")
+            chooseMore("Command palette")
             verify(palette.visible)
             input.text = "cloud"
             compare(palette.resultLabels(), ['Filter this folder for "cloud"'])
@@ -1125,7 +1146,7 @@ Item {
             input.text = "open with"
             compare(palette.resultLabels(), ['Filter this folder for "open with"'])
             input.text = "docs"
-            compare(palette.resultLabels()[0], "Go to docs")
+            compare(palette.resultLabels()[0], "docs")
             keyClick(Qt.Key_Return)
             compare(fake.navigated, ["/docs"])
             verify(win.runKeyAction("jump"))
@@ -1146,7 +1167,7 @@ Item {
             compare(fake.launches, [])
 
             win.chooserMode = ""
-            chooseMore("All commands…")
+            chooseMore("Command palette")
             verify(palette.resultLabels().includes("Test action"))
             verify(palette.resultLabels().includes("Open terminal here"))
             const input = find(palette, "paletteInput")

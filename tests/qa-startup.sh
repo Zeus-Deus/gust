@@ -8,7 +8,7 @@ ok "window present"
 wait_for "d['model']['settled']" "True"
 expect "listing loaded"          "d['model']['count']" "11"
 expect_location "starts in the fixture" "$FIXTURE"
-expect "rows view by default"    "d['view']" "rows"
+expect "the suite starts in rows"   "d['view']" "rows"
 expect "standard preset default" "d['preset']" "standard"
 expect "hidden files off"        "d['model']['show_hidden']" "False"
 expect "name sort settled"       "d['model']['settled']" "True"
@@ -19,7 +19,8 @@ python3 "$HERE/assert_shot.py" "$OUTDIR/01-startup.png" Projects Documents items
   && ok "startup screen shows the listing" || bad "startup screen (see $OUTDIR/01-startup.txt)"
 
 say "02 · real key events move the keyboard cursor"
-key Down; key Down
+# The first arrow only shows where the cursor is (DESIGN §6.32).
+key Down; key Down; key Down
 expect "cursor moved with Down" "d['model']['cursor']" "2"
 expect_contains "cursor is on a real entry" "d['model']['cursor_name']" "Documents"
 
@@ -38,7 +39,8 @@ say "04 · Enter opens a folder, Backspace goes back up"
 key Return
 wait_location "$FIXTURE/Projects" >/dev/null
 expect_location "entered Projects" "$FIXTURE/Projects"
-key Return
+# Nothing is chosen in a folder just opened, so Enter needs an arrow first.
+key Down; key Return
 wait_location "$FIXTURE/Projects/omarchy"
 expect_location "entered a nested folder" "$FIXTURE/Projects/omarchy"
 shot 03-nested

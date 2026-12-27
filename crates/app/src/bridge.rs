@@ -55,6 +55,10 @@ pub mod qobject {
         /// Fixed personal Home root, independent of the folder being browsed.
         #[qproperty(QString, home_path)]
         #[qproperty(i32, count)]
+        /// Folders before the first file, or -1 when folders and files mix;
+        /// and whether every file is a picture (Grid's layout, §6.29).
+        #[qproperty(i32, lead_dirs)]
+        #[qproperty(bool, all_pictures)]
         #[qproperty(bool, settled)]
         #[qproperty(bool, show_hidden)]
         #[qproperty(QString, status)]
@@ -87,6 +91,13 @@ pub mod qobject {
         /// The picture for the Columns preview pane, as JSON
         /// {"token":..,"image":..,"video":..}, or "" (DESIGN §6.9.1).
         #[qproperty(QString, columns_visual)]
+        /// Thumbnails for the folder Browse previews, as they are rendered:
+        /// JSON {token: the folder's, urls: {entry token: file URL}}.
+        #[qproperty(QString, columns_thumbs)]
+        /// The search box's rows, as JSON (`everywhere::results`), and the
+        /// thumbnails that follow them: {token: file URL}.
+        #[qproperty(QString, everywhere)]
+        #[qproperty(QString, everywhere_thumbs)]
         #[qproperty(QString, template_items)]
         #[qproperty(QString, peek_visual)]
         /// Facts for the tracked Quick Look file, filled on a worker.
@@ -266,7 +277,28 @@ pub mod qobject {
         fn trash_restore(self: Pin<&mut DirModel>, token: &QString) -> QString;
         #[qsignal]
         fn trash_restore_done(self: Pin<&mut DirModel>, label: QString, message: QString);
-        /// Columns view: fill `columns_side` for the cursor row, on a worker.
+        /// Search everywhere: bring all names up to date on a worker and
+        /// offer something to start from (DESIGN §6.31).
+        #[qinvokable]
+        fn everywhere_open(self: Pin<&mut DirModel>);
+        /// Search for `text`; `everywhere` follows. Replaces a search still
+        /// under way.
+        #[qinvokable]
+        fn everywhere_query(self: Pin<&mut DirModel>, text: &QString);
+        /// The box closed: stop reading and searching. Names are kept.
+        #[qinvokable]
+        fn everywhere_close(self: Pin<&mut DirModel>);
+        /// Not searched for a while: give the memory back.
+        #[qinvokable]
+        fn everywhere_forget(self: &DirModel);
+        /// Open a row, or show it in its folder. Answers with
+        /// `everywhere_done`: empty when it went, else why not.
+        #[qinvokable]
+        fn everywhere_go(self: Pin<&mut DirModel>, token: &QString, show: bool);
+        #[qsignal]
+        fn everywhere_done(self: Pin<&mut DirModel>, error: QString);
+        /// Browse: fill `columns_side` with what the cursor row is, on a
+        /// worker: a folder's first entries, or a file's facts and text.
         #[qinvokable]
         fn request_columns(self: Pin<&mut DirModel>);
         /// Settings as JSON, plus whether Gust is the default file manager.
@@ -771,6 +803,10 @@ pub mod qobject {
         fn navigate_token(self: Pin<&mut DirModel>, token: &QString);
         #[qinvokable]
         fn columns_navigate(self: Pin<&mut DirModel>, token: &QString, revision: &QString) -> bool;
+        /// The same for a file shown in the preview: open the folder it is
+        /// in, with the cursor on it.
+        #[qinvokable]
+        fn columns_reveal(self: Pin<&mut DirModel>, token: &QString, revision: &QString) -> bool;
         #[qinvokable]
         fn published_row(self: &DirModel, old: i32) -> i32;
         #[qsignal]
@@ -1028,6 +1064,10 @@ pub mod qobject {
         /// `cols` items per row (1 for Rows). Index = row * cols + col.
         #[qinvokable]
         fn band_update(self: Pin<&mut DirModel>, r1: i32, r2: i32, c1: i32, c2: i32, cols: i32);
+        /// The same for tiles of different sizes: the covered rows as
+        /// inclusive [from, to, from, to, …] pairs.
+        #[qinvokable]
+        fn band_rows(self: Pin<&mut DirModel>, ranges: &QVector_i32);
         /// What a key press means under a preset ("standard", "vim", "mac",
         /// "windows"): an action name, "tab-N", or "" when the window's own
         /// handler decides. One table drives this and the `?` key map.
@@ -1062,6 +1102,10 @@ pub mod qobject {
         fn sel_contains(self: &DirModel, row: i32) -> bool;
         #[qinvokable]
         fn sel_count(self: &DirModel) -> i32;
+        /// Several chosen entries at a glance, as JSON: the first few, how
+        /// many of each kind, and the colours all of them have.
+        #[qinvokable]
+        fn selection_summary(self: &DirModel) -> QString;
         /// Status-line summary, e.g. "3 selected · 2.3 GB".
         #[qinvokable]
         fn sel_summary(self: &DirModel) -> QString;
@@ -1244,6 +1288,8 @@ const ROLE_CLIP: i32 = 0x010C;
 const ROLE_ICON_KEY: i32 = 0x010D;
 const ROLE_EMBLEMS: i32 = 0x010E;
 const ROLE_TAGS: i32 = 0x010F;
+const ROLE_ITEMS: i32 = 0x0110;
+const ROLE_COVER: i32 = 0x0111;
 
 struct HistoryVisit {
     key: LocationKey,
@@ -1255,6 +1301,20 @@ pub struct DirModelRust {
     empty_scope: QString,
     columns_side: QString,
     columns_visual: QString,
+    columns_thumbs: QString,
+    everywhere: QString,
+    everywhere_thumbs: QString,
+    /// What is typed in the search box.
+    everywhere_text: String,
+    /// Rows for an empty box.
+    everywhere_start: crate::everywhere::Shown,
+    everywhere_paths: std::collections::HashMap<String, PathBuf>,
+    /// The reading of names, and the search now under way.
+    everywhere_read: CancelToken,
+    everywhere_search: CancelToken,
+    everywhere_busy: bool,
+    /// More names came in during that search.
+    everywhere_again: bool,
     columns_visual_cancel: CancelToken,
     columns_gen: u64,
     template_items: QString,
@@ -1293,6 +1353,8 @@ pub struct DirModelRust {
     tab_disclosure_path: QString,
     home_path: QString,
     count: i32,
+    lead_dirs: i32,
+    all_pictures: bool,
     settled: bool,
     show_hidden: bool,
     status: QString,
@@ -1414,6 +1476,11 @@ pub struct DirModelRust {
     /// Cancels the folder-size pass when the location changes.
     size_cancel: CancelToken,
     size_work: crate::thumbnails::Work,
+    /// What each folder on screen holds, by name.
+    faces: std::collections::HashMap<std::ffi::OsString, FolderFace>,
+    faces_dir: Option<PathBuf>,
+    face_cancel: CancelToken,
+    face_work: crate::thumbnails::Work,
     /// What the in-flight drag carries, captured when it started.
     drag_payload: Vec<PathBuf>,
     /// The mount table as it was when the drag started: decides whether a
@@ -1432,7 +1499,7 @@ pub struct DirModelRust {
     /// What was selected when the current rubber band started.
     band_base: Option<std::sync::Arc<crate::projection::BandBase>>,
     band_active: bool,
-    band_rectangle: Option<crate::projection::BandRect>,
+    band_rectangle: Option<Vec<crate::projection::BandRect>>,
     jump_rev: i32,
     jump_completion: QString,
     places_json: QString,
@@ -1496,6 +1563,8 @@ impl Drop for DirModelRust {
         }
         self.peek_visual_cancel.cancel();
         self.columns_visual_cancel.cancel();
+        self.everywhere_read.cancel();
+        self.everywhere_search.cancel();
         self.peek_facts_ticket.cancel();
         self.connect_cancel.cancel();
         self.bookmark_connect_cancel.cancel();
@@ -1766,6 +1835,8 @@ impl DirModelRust {
             tab_disclosure_path: QString::from(&frame.all.key.tab_path()),
             home_path: QString::from(&std::env::var("HOME").unwrap_or_default()),
             count: 0,
+            lead_dirs: 0,
+            all_pictures: false,
             settled: false,
             show_hidden: chooser_show_hidden().unwrap_or(false),
             status: QString::from("starting"),
@@ -1775,6 +1846,16 @@ impl DirModelRust {
             empty_scope: QString::default(),
             columns_side: QString::from(""),
             columns_visual: QString::from(""),
+            columns_thumbs: QString::from(""),
+            everywhere: QString::default(),
+            everywhere_thumbs: QString::default(),
+            everywhere_text: String::new(),
+            everywhere_start: Default::default(),
+            everywhere_paths: Default::default(),
+            everywhere_read: CancelToken::new(),
+            everywhere_search: CancelToken::new(),
+            everywhere_busy: false,
+            everywhere_again: false,
             columns_visual_cancel: CancelToken::new(),
             columns_gen: 0,
             template_items: QString::from("[]"),
@@ -1884,6 +1965,10 @@ impl DirModelRust {
 
             size_cancel: CancelToken::new(),
             size_work: crate::thumbnails::Work::default(),
+            faces: Default::default(),
+            faces_dir: None,
+            face_cancel: CancelToken::new(),
+            face_work: crate::thumbnails::Work::default(),
             drag_payload: Vec::new(),
             drag_mounts: Vec::new(),
             finding: false,
@@ -1943,6 +2028,16 @@ impl DirModelRust {
             ascending: self.sort_ascending,
             dirs_first: self.folders_first,
         }
+    }
+
+    fn face_of(&self, e: &Entry) -> Option<&FolderFace> {
+        if e.kind != EntryKind::Dir
+            || self.finding
+            || self.faces_dir.as_deref() != self.key.as_path()
+        {
+            return None;
+        }
+        self.faces.get(&e.name)
     }
 
     fn entry_at(&self, row: i32) -> Option<&Entry> {
@@ -2048,6 +2143,19 @@ fn devices_cache() -> &'static std::sync::Mutex<SidebarDevices> {
         std::sync::Mutex::new(SidebarDevices {
             json: "[]".into(),
             ..Default::default()
+        })
+    })
+}
+
+/// How full a mounted drive is: {total, free}, in bytes. For a worker: a
+/// drive that is failing can take a while to say.
+fn space_of(mount: &Path) -> Option<serde_json::Value> {
+    let s = rustix::fs::statvfs(mount).ok()?;
+    let (total, free) = (s.f_blocks * s.f_frsize, s.f_bavail * s.f_frsize);
+    (total > 0).then(|| {
+        serde_json::json!({
+            "total": total, "free": free, "used": 1.0 - free as f64 / total as f64,
+            "text": format!("{} free of {}", human_size(free), human_size(total)),
         })
     })
 }
@@ -2170,6 +2278,16 @@ fn human_size(bytes: u64) -> String {
     } else {
         format!("{v:.1} {}", UNITS[u])
     }
+}
+
+/// What one folder shows on its tile, true while its own modification time
+/// is `mtime`: that changes whenever an entry is added or removed.
+#[derive(Clone)]
+struct FolderFace {
+    mtime: i64,
+    children: gust_core::dirsize::Children,
+    /// The cover's picture, once it is ready.
+    url: String,
 }
 
 // A refused or unreadable walk is cached to avoid repeated probes. Keep
@@ -2299,6 +2417,10 @@ fn open_refusal_reason(refusal: gust_core::open::OpenRefusal) -> String {
         other => other.to_string(),
     }
 }
+
+/// Entries Browse shows of the folder under the cursor. A glance: the rest is
+/// one click away.
+const PREVIEW_ENTRIES: usize = 60;
 
 impl qobject::DirModel {
     /// The Qt thread handle, or None before the object is fully constructed.
@@ -2515,6 +2637,7 @@ impl qobject::DirModel {
             reuse,
             live: false,
             thumbnail_names: Vec::new(),
+            thumbnail_size: gust_thumbs::ThumbSize::Normal,
         });
     }
 
@@ -2585,6 +2708,7 @@ impl qobject::DirModel {
 
         let cancel = CancelToken::new();
         self.as_mut().rust_mut().thumb_cancel = cancel.clone();
+        let size = self.as_ref().frame.shape.thumbnail_size();
 
         let Some(thread) = self.as_ref().qt_thread_handle() else {
             self.as_mut().rust_mut().thumb_work.finish();
@@ -2610,7 +2734,7 @@ impl qobject::DirModel {
                         Self::publish_thumbnails(model, gen, listing, &publish_cancel, batch);
                     });
                 };
-                crate::thumbnails::run(&dir, want, &cancel, &publish);
+                crate::thumbnails::run(&dir, want, size, &cancel, &publish);
                 let mut detected = Vec::new();
                 for name in unknown {
                     if cancel.is_cancelled() {
@@ -2624,7 +2748,7 @@ impl qobject::DirModel {
                     }
                 }
                 if !detected.is_empty() {
-                    crate::thumbnails::run(&dir, detected, &cancel, &publish);
+                    crate::thumbnails::run(&dir, detected, size, &cancel, &publish);
                 }
                 let _ = thread.queue(move |mut model| {
                     if model.as_mut().rust_mut().thumb_work.finish() {
@@ -3455,6 +3579,223 @@ impl qobject::DirModel {
         QString::default()
     }
 
+    fn everywhere_open(mut self: Pin<&mut Self>) {
+        self.as_mut().everywhere_close();
+        let cancel = CancelToken::new();
+        {
+            let mut r = self.as_mut().rust_mut();
+            r.everywhere_read = cancel.clone();
+            r.everywhere_text.clear();
+            r.everywhere_start = Default::default();
+            r.everywhere_paths.clear();
+        }
+        self.as_mut().set_everywhere(QString::default());
+        self.as_mut().set_everywhere_thumbs(QString::default());
+        let hidden = self.as_ref().frame.hidden;
+        let (Some(thread), Some(home)) = (
+            self.as_ref().qt_thread_handle(),
+            std::env::var_os("HOME").map(PathBuf::from),
+        ) else {
+            return;
+        };
+        let work = move || {
+            let roots = gust_core::everywhere::places::current(&home);
+            let favour = crate::everywhere::favour();
+            let start = crate::everywhere::suggestions(&favour, &roots);
+            let nowhere = roots.is_empty();
+            let open = cancel.clone();
+            let _ = thread.queue(move |mut model| {
+                if open.is_cancelled() {
+                    return;
+                }
+                model.as_mut().rust_mut().everywhere_start = start;
+                if nowhere {
+                    let why = QString::from(&model.as_ref().everywhere_start.json);
+                    model.as_mut().set_everywhere(why);
+                } else if model.as_ref().everywhere_text.is_empty() {
+                    model.everywhere_run(true);
+                }
+            });
+            // Search again as the names grow by half, not at every report: the
+            // two compete for the same disk and processor.
+            let mut next = 0;
+            crate::everywhere::INDEX.refresh(&roots, hidden, &favour, &cancel, |names| {
+                if names.reading && names.items() < next {
+                    return;
+                }
+                next = names.items() * 3 / 2;
+                let open = cancel.clone();
+                let _ = thread.queue(move |model| {
+                    if !open.is_cancelled() {
+                        model.everywhere_run(false);
+                    }
+                });
+            });
+        };
+        std::thread::Builder::new()
+            .name("gust-names".into())
+            .spawn(work)
+            .ok();
+    }
+
+    fn everywhere_query(mut self: Pin<&mut Self>, text: &QString) {
+        self.as_mut().rust_mut().everywhere_text = text.to_string().trim().to_owned();
+        self.everywhere_run(true);
+    }
+
+    /// Search again: for a new text at once, for new names only when the
+    /// search under way is done, so that one always finishes.
+    fn everywhere_run(mut self: Pin<&mut Self>, new_text: bool) {
+        if self.as_ref().everywhere_busy && !new_text {
+            self.as_mut().rust_mut().everywhere_again = true;
+            return;
+        }
+        let text = self.as_ref().everywhere_text.clone();
+        let hidden = self.as_ref().frame.hidden;
+        let cancel = CancelToken::new();
+        let start = text
+            .is_empty()
+            .then(|| self.as_ref().everywhere_start.clone());
+        if start.is_some() && !new_text {
+            return; // names do not change what an empty box offers
+        }
+        {
+            let mut r = self.as_mut().rust_mut();
+            r.everywhere_search.cancel();
+            r.everywhere_search = cancel.clone();
+            r.everywhere_busy = true;
+            r.everywhere_again = false;
+        }
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            return;
+        };
+        let work = move || {
+            let shown = match start {
+                Some(shown) => shown,
+                None => {
+                    let names = crate::everywhere::INDEX.snapshot();
+                    let query = gust_core::everywhere::Query::new(&text);
+                    let rows = crate::everywhere::ROWS;
+                    let Some(found) = names.search(&query, hidden, rows, &cancel) else {
+                        return;
+                    };
+                    crate::everywhere::results(&text, &found, &names)
+                }
+            };
+            let (json, paths) = (shown.json, shown.paths);
+            let current = cancel.clone();
+            let _ = thread.queue(move |mut model| {
+                if current.is_cancelled() {
+                    return;
+                }
+                let again = {
+                    let mut r = model.as_mut().rust_mut();
+                    r.everywhere_busy = false;
+                    r.everywhere_paths = paths;
+                    std::mem::take(&mut r.everywhere_again)
+                };
+                model.as_mut().set_everywhere(QString::from(&json));
+                if again {
+                    model.everywhere_run(false);
+                }
+            });
+            // Pictures once typing pauses, from the sandboxed renderer. The
+            // paths are absolute, so the folder they are joined to is moot.
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let mut urls = serde_json::Map::new();
+            let size = gust_thumbs::ThumbSize::Normal;
+            crate::thumbnails::run(Path::new("/"), shown.pictures, size, &cancel, |batch| {
+                for (path, url) in batch.into_iter().filter(|(_, url)| !url.is_empty()) {
+                    urls.insert(LocationKey::local(Path::new(&path)).to_token(), url.into());
+                }
+                let json = serde_json::Value::Object(urls.clone()).to_string();
+                let current = cancel.clone();
+                let _ = thread.queue(move |mut model| {
+                    if !current.is_cancelled() {
+                        model.as_mut().set_everywhere_thumbs(QString::from(&json));
+                    }
+                });
+            });
+        };
+        std::thread::Builder::new()
+            .name("gust-everywhere".into())
+            .spawn(work)
+            .ok();
+    }
+
+    fn everywhere_close(mut self: Pin<&mut Self>) {
+        let mut r = self.as_mut().rust_mut();
+        r.everywhere_read.cancel();
+        r.everywhere_search.cancel();
+        r.everywhere_busy = false;
+        r.everywhere_again = false;
+    }
+
+    fn everywhere_forget(&self) {
+        // Waits for a reading that is just stopping, so not on this thread.
+        std::thread::Builder::new()
+            .name("gust-forget".into())
+            .spawn(crate::everywhere::forget)
+            .ok();
+    }
+
+    fn everywhere_go(self: Pin<&mut Self>, token: &QString, show: bool) {
+        let path = self
+            .as_ref()
+            .everywhere_paths
+            .get(&token.to_string())
+            .cloned();
+        let (Some(path), Some(thread)) = (path, self.as_ref().qt_thread_handle()) else {
+            self.everywhere_done(QString::from("That result changed; choose it again."));
+            return;
+        };
+        let work = move || {
+            use std::os::unix::fs::PermissionsExt;
+            let name = path.file_name().unwrap_or(path.as_os_str()).to_owned();
+            let label = gust_core::location::escape_for_display(&name);
+            // The names may be a moment old: look before going anywhere.
+            let error = match path.symlink_metadata() {
+                Err(_) => format!("\"{label}\" is no longer there."),
+                Ok(_) if show || path.is_dir() => {
+                    let _ = thread.queue(move |mut model| {
+                        if !show {
+                            model.as_mut().navigate_path(path);
+                        } else if let Some(dir) = path.parent() {
+                            if gust_core::location::same_place(&model.as_ref().key, dir) {
+                                model.as_mut().relist_focusing(name);
+                            } else {
+                                model
+                                    .as_mut()
+                                    .navigate_path_focusing(dir.to_path_buf(), Some(name));
+                            }
+                        }
+                        model.everywhere_done(QString::default());
+                    });
+                    return;
+                }
+                Ok(_) if admin_session() => ADMIN_REFUSAL.to_string(),
+                Ok(_) => {
+                    // A link's own mode says nothing: ask about its target.
+                    let mode = path.metadata().ok().map(|m| m.permissions().mode());
+                    if gust_core::mime::needs_trusted_launch(&name, mode) {
+                        "Programs are not started from search. Show it in its folder instead."
+                            .to_string()
+                    } else {
+                        open_reporting(Some(thread.clone()), &path, mode)
+                            .err()
+                            .map(|e| e.to_string())
+                            .unwrap_or_default()
+                    }
+                }
+            };
+            let _ = thread.queue(move |model| model.everywhere_done(QString::from(&error)));
+        };
+        std::thread::Builder::new()
+            .name("gust-everywhere-go".into())
+            .spawn(work)
+            .ok();
+    }
+
     fn request_columns(mut self: Pin<&mut Self>) {
         let Some(here) = self.as_ref().key.as_path().map(Path::to_path_buf) else {
             return;
@@ -3477,47 +3818,175 @@ impl qobject::DirModel {
         let Some(thread) = self.as_ref().qt_thread_handle() else {
             return;
         };
-        std::thread::Builder::new().name("gust-columns".into()).spawn(move||{
-            let token=|path:&Path|LocationKey::local(path).to_token();
-            let mut tokens=std::collections::HashSet::new();
-            let mut names=|dir:&Path,cap,mark:Option<&std::ffi::OsStr>|{
-                let bounded=gust_core::columns::list_names_bounded(dir,cap,hidden,std::time::Duration::from_secs(2));
-                let rows:Vec<_>=bounded.names.iter().map(|(name,is_dir)|{let child=token(&dir.join(name));tokens.insert(child.clone());
-                    serde_json::json!({"n":gust_core::location::escape_for_display(name),"d":is_dir,"cur":mark.is_some_and(|m|m==name),"token":child})}).collect();
-                serde_json::json!({"names":rows,"more":bounded.more,"error":bounded.error.unwrap_or_default()})
+        let work = move || {
+            let token = |path: &Path| LocationKey::local(path).to_token();
+            let shown = |name: &std::ffi::OsStr| gust_core::location::escape_for_display(name);
+            let mut tokens = std::collections::HashSet::new();
+            // What to render for a previewed folder once its names are shown.
+            let mut wanted = Vec::new();
+            let mut folders: Vec<std::ffi::OsString> = Vec::new();
+            let mut size = gust_thumbs::ThumbSize::Normal;
+            let path = cursor.as_ref().map(|(name, _)| here.join(name));
+            let mut peek = match (&cursor, &path) {
+                (Some((_, true)), Some(path)) => {
+                    let listed = gust_core::columns::list_names_bounded(
+                        path,
+                        PREVIEW_ENTRIES,
+                        hidden,
+                        std::time::Duration::from_secs(2),
+                    );
+                    let files = listed.names.iter().filter(|(_, is_dir)| !is_dir);
+                    let mimes: Vec<_> = files
+                        .map(|(name, _)| (name.clone(), gust_core::mime::thumbnail_mime(name)))
+                        .collect();
+                    let pictures =
+                        crate::projection::Shape::is_mosaic(mimes.iter().map(|(_, mime)| *mime));
+                    size = crate::projection::Shape::size_for(pictures);
+                    let names: Vec<_> = listed
+                        .names
+                        .iter()
+                        .map(|(name, is_dir)| {
+                            let child = token(&path.join(name));
+                            tokens.insert(child.clone());
+                            serde_json::json!({"n": shown(name), "d": is_dir, "token": child})
+                        })
+                        .collect();
+                    let dirs = listed.names.len() - mimes.len();
+                    folders = listed
+                        .names
+                        .iter()
+                        .filter(|(_, is_dir)| *is_dir)
+                        .map(|(name, _)| name.clone())
+                        .collect();
+                    wanted = mimes
+                        .into_iter()
+                        .filter_map(|(name, mime)| Some((name, mime?)))
+                        .collect();
+                    serde_json::json!({
+                        "kind": "dir", "names": names, "more": listed.more, "dirs": dirs,
+                        "pictures": pictures, "error": listed.error.unwrap_or_default(),
+                    })
+                }
+                (Some(_), Some(path)) if gust_core::stall::needs_probe(path) => serde_json::json!({
+                    "kind": "file", "kindWords": "", "sizeText": "", "lines": [],
+                    "noPreview": "Previews are off on network places",
+                }),
+                (Some(_), Some(path)) => {
+                    let peek = gust_core::peek::peek(path);
+                    let modified = path
+                        .symlink_metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_secs());
+                    serde_json::json!({
+                        "kind": "file", "kindWords": peek.kind_words,
+                        "sizeText": human_size(peek.size), "mode": peek.mode_line,
+                        "modified": modified,
+                        "lines": peek.text.into_iter().take(40).collect::<Vec<_>>(),
+                        "noPreview": peek.no_preview_reason.unwrap_or_default(),
+                    })
+                }
+                _ => serde_json::Value::Null,
             };
-            let parent=match(here.parent(),here.file_name()){
-                (Some(dir),Some(me))=>{let mut value=names(dir,200,Some(me));value["path"]=serde_json::json!(gust_core::location::escape_for_display(dir.as_os_str()));value["token"]=serde_json::json!(token(dir));value},
-                _=>serde_json::Value::Null,
-            };
-            let peek=match &cursor {
-                Some((name,true))=>{let path=here.join(name);let mut value=names(&path,60,None);value["kind"]=serde_json::json!("dir");value["name"]=serde_json::json!(gust_core::location::escape_for_display(name));value["token"]=serde_json::json!(token(&path));value["path"]=serde_json::json!(gust_core::location::escape_for_display(path.as_os_str()));value},
-                Some((name,false))=>{let path=here.join(name);let mut value=if gust_core::stall::needs_probe(&path){serde_json::json!({"kindWords":"","sizeText":"","lines":[],"noPreview":"Previews are off on network places"})}else{
-                    let peek=gust_core::peek::peek(&path);serde_json::json!({"kindWords":peek.kind_words,"sizeText":human_size(peek.size),"mode":peek.mode_line,"lines":peek.text.into_iter().take(40).collect::<Vec<_>>(),"noPreview":peek.no_preview_reason.unwrap_or_default()})};
-                    value["kind"]=serde_json::json!("file");value["name"]=serde_json::json!(gust_core::location::escape_for_display(name));value["token"]=serde_json::json!(token(&path));value["path"]=serde_json::json!(gust_core::location::escape_for_display(path.as_os_str()));value},
-                None=>serde_json::Value::Null,
-            };
-            let picture=cursor.as_ref().filter(|(_,is_dir)|!is_dir).map(|(name,_)|here.join(name));
-            for value in [&parent,&peek]{if let Some(token)=value["token"].as_str(){tokens.insert(token.to_string());}}
-            let revision=format!("{listing}:{display_revision}:{gen}");
-            let json=serde_json::json!({"parent":parent,"peek":peek,"revision":revision}).to_string();
-            let _=thread.queue(move|mut model|{
-                let same_cursor=model.as_ref().entry_at(model.as_ref().cursor).map(|e|&e.name)==cursor.as_ref().map(|(name,_)|name);
-                if model.as_ref().columns_gen==gen && model.as_ref().frame.display_revision==display_revision && same_cursor{
-                    {let mut r=model.as_mut().rust_mut();r.columns_revision=revision;r.columns_cursor=cursor.map(|(name,_)|name);r.columns_tokens=tokens;}
+            let peek_token = path.as_deref().map(token).unwrap_or_default();
+            if let (Some((name, _)), Some(path)) = (&cursor, &path) {
+                peek["name"] = serde_json::json!(shown(name));
+                peek["path"] = serde_json::json!(shown(path.as_os_str()));
+                peek["token"] = serde_json::json!(peek_token);
+                tokens.insert(peek_token.clone());
+            }
+            let is_dir = cursor.as_ref().is_some_and(|(_, is_dir)| *is_dir);
+            let revision = format!("{listing}:{display_revision}:{gen}");
+            let json = serde_json::json!({"peek": peek, "revision": revision}).to_string();
+            let _ = thread.queue(move |mut model| {
+                let same_cursor = model
+                    .as_ref()
+                    .entry_at(model.as_ref().cursor)
+                    .map(|e| &e.name)
+                    == cursor.as_ref().map(|(name, _)| name);
+                if model.as_ref().columns_gen == gen
+                    && model.as_ref().frame.display_revision == display_revision
+                    && same_cursor
+                {
+                    {
+                        let mut r = model.as_mut().rust_mut();
+                        r.columns_revision = revision;
+                        r.columns_cursor = cursor.map(|(name, _)| name);
+                        r.columns_tokens = tokens;
+                    }
                     model.as_mut().set_columns_side(QString::from(&json));
                 }
             });
-            // The names and facts above are already on screen; a picture may
-            // take a render, so it follows on its own. Only this worker's
-            // sandboxed PNG is ever decoded by the window.
-            let Some(visual)=picture.and_then(|path|Self::columns_visual_json(&path,&visual_cancel)) else{return};
-            let _=thread.queue(move|mut model|{
-                if model.as_ref().columns_gen==gen && !visual_cancel.is_cancelled(){
-                    model.as_mut().set_columns_visual(QString::from(&visual));
+            // The names and facts above are already on screen; pictures may
+            // take a render, so they follow on their own. Only this worker's
+            // sandboxed PNGs are ever decoded by the window.
+            let Some(path) = path else { return };
+            if !is_dir {
+                let Some(visual) = Self::columns_visual_json(&path, &visual_cancel) else {
+                    return;
+                };
+                let _ = thread.queue(move |mut model| {
+                    if model.as_ref().columns_gen == gen && !visual_cancel.is_cancelled() {
+                        model.as_mut().set_columns_visual(QString::from(&visual));
+                    }
+                });
+                return;
+            }
+            if (wanted.is_empty() && folders.is_empty())
+                || admin_session()
+                || gust_core::stall::needs_probe(&path)
+            {
+                return;
+            }
+            // Waits out a held arrow key, as the single picture does.
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            // How much each folder in it holds, and a photo for those of
+            // pictures, as on the tiles of the grid.
+            let mut items = serde_json::Map::new();
+            for name in folders {
+                let Some(held) = gust_core::dirsize::children(&path.join(&name), &visual_cancel)
+                else {
+                    continue;
+                };
+                let n = held.shown + if hidden { held.hidden } else { 0 };
+                items.insert(token(&path.join(&name)), count_items(n).into());
+                if let Some(cover) = held.cover {
+                    if let Some(mime) = gust_core::mime::thumbnail_mime(&cover) {
+                        wanted.push((Path::new(&name).join(cover).into_os_string(), mime));
+                    }
                 }
+            }
+            let publish = |urls: &serde_json::Map<String, serde_json::Value>| {
+                let json = serde_json::json!({"token": peek_token, "urls": urls, "items": items})
+                    .to_string();
+                let cancel = visual_cancel.clone();
+                let _ = thread.queue(move |mut model| {
+                    if model.as_ref().columns_gen == gen && !cancel.is_cancelled() {
+                        model.as_mut().set_columns_thumbs(QString::from(&json));
+                    }
+                });
+            };
+            let mut urls = serde_json::Map::new();
+            if !items.is_empty() {
+                publish(&urls);
+            }
+            crate::thumbnails::run(&path, wanted, size, &visual_cancel, |batch| {
+                for (name, url) in batch.into_iter().filter(|(_, url)| !url.is_empty()) {
+                    // A cover belongs to the folder it is in.
+                    let of = match Path::new(&name).parent() {
+                        Some(folder) if !folder.as_os_str().is_empty() => path.join(folder),
+                        _ => path.join(&name),
+                    };
+                    urls.insert(token(&of), url.into());
+                }
+                publish(&urls);
             });
-        }).ok();
+        };
+        std::thread::Builder::new()
+            .name("gust-columns".into())
+            .spawn(work)
+            .ok();
     }
 
     /// The Columns preview picture for one file, or None when it has none.
@@ -3546,8 +4015,34 @@ impl qobject::DirModel {
         Some(value.to_string())
     }
     fn columns_navigate(mut self: Pin<&mut Self>, token: &QString, revision: &QString) -> bool {
-        if self.as_mut().refuse_pending_selection() {
+        let Some(path) = self.as_mut().columns_admit(token, revision) else {
             return false;
+        };
+        self.as_mut().navigate_path(path);
+        true
+    }
+
+    fn columns_reveal(mut self: Pin<&mut Self>, token: &QString, revision: &QString) -> bool {
+        let Some(path) = self.as_mut().columns_admit(token, revision) else {
+            return false;
+        };
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return false;
+        };
+        self.as_mut()
+            .navigate_path_focusing(dir.to_path_buf(), Some(name.to_owned()));
+        true
+    }
+
+    /// The path a preview entry stands for, if the preview it was drawn from
+    /// is still the one for this folder and cursor row.
+    fn columns_admit(
+        mut self: Pin<&mut Self>,
+        token: &QString,
+        revision: &QString,
+    ) -> Option<PathBuf> {
+        if self.as_mut().refuse_pending_selection() {
+            return None;
         }
         let same_cursor = self
             .as_ref()
@@ -3570,13 +4065,9 @@ impl qobject::DirModel {
                 "That preview changed; choose the item again.",
             ));
             self.as_mut().request_columns();
-            return false;
+            return None;
         }
-        let Some(path) = gust_core::location::PathToken::parse(&token) else {
-            return false;
-        };
-        self.as_mut().navigate_path(path.as_path().to_path_buf());
-        true
+        gust_core::location::PathToken::parse(&token).map(|path| path.as_path().to_path_buf())
     }
 
     fn preferences_subscribe(mut self: Pin<&mut Self>) {
@@ -3672,7 +4163,7 @@ impl qobject::DirModel {
             "key_preset": st.key_preset_name(),
             "show_hidden": chooser_show_hidden().unwrap_or(st.show_hidden),
             "folders_first": st.folders_first,
-            "sidebar": st.sidebar, "density": st.density_name(),
+            "sidebar": st.sidebar, "sidebar_width": st.sidebar_width, "view": st.view.as_str(), "browse": st.browse, "browse_width": st.browse_width, "density": st.density_name(),
             "renderer": st.renderer_name(), "restore_tabs": st.restore_tabs,
             "spacing": st.density.spacing(), "is_default": integration.is_default,
             "omarchy_keys": integration.omarchy_keys, "file_dialogs": integration.file_dialogs,
@@ -5078,6 +5569,7 @@ impl qobject::DirModel {
                 "mounted": d.is_mounted(), "empty": d.is_empty_drive(),
                 "canAct": can_act && matches!(row.evidence(), DeviceEvidence::Available(_)),
                 "encrypted": d.encrypted, "locked": d.is_locked(), "revision": revision,
+                "space": d.mount_point.as_deref().and_then(space_of),
             }).to_string());
         }
         // Phones and cameras (no block device; read from sysfs and udev).
@@ -6952,6 +7444,179 @@ impl qobject::DirModel {
         }
     }
 
+    /// Count what the folders on screen hold, and find a cover for those of
+    /// pictures, on one worker. A folder is counted again only when its own
+    /// modification time moved. Counts come first, all of them; covers after.
+    fn start_faces(mut self: Pin<&mut Self>) {
+        let Some(dir) = self.as_ref().key.as_path().map(|p| p.to_path_buf()) else {
+            return;
+        };
+        if self.as_ref().finding || self.as_ref().frame.all.risky {
+            return;
+        }
+        if self.as_ref().faces_dir.as_deref() != Some(&dir) {
+            let mut r = self.as_mut().rust_mut();
+            r.face_cancel.cancel();
+            r.face_work.invalidate();
+            r.faces.clear();
+            r.faces_dir = Some(dir.clone());
+        }
+        let covers = self.as_ref().thumbs_wanted && !admin_session();
+        let want: Vec<(std::ffi::OsString, i64, Option<std::ffi::OsString>)> = {
+            let r = self.as_ref();
+            let (first, count) = r.view_rows;
+            r.visible[gust_core::dirsize::rows_in_view(first, count, r.visible.len())]
+                .iter()
+                .filter_map(|i| r.all.get(*i))
+                .filter(|e| e.kind == EntryKind::Dir)
+                .filter_map(|e| Some((e, e.meta?.mtime)))
+                .filter_map(|(e, mtime)| match r.faces.get(&e.name) {
+                    Some(f) if f.mtime == mtime => (covers && f.url.is_empty())
+                        .then(|| f.children.cover.clone())
+                        .flatten()
+                        .map(|cover| (e.name.clone(), mtime, Some(cover))),
+                    _ => Some((e.name.clone(), mtime, None)),
+                })
+                .collect()
+        };
+        if want.is_empty() {
+            return;
+        }
+        // The pass is what it is asked to read, not which rows are shown:
+        // details arrive after the first report of the same rows.
+        let pass = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (&dir, &want, covers).hash(&mut h);
+            (h.finish(), 0, 0)
+        };
+        match self.as_mut().rust_mut().face_work.request(pass) {
+            crate::thumbnails::Admission::Unchanged => return,
+            crate::thumbnails::Admission::Pending => {
+                self.as_ref().face_cancel.cancel();
+                return;
+            }
+            crate::thumbnails::Admission::Start => {}
+        }
+        let cancel = CancelToken::new();
+        self.as_mut().rust_mut().face_cancel = cancel.clone();
+        let size = self.as_ref().frame.shape.thumbnail_size();
+        let Some(thread) = self.as_ref().qt_thread_handle() else {
+            self.as_mut().rust_mut().face_work.finish();
+            self.as_mut().rust_mut().face_work.invalidate();
+            return;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("gust-faces".into())
+            .spawn(move || {
+                let mut found = Vec::new();
+                let mut pictures = Vec::new();
+                for (name, mtime, known) in want {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    let cover = match known {
+                        Some(cover) => Some(cover),
+                        None => {
+                            let Some(children) =
+                                gust_core::dirsize::children(&dir.join(&name), &cancel)
+                            else {
+                                continue;
+                            };
+                            let cover = children.cover.clone();
+                            found.push((name.clone(), mtime, children));
+                            cover
+                        }
+                    };
+                    if let Some(cover) = cover.filter(|_| covers) {
+                        if let Some(mime) = gust_core::mime::thumbnail_mime(&cover) {
+                            pictures.push((Path::new(&name).join(cover).into_os_string(), mime));
+                        }
+                    }
+                }
+                let counted = dir.clone();
+                let stop = cancel.clone();
+                let _ = thread.queue(move |mut model| {
+                    if stop.is_cancelled() || model.as_ref().faces_dir.as_ref() != Some(&counted) {
+                        return;
+                    }
+                    let mut changed = Vec::new();
+                    for (name, mtime, children) in found {
+                        // Keep the old cover up until the new one is ready.
+                        let old = model.as_mut().rust_mut().faces.remove(&name);
+                        let url = old
+                            .filter(|f| {
+                                children.cover.is_some() && f.children.cover == children.cover
+                            })
+                            .map(|f| f.url)
+                            .unwrap_or_default();
+                        let face = FolderFace {
+                            mtime,
+                            children,
+                            url,
+                        };
+                        model.as_mut().rust_mut().faces.insert(name.clone(), face);
+                        changed.push(name);
+                    }
+                    model.as_mut().faces_changed(&changed);
+                });
+                crate::thumbnails::run(&dir, pictures, size, &cancel, |batch| {
+                    let (dir, stop) = (dir.clone(), cancel.clone());
+                    let _ = thread.queue(move |mut model| {
+                        if stop.is_cancelled() || model.as_ref().faces_dir.as_ref() != Some(&dir) {
+                            return;
+                        }
+                        let mut changed = Vec::new();
+                        for (path, url) in batch.into_iter().filter(|(_, url)| !url.is_empty()) {
+                            let Some(name) =
+                                Path::new(&path).parent().map(|p| p.as_os_str().to_owned())
+                            else {
+                                continue;
+                            };
+                            if let Some(face) = model.as_mut().rust_mut().faces.get_mut(&name) {
+                                face.url = url;
+                                changed.push(name);
+                            }
+                        }
+                        model.as_mut().faces_changed(&changed);
+                    });
+                });
+                let _ = thread.queue(|mut model| {
+                    if model.as_mut().rust_mut().face_work.finish() {
+                        model.as_mut().start_faces();
+                    }
+                });
+            });
+        if spawned.is_err() {
+            self.as_mut().rust_mut().face_work.finish();
+            self.as_mut().rust_mut().face_work.invalidate();
+        }
+    }
+
+    fn faces_changed(mut self: Pin<&mut Self>, names: &[std::ffi::OsString]) {
+        let mut roles = cxx_qt_lib::QVector::<i32>::default();
+        roles.append(ROLE_ITEMS);
+        roles.append(ROLE_COVER);
+        for name in names {
+            let Some(row) = self
+                .as_ref()
+                .all
+                .name_index
+                .get(name)
+                .and_then(|&i| self.as_ref().frame.row_of.get(i).copied())
+                .filter(|row| *row >= 0)
+            else {
+                continue;
+            };
+            unsafe {
+                let at = self
+                    .as_ref()
+                    .index(row, 0, &cxx_qt_lib::QModelIndex::default());
+                self.as_mut().data_changed(&at, &at, &roles);
+            }
+        }
+    }
+
     fn publish_dir_size(
         mut self: Pin<&mut Self>,
         gen: u64,
@@ -7183,6 +7848,7 @@ impl qobject::DirModel {
             sort: r.sort_spec(),
             reuse: false,
             live: true,
+            thumbnail_size: r.frame.shape.thumbnail_size(),
             thumbnail_names: r
                 .frame
                 .visible
@@ -7231,6 +7897,7 @@ impl qobject::DirModel {
         if !self.as_ref().settled {
             return;
         }
+        self.as_mut().start_faces();
         self.as_mut().start_dir_sizes();
         self.as_mut().start_thumbnails();
         let n = self.as_ref().visible.len();
@@ -7590,6 +8257,7 @@ impl qobject::DirModel {
     fn reload_all(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().size_cancel.cancel();
         self.as_mut().rust_mut().dir_sizes.clear();
+        self.as_mut().rust_mut().faces_dir = None;
         let keep = if self.as_ref().key == self.as_ref().requested_key {
             2
         } else {
@@ -9784,39 +10452,46 @@ impl qobject::DirModel {
         state.band_active = true;
         state.band_rectangle = None;
     }
-    fn band_update(mut self: Pin<&mut Self>, r1: i32, r2: i32, c1: i32, c2: i32, cols: i32) {
+    fn band_update(self: Pin<&mut Self>, r1: i32, r2: i32, c1: i32, c2: i32, cols: i32) {
+        let cols = cols.max(1) as usize;
+        self.submit_band(vec![crate::projection::BandRect {
+            lo: r1.min(r2).max(0) as usize,
+            hi: r1.max(r2).max(0) as usize,
+            left: c1.min(c2).clamp(0, cols as i32 - 1) as usize,
+            right: c1.max(c2).clamp(0, cols as i32 - 1) as usize,
+            cols,
+        }]);
+    }
+
+    fn band_rows(self: Pin<&mut Self>, ranges: &cxx_qt_lib::QVector<i32>) {
+        let ends: Vec<_> = ranges.iter().map(|&row| row.max(0) as usize).collect();
+        let rectangles = ends
+            .chunks_exact(2)
+            .map(|pair| crate::projection::BandRect {
+                lo: 0,
+                hi: 0,
+                left: pair[0].min(pair[1]),
+                right: pair[0].max(pair[1]),
+                cols: 1,
+            })
+            .collect();
+        self.submit_band(rectangles);
+    }
+
+    fn submit_band(mut self: Pin<&mut Self>, rectangles: Vec<crate::projection::BandRect>) {
         if !self.as_ref().band_active {
             return;
         }
-        if cols > 4096 {
+        let covered = rectangles.iter().try_fold(0usize, |total, r| {
+            total.checked_add((r.hi - r.lo + 1).checked_mul(r.right - r.left + 1)?)
+        });
+        if rectangles.iter().any(|r| r.cols > 4096) || covered.is_none_or(|n| n > 4096) {
             self.as_mut().set_status(QString::from(
                 "Selection rectangle is too large; narrow it and try again.",
             ));
             return;
         }
-        let cols = cols.max(1) as usize;
-        let (lo, hi) = (r1.min(r2).max(0) as usize, r1.max(r2).max(0) as usize);
-        let (left, right) = (
-            c1.min(c2).clamp(0, cols as i32 - 1) as usize,
-            c1.max(c2).clamp(0, cols as i32 - 1) as usize,
-        );
-        if (hi - lo + 1)
-            .checked_mul(right - left + 1)
-            .is_none_or(|n| n > 4096)
-        {
-            self.as_mut().set_status(QString::from(
-                "Selection rectangle is too large; narrow it and try again.",
-            ));
-            return;
-        }
-        let rectangle = crate::projection::BandRect {
-            lo,
-            hi,
-            left,
-            right,
-            cols,
-        };
-        if self.as_ref().band_rectangle == Some(rectangle) {
+        if self.as_ref().band_rectangle.as_ref() == Some(&rectangles) {
             return;
         }
         let Some(base) = self.as_ref().band_base.clone() else {
@@ -9830,10 +10505,10 @@ impl qobject::DirModel {
                 base,
                 all,
                 visible,
-                rectangle,
+                rectangles: rectangles.clone(),
             })
         {
-            self.as_mut().rust_mut().band_rectangle = Some(rectangle);
+            self.as_mut().rust_mut().band_rectangle = Some(rectangles);
         }
     }
 
@@ -10063,6 +10738,53 @@ impl qobject::DirModel {
         self.entry_at(row)
             .map(|e| self.selection.contains(&e.name))
             .unwrap_or(false)
+    }
+
+    fn selection_summary(&self) -> QString {
+        let mut chosen: Vec<&Entry> = self
+            .selection
+            .names()
+            // This runs as the page is drawn; past this many, a sample.
+            .take(20_000)
+            .filter_map(|name| self.all.name_index.get(name).and_then(|&i| self.all.get(i)))
+            .collect();
+        let place = |e: &Entry| {
+            self.all
+                .name_index
+                .get(&e.name)
+                .and_then(|&i| self.frame.row_of.get(i).copied())
+                .unwrap_or(i32::MAX)
+        };
+        let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut tags = u8::MAX;
+        for e in &chosen {
+            *kinds.entry(gust_core::peek::listed_kind(e)).or_default() += 1;
+            tags &= e.meta.map_or(0, |m| m.tags);
+        }
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        kinds.truncate(8);
+        if chosen.len() > 6 {
+            chosen.select_nth_unstable_by_key(5, |e| place(e));
+            chosen.truncate(6);
+        }
+        chosen.sort_by_key(|e| place(e));
+        let first: Vec<_> = chosen
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "look": self.icon_key_of(e), "d": e.kind == EntryKind::Dir,
+                    "thumb": self.thumbs.get(&e.name).map(String::as_str).unwrap_or(""),
+                })
+            })
+            .collect();
+        let tags = if self.selection.is_empty() { 0 } else { tags };
+        QString::from(
+            &serde_json::json!({
+                "first": first, "kinds": kinds, "tags": gust_core::tags::keys_of(tags).join(","),
+            })
+            .to_string(),
+        )
     }
 
     fn sel_count(&self) -> i32 {
@@ -11354,7 +12076,7 @@ impl qobject::DirModel {
         match role {
             ROLE_NAME => QVariant::from(&QString::from(&e.display_name())),
             ROLE_KIND => QVariant::from(&QString::from(e.kind.as_str())),
-            ROLE_TYPE_TEXT => QVariant::from(&QString::from(&gust_core::entry::kind_text(e))),
+            ROLE_TYPE_TEXT => QVariant::from(&QString::from(&gust_core::peek::listed_kind(e))),
             ROLE_SIZE => {
                 let s = match e.meta {
                     Some(m) if e.kind != EntryKind::Dir => human_size(m.size),
@@ -11400,6 +12122,25 @@ impl qobject::DirModel {
             ROLE_TAGS => QVariant::from(&QString::from(
                 &gust_core::tags::keys_of(e.meta.map(|m| m.tags).unwrap_or(0)).join(","),
             )),
+            // A folder's tile: how much is in it, and a photo in a folder
+            // of pictures. Both read by a worker, never here.
+            ROLE_ITEMS => {
+                let s = self.face_of(e).map_or_else(String::new, |f| {
+                    count_items(
+                        f.children.shown
+                            + if self.show_hidden {
+                                f.children.hidden
+                            } else {
+                                0
+                            },
+                    )
+                });
+                QVariant::from(&QString::from(&s))
+            }
+            ROLE_COVER => {
+                let url = self.face_of(e).map_or("", |f| f.url.as_str());
+                QVariant::from(&QString::from(url))
+            }
             ROLE_THUMB => {
                 // The complete versioned URL was validated on a worker.
                 // This role performs no I/O.
@@ -11436,6 +12177,8 @@ impl qobject::DirModel {
         h.insert(ROLE_ICON_KEY, QByteArray::from("iconKey"));
         h.insert(ROLE_EMBLEMS, QByteArray::from("emblems"));
         h.insert(ROLE_TAGS, QByteArray::from("tagKeys"));
+        h.insert(ROLE_ITEMS, QByteArray::from("itemsText"));
+        h.insert(ROLE_COVER, QByteArray::from("coverUrl"));
         h
     }
 }

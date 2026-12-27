@@ -587,7 +587,7 @@ def main():
                   "unrelated": "local:" + os.fsencode(unrelated).hex()}
         location_tail.update(tokens=tokens, documents={}, windows=[])
         for document, initial, other, changed in (("sorts", "name-desc", "modified-desc", "kind-asc"),
-                                                   ("views", "grid", "grid", "columns")):
+                                                   ("views", "grid", "grid", "rows")):
             unknown = [f"# QA {document} unknown tail {i:04d}: preserve exactly" for i in range(2000)]
             body = "\n".join([f'{tokens["fixture"]} = "{initial}"',
                               f'{tokens["unrelated"]} = "{other}"'] + unknown) + "\n"
@@ -613,6 +613,9 @@ def main():
             return current
 
         def palette_action(label):
+            if label in ("View: Rows", "View: Grid") and state().get("view") == "columns":
+                key("F4")
+                wait(lambda: state().get("view") != "columns", "Browse closes")
             for _ in range(8):
                 run(["wtype", ":"])
                 time.sleep(.2)
@@ -670,9 +673,9 @@ def main():
              and state().get("model", {}).get("sort_ascending") is True
              and acknowledged("sorts", before_sort), "Kind sort reaches a newer saved revision and rewritten file")
         sorted_state = observed("kind-save-acknowledged")
-        palette_action("View: Columns")
-        wait(lambda: state().get("view") == "columns" and acknowledged("views", revision(sorted_state, "prefsSavedRevision")),
-             "Columns view reaches a newer saved revision and rewritten file")
+        palette_action("View: Rows")
+        wait(lambda: state().get("view") == "rows" and acknowledged("views", revision(sorted_state, "prefsSavedRevision")),
+             "Rows view reaches a newer saved revision and rewritten file")
         changed = observed("both-choices-saved")
         check(changed["model"].get("visible") == names[:40], "Kind sort has exact first 40 rows for equal-extension fixture")
         shot("location-tail-choices-saved")
@@ -693,7 +696,7 @@ def main():
             check(record["records_within_first_2000"], f"{document}: both recognized records stay inside the first 2000 lines")
         check(restarted["model"].get("location") == str(fixture)
               and restarted["model"].get("sort_field") == "kind" and restarted["model"].get("sort_ascending") is True
-              and restarted.get("view") == "columns", "restart retains explicit Kind sort and Columns view")
+              and restarted.get("view") == "rows", "restart retains explicit Kind sort and Rows view")
         check(restarted["model"].get("visible") == names[:40], "restarted Kind listing has exact first 40 rows")
         key("F4", "alt")
         wait(lambda: app.poll() is not None, "location-tail restarted window closes normally", 10)

@@ -580,6 +580,7 @@ Window {
         // files if the window is untouched. Nothing is pulled out from under
         // the user; their tabs are saved instead of last time's.
         const untouched = atLaunch || win.prefsLaunchUntouched()
+        let restored = false
         if (untouched) {
             // The placeholder tab is nobody's session.
             win.sessionDirty = false
@@ -587,11 +588,14 @@ Window {
             // Last time's tabs list themselves. Otherwise this folder lists
             // once with the cached remembered sort: a late load's first
             // listing had only the default. Later updates never reorder it.
-            if (!win.restoreSession()) dirModel.reload()
+            restored = win.restoreSession()
+            if (!restored) dirModel.reload()
         } else if (win.sessionDirty) win.saveSession()
         win.applySettings()
         if (!untouched) return
-        // The folder Gust opens with gets its remembered view too.
+        // Restored tabs keep the view they had. The folder Gust opens with
+        // gets its remembered view too.
+        if (!restored) win.adoptView(win.defaultView)
         applyRememberedView()
         if (win.defaultShowHidden && !dirModel.show_hidden) dirModel.toggle_hidden()
     }
@@ -606,13 +610,28 @@ Window {
         const s = win.prefs
         if (s.ready !== true) return
         const was = win.appliedSettings
-        win.appliedSettings = { key_preset: s.key_preset, sidebar: s.sidebar, spacing: s.spacing, show_hidden: s.show_hidden }
+        win.appliedSettings = { key_preset: s.key_preset, sidebar: s.sidebar, sidebar_width: s.sidebar_width,
+                                browse: s.browse === true, browse_width: s.browse_width,
+                                view: s.view, spacing: s.spacing, show_hidden: s.show_hidden }
         if (was.key_preset !== s.key_preset)
             win.keyPreset = ["vim", "mac", "windows"].includes(s.key_preset) ? s.key_preset : "standard"
         if (was.sidebar !== s.sidebar) win.sidebarVisible = s.sidebar !== false
+        // Once, as the window opens: another window turning Browse on must
+        // not open it here.
+        if (was.browse === undefined && s.browse === true && win.chooserMode === "") {
+            win.browse = true
+            win.refreshPanes()
+            win.viewMode = win.paneViewMode(win.activePane)
+        }
+        if (was.browse_width !== s.browse_width) win.browseWidth = s.browse_width || 0
+        if (was.sidebar_width !== s.sidebar_width) win.sidebarWidth = s.sidebar_width || 0
+        if (was.view !== s.view && s.view) win.defaultView = win.chooserMode !== "" ? "rows" : win.qaView || s.view
         if (was.spacing !== s.spacing) Tokens.density = s.spacing > 0 ? s.spacing : 1.0
         if (was.show_hidden !== s.show_hidden) win.defaultShowHidden = s.show_hidden === true
     }
+    /// A refused save leaves the width as dragged for this window; it is not
+    /// worth interrupting anyone over.
+    function saveSidebarWidth() { dirModel.settings_set("sidebar_width", String(win.sidebarWidth)) }
     property bool defaultShowHidden: false
     function openSettings() {
         if (win.chooserMode) return
@@ -988,7 +1007,7 @@ Window {
             }
             const m = win.tabModelAt(index)
             if (!m) return
-            const err = m.detach_here(win.tabViews[index] || win.viewMode)
+            const err = m.detach_here(win.tabLook(index))
             if (err !== "") {
                 win.alertText = err
                 win.qaDump("tab-detach-refused")
@@ -1342,7 +1361,7 @@ Window {
         if (recovery !== "" && !confirm.visible && !connectionRecovery.visible && !prompt.visible && !prompt.claimingFocus
             && !connectPanel.open && !palette.visible && !quickLook.open && !conflictDialog.visible
             && !contextMenu.open && !settingsPanel.open && !renameCard.open && !permissionsDialog.open && !trashPanel.open
-            && !recentPanel.open && !filterInput.activeFocus && !searchInput.activeFocus
+            && !recentPanel.open && !everywherePanel.open && !filterInput.activeFocus && !searchInput.activeFocus
             && win.runningJobModels().length === 0) {
             connectionRecovery.routeKey = recovery
             connectionRecovery.open(qsTr("Connection lost"),
@@ -1570,11 +1589,92 @@ Window {
     // "standard" (safe default) or "vim". Both keep / for filter, : for
     // actions. Standard uses type-ahead to SELECT, never to search.
     property string keyPreset: "standard"
-    property string viewMode: "rows"
+    property string viewMode: "grid"
+    /// How a folder opens that has no remembered view (Settings). An Open or
+    /// Save dialog starts as a list: there the name and date decide.
+    property string defaultView: "grid"
+    /// Lets the desktop suite, written for rows, choose where it starts.
+    readonly property string qaView: { return qaWriter.env_path("GUST_QA_VIEW") }
     // A cross-location drop defaults to Copy (plan §2). Holding Shift asks
     // for Move explicitly — it is never inferred from where things came from.
     readonly property bool dropAsMove: false
+    /// The sidebar shows names; false leaves its icons.
     property bool sidebarVisible: true
+    /// Too narrow for names beside the files: they lie over them on request.
+    readonly property bool narrow: win.width < Tokens.px(870)
+    property bool sidebarOver: false
+    onNarrowChanged: win.sidebarOver = false
+    function toggleSidebar() {
+        if (win.narrow) win.sidebarOver = !win.sidebarOver
+        else win.sidebarVisible = !win.sidebarVisible
+        win.qaDump("sidebar")
+    }
+    // The design's own second set of heights, for a low window. Measured
+    // against the theme alone, not against what it changes.
+    Binding { target: Tokens; property: "windowSize"; value: Qt.size(win.width, win.height) }
+    Binding { target: Tokens; property: "lowWindow"; value: win.height < Tokens.px(810) }
+
+    /// Nothing in this folder has been chosen yet, so nothing is marked. The
+    /// cursor is there all the same: the first arrow key shows it, and so
+    /// does the first key that would act on it (wake), without acting.
+    property bool quiet: false
+    property string quietPlace: ""
+    /// The mouse chose something, or cleared the choice on empty space.
+    property bool emptyTouch: false
+    function touched() { win.quiet = win.emptyTouch; win.emptyTouch = false }
+    function wake() {
+        if (!win.quiet) return false
+        win.quiet = false
+        return true
+    }
+    /// A folder just opened. Coming up out of one keeps that one marked.
+    function settleQuiet() {
+        const at = dirModel ? dirModel.location : ""
+        const up = win.quietPlace !== "" && win.quietPlace.startsWith(at === "/" ? at : at + "/")
+        win.quietPlace = at
+        win.quiet = !up && win.chooserMode === "" && dirModel.cursor <= 0 && dirModel.sel_count() === 0
+    }
+    Connections {
+        target: dirModel
+        function onLocationChanged() { win.settleQuiet() }
+        // The folder the window opened with never changed to it.
+        function onSettledChanged() { if (win.quietPlace === "" && dirModel.settled) win.settleQuiet() }
+        function onCursorChanged() { if (dirModel.cursor > 0) win.quiet = false }
+        function onSelection_textChanged() { if (dirModel.selection_text !== "") win.quiet = false }
+    }
+    // What the selection bar is about: what is selected, else the cursor.
+    readonly property int chosenCount: {
+        if (!dirModel || dirModel.count === 0) return 0
+        const n = dirModel.selection_text !== "" ? dirModel.sel_count() : 0
+        return n > 0 ? n : win.quiet ? 0 : 1
+    }
+    readonly property string chosenName: { return dirModel && dirModel.count > 0 ? (dirModel.cursor, win.namesTick, dirModel.entry_name(dirModel.cursor)) : "" }
+    readonly property bool chosenIsFolder: { return !!dirModel && dirModel.count > 0 && (dirModel.cursor, win.namesTick, dirModel.is_dir(dirModel.cursor)) }
+    readonly property string chosenPath: { return win.chosenIsFolder ? (dirModel.cursor, win.namesTick, dirModel.entry_path(dirModel.cursor)) : "" }
+    /// Rows can change under a cursor that stays at the same number.
+    property int namesTick: 0
+    Connections {
+        target: dirModel
+        ignoreUnknownSignals: true
+        function onRows_replaced(keep) { win.namesTick++ }
+        function onStatusChanged() { win.namesTick++ }
+    }
+
+    readonly property var pinnedPaths: { return win.bookmarkList.filter(b => !b.scheme).map(b => b.path) }
+    /// Pin or unpin the chosen folder, or the one shown.
+    function togglePinAt(chosen) {
+        const path = chosen && win.chosenPath !== "" ? win.chosenPath : dirModel.location
+        const pinned = win.pinnedPaths.indexOf(path) >= 0
+        win.runAction((pinned ? "unpin-" : "pin-") + (path === dirModel.location ? "here" : "row"))
+    }
+    /// The drive whose first folder a model shows: {label, icon, space}.
+    function driveAt(m) {
+        const at = m ? m.location : ""
+        const d = at ? win.deviceList.find(x => x.mounted && x.mountPoint === at) : null
+        return d && d.space ? { label: d.label, icon: d.phone ? "phone" : "drive", space: d.space } : null
+    }
+    /// Width the sidebar was dragged to; 0 is the theme's own width.
+    property real sidebarWidth: 0
 
     // --- another app's Open or Save dialog (DESIGN §6.27) -----------------
     /// "" in an ordinary window. Set once at start, never bound: a binding
@@ -1630,9 +1730,39 @@ Window {
         return (t >= 0 && t < tabList.count) ? tabs.objectAt(t) : null
     }
     /// A pane's view mode is the view of the tab it is showing.
+    /// Browse is on for the window, not for a folder or a tab: only its
+    /// button and F4 change it, so it never opens or closes by itself
+    /// (DESIGN §6.30). Two panes leave no room for it; it returns with one.
+    property bool browse: false
+    property real browseWidth: 0
+    function setBrowse(on) {
+        // Neither on nor off: a key that seems to do nothing must not decide
+        // what the window looks like once the split is gone.
+        if (win.paneCount > 1) {
+            hints.message = qsTr("Browse needs the whole window. F3 closes the second pane.")
+            win.qaDump("view")
+            return
+        }
+        win.browse = on
+        // A dialog's choice is for that dialog.
+        if (win.chooserMode === "") dirModel.settings_set("browse", String(on))
+        hints.message = ""
+        win.refreshPanes()
+        win.viewMode = win.paneViewMode(win.activePane)
+        win.focusList()
+        win.qaDump("view")
+    }
+    /// How a tab lists its folder, whether or not Browse covers it. An older
+    /// Gust could remember "columns" here; that is Browse's business now.
+    function tabLook(t) {
+        const look = t >= 0 && t < tabViews.length ? tabViews[t] : ""
+        return look === "rows" || look === "grid" || look === "mixed" ? look : win.defaultView
+    }
     function paneViewMode(p) {
-        const t = win.paneTab[p]
-        return (t >= 0 && t < tabViews.length) ? (tabViews[t] || "rows") : "rows"
+        if (win.browse && win.paneCount === 1) return "columns"
+        const look = win.tabLook(win.paneTab[p])
+        // Folders, then a list: the grid, with its files as lines.
+        return look === "mixed" ? "grid" : look
     }
 
     /// Make a pane active. Focus moves only on an explicit action, never
@@ -1669,7 +1799,7 @@ Window {
             // The only tab stays put; the new pane opens where it is, so the
             // split shows something immediately rather than an empty half.
             tabList.append({ startPath: win.hereTarget(win.dirModel), label: "…", pane: 1 })
-            tabViews.push(win.paneViewMode(0))
+            tabViews.push(win.tabLook(win.paneTab[0]))
             win.paneTab = [win.paneTab[0], tabList.count - 1]
             win.splitMadeModel = win.tabModelAt(tabList.count - 1)
         }
@@ -1767,7 +1897,7 @@ Window {
         // A token's hex is never a label.
         const shown = label ? label : path.startsWith("token:") ? "…" : win.lastSegment(path)
         tabList.append({ startPath: path, label: shown, pane: 1 })
-        tabViews.push(win.paneViewMode(0))
+        tabViews.push(win.tabLook(win.paneTab[0]))
         const at = tabList.count - 1
         win.paneCount = 2
         win.paneTab = [win.paneTab[0], at]
@@ -1935,7 +2065,7 @@ Window {
     // selection band is in flight, a file created or deleted by another program must not shift the
     // rows under it: the rename would hit the wrong file. Live updates, and
     // finished re-sorts and re-filters, wait and land when it closes.
-    readonly property bool liveHold: palette.visible || confirm.visible || connectionRecovery.visible || settingsPanel.open || trashPanel.open || recentPanel.open || connectPanel.open || deviceSharing.open
+    readonly property bool liveHold: palette.visible || confirm.visible || connectionRecovery.visible || settingsPanel.open || trashPanel.open || recentPanel.open || connectPanel.open || deviceSharing.open || everywherePanel.open
                                      || contextMenu.open || contextMenu.dispatching || conflictDialog.visible || quickLook.open
                                      || prompt.visible || prompt.claimingFocus || renameCard.open
                                      || paneA.dragActive || (paneBLoader.item ? paneBLoader.item.dragActive : false)
@@ -1998,6 +2128,10 @@ Window {
     property var paneBModel: null
     property string paneAView: "rows"
     property string paneBView: "rows"
+    property string paneALook: "grid"
+    property string paneBLook: "grid"
+    /// Rows or Grid for the active tab, for the switcher and the menus.
+    property string shownLook: "grid"
 
     function refreshPanes() {
         const a = win.paneModel(0)
@@ -2005,12 +2139,15 @@ Window {
         win.paneBModel = win.paneCount > 1 ? win.paneModel(1) : null
         win.paneAView = win.paneViewMode(0)
         win.paneBView = win.paneViewMode(1)
+        win.paneALook = win.tabLook(win.paneTab[0])
+        win.paneBLook = win.tabLook(win.paneCount > 1 ? win.paneTab[1] : -1)
+        win.shownLook = win.tabLook(win.activeTab)
         // Restored/same-view tabs never pass through setView(). The pane
         // owners, including the inactive split, decide which models render.
         for (let i = 0; i < tabList.count; i++) {
             const m = tabs.objectAt(i)
-            if (m) m.request_thumbnails((m === win.paneAModel && win.paneAView === "grid")
-                                        || (m === win.paneBModel && win.paneBView === "grid"))
+            // Every view draws a picture's thumbnail beside its name.
+            if (m) m.request_thumbnails(m === win.paneAModel || m === win.paneBModel)
         }
     }
     function refreshPaneTabCount() {
@@ -2020,7 +2157,7 @@ Window {
 
     // Per-tab view mode. Kept beside the tab rather than in the model,
     // because the view lives in QML (the model does not duplicate it).
-    property var tabViews: ["rows"]
+    property var tabViews: ["grid"]
 
     function tabModelAt(i) { return tabs.objectAt(i) }
 
@@ -2033,7 +2170,7 @@ Window {
         const at = activeTab + 1
         tabList.insert(at, { startPath: here, label: "…",
                              pane: win.activePane })
-        tabViews.splice(at, 0, "rows")
+        tabViews.splice(at, 0, win.defaultView)
         // Other panes still show their original tab after the shared list shifts.
         win.paneTab = win.paneTab.map(function (t) {
             return t >= at ? t + 1 : t
@@ -2139,7 +2276,7 @@ Window {
             else if (p && p !== "") it.navigate(p)
             else it.reload()
         }
-        win.viewMode = tabViews[i] || "rows"
+        win.viewMode = win.paneViewMode(win.activePane)
         // activeTab's synchronous handler ran before paneTab was updated.
         // Publish the final pane owner even when the tab/view did not change.
         win.refreshPaneTabCount()
@@ -2165,11 +2302,13 @@ Window {
     }
     function currentView() { return win.activePaneItem().currentView() }
     function setView(m) {
-        viewMode = m
+        if (m === "columns") { win.setBrowse(true); return }
         // Each tab keeps its own view, so switching tabs restores what that
         // tab was showing rather than what the last one chose.
         if (win.activeTab >= 0) win.tabViews[win.activeTab] = m
         win.refreshPanes()
+        // While Browse is on this is how it draws a previewed folder.
+        viewMode = win.paneViewMode(win.activePane)
         // Transient feedback must not outlive what it describes.
         hints.message = ""
         // An EXPLICIT choice, so it is remembered for this location.
@@ -2185,14 +2324,14 @@ Window {
     // Pictures); otherwise whatever is already showing stays. Deliberately
     // does NOT call setView(), because that would write the suggestion back
     // as though the user had chosen it.
-    function applyRememberedView() {
-        const want = dirModel.view_for_here()
-        if (want !== "" && want !== viewMode) {
-            viewMode = want
+    function applyRememberedView() { win.adoptView(dirModel.view_for_here()) }
+    function adoptView(want) {
+        if ((want === "rows" || want === "grid" || want === "mixed") && want !== win.tabLook(win.activeTab)) {
             // The pane shows tabViews, not viewMode: update both, or the
             // switcher says one view while the pane shows another.
             if (win.activeTab >= 0) win.tabViews[win.activeTab] = want
             win.refreshPanes()
+            viewMode = win.paneViewMode(win.activePane)
             qaDump("view")
         }
     }
@@ -2207,7 +2346,7 @@ Window {
 
     function keepFilter() {
         if (filterInput.text === "") win.clearFilter()
-        else win.focusList()
+        else { win.wake(); win.focusList() }
     }
 
     function openFilter() {
@@ -2216,7 +2355,29 @@ Window {
         filterInput.forceActiveFocus()
     }
 
-    /// Ctrl+F edits the same query whose results are on screen.
+    /// Ctrl+F: everywhere (DESIGN §6.31). Results of a search in this folder
+    /// are edited where they are. A dialog and the administrator window
+    /// search only the folder they show.
+    function searchEverywhere() {
+        if (win.chooserMode !== "" || win.adminMode || (dirModel && dirModel.finding)) {
+            win.openSearch()
+            return
+        }
+        hints.message = ""
+        if (filterBar.searchActive) win.closeSearch(false)
+        forgetNames.stop()
+        everywherePanel.show("")
+        win.qaDump("everywhere-open")
+    }
+    // The names of every file take memory. Keep them while they are likely to
+    // be wanted again.
+    Timer {
+        id: forgetNames
+        interval: 5 * 60 * 1000
+        onTriggered: if (dirModel) dirModel.everywhere_forget()
+    }
+
+    /// This folder and below. Edits the query whose results are on screen.
     function openSearch(insideFiles = false) {
         hints.message = ""
         if (filterBar.filterActive) win.clearFilter()
@@ -2272,6 +2433,7 @@ Window {
     readonly property bool overlayUp:
         palette.visible || confirm.visible || connectionRecovery.visible || contextMenu.open
         || conflictDialog.visible || settingsPanel.open || trashPanel.open || recentPanel.open || connectPanel.open
+        || everywherePanel.open
         || prompt.visible || prompt.claimingFocus || renameCard.open || permissionsDialog.open
         || deviceSharing.open
 
@@ -2604,6 +2766,8 @@ Window {
             else win.splitPane()
             return true
         }
+        if (a === "toggle-browse") { win.setBrowse(!win.browse); return true }
+        if (a === "toggle-sidebar") { win.toggleSidebar(); return true }
         if (a === "zoom-in" || a === "zoom-out" || a === "zoom-reset") {
             win.zoom(a)
             return true
@@ -2611,7 +2775,8 @@ Window {
         if (a === "new-file") { win.askNewFile(); return true }
         if (a === "new-folder") { win.askNewFolder(); return true }
         if (a === "jump") { palette.openJump(); return true }
-        if (a === "search") { win.openSearch(); return true }
+        if (a === "search") { win.searchEverywhere(); return true }
+        if (a === "search-here") { win.openSearch(); return true }
         if (a === "eject") {
             const dev = dirModel.device_here()
             if (dev === "") hints.message = qsTr("This folder is not on a removable drive")
@@ -2635,7 +2800,7 @@ Window {
     /// tiles grow and shrink (what a user zooming a photo folder wants);
     /// elsewhere text and rows do. Not saved: a zoom is for now.
     function zoom(a) {
-        if (win.viewMode === "grid") {
+        if (win.viewMode === "grid" && win.shownLook === "grid") {
             const g = win.activePaneItem().currentView()
             if (a === "zoom-in") g.zoomIn()
             else if (a === "zoom-out") g.zoomOut()
@@ -2779,7 +2944,7 @@ Window {
         if (target === "") { win.rowGone(); return }
         tabList.append({ startPath: target, label: model.entry_name(row),
                          pane: win.activePane })
-        tabViews.push("rows")
+        tabViews.push(win.defaultView)
         win.refreshPaneTabCount()
         hints.message = qsTr("Opened in a new tab: ") + model.entry_name(row) + qsTr("  ·  Ctrl+Tab to go there")
         win.qaDump("tab-new-background")
@@ -2862,7 +3027,7 @@ Window {
             const p = dirModel.entry_path(dirModel.cursor)
             const err = a === "pin-row" ? dirModel.bookmark_add(p) : dirModel.bookmark_remove(p)
             if (err !== "") win.alertText = err
-            else hints.message = (a === "pin-row" ? qsTr("Added to Bookmarks: ") : qsTr("Removed from Bookmarks: ")) + p
+            else hints.message = (a === "pin-row" ? qsTr("Pinned: ") : qsTr("Unpinned: ")) + p
             win.refreshBookmarks()
             win.qaDump(a)
         }
@@ -2870,7 +3035,7 @@ Window {
             const err = a === "pin-here" ? dirModel.bookmark_add(dirModel.location)
                                          : dirModel.bookmark_remove(dirModel.location)
             if (err !== "") win.alertText = err
-            else hints.message = (a === "pin-here" ? qsTr("Added to Bookmarks: ") : qsTr("Removed from Bookmarks: ")) + dirModel.location
+            else hints.message = (a === "pin-here" ? qsTr("Pinned: ") : qsTr("Unpinned: ")) + dirModel.location
             win.refreshBookmarks()
             win.qaDump(a)
         }
@@ -2879,7 +3044,7 @@ Window {
         else if (a === "bm-remove") {
             const err = dirModel.bookmark_remove(win.bookmarkMenuPath)
             if (err !== "") win.alertText = err
-            else hints.message = qsTr("Removed from Bookmarks: ") + win.bookmarkMenuPath
+            else hints.message = qsTr("Unpinned: ") + win.bookmarkMenuPath
             win.refreshBookmarks()
             win.qaDump(a)
         }
@@ -2898,6 +3063,11 @@ Window {
         }
         else if (a === "sort-menu") win.openSortMenu()
         else if (a === "view-rows") win.setView("rows")
+        else if (a === "view-mixed") win.setView("mixed")
+        else if (a === "jump") palette.openJump()
+        else if (a.startsWith("search:")) { win.searchEverywhere(); if (everywherePanel.open) everywherePanel.item.type(a.substring(7)) }
+        else if (a === "filter") win.openFilter()
+        else if (a === "close-tab") win.closeTab(win.activeTab)
         else if (a === "split") win.splitPane()
         else if (a === "unsplit") win.closePane(win.activePane)
         else if (a === "send-copy") win.sendToOtherPane(false)
@@ -2982,8 +3152,9 @@ Window {
         else if (a === "bulk-pattern") {
             win.askBulkPattern()
         }
-        else if (a === "search") {
-            win.openSearch()
+        else if (a === "search" || a === "search-here") {
+            if (a === "search") win.searchEverywhere()
+            else win.openSearch()
             return // Keep the keyboard in the search field.
         }
         else if (a === "close-search") win.closeSearch(false)
@@ -3098,8 +3269,8 @@ Window {
                 { label: qsTr("Copy folder path"), hint: "", action: "copy-path-folder" },
                 { label: qsTr("Let devices open this folder…"), hint: "", action: "device-share-here" },
                 win.bookmarkList.some(b => b.path === dirModel.location)
-                    ? { label: qsTr("Remove this folder from Bookmarks"), hint: "", action: "unpin-here" }
-                    : { label: qsTr("Add this folder to Bookmarks"), hint: "Ctrl+B", action: "pin-here" },
+                    ? { label: qsTr("Unpin this folder"), hint: "", action: "unpin-here" }
+                    : { label: qsTr("Pin this folder"), hint: "Ctrl+B", action: "pin-here" },
                 sep,
                 { label: dirModel.show_hidden ? qsTr("Hide hidden files") : qsTr("Show hidden files"),
                   hint: "Ctrl+H", action: "toggle-hidden" },
@@ -3108,42 +3279,32 @@ Window {
             ]
         }
         const many = dirModel.sel_count() > 1
+        const n = dirModel.sel_count()
         const dir = dirModel.is_dir(row)
-        let list = []
-        if (many) list.push({ label: qsTr("Open ") + dirModel.sel_count() + qsTr(" items"), hint: "Enter", action: "open" })
-        else list.push({ label: qsTr("Open"), hint: "Enter", action: "open" })
+        const list = []
+        // What is used every day; the rest is one step further, under More.
+        list.push({ label: many ? qsTr("Open %1 items").arg(n) : qsTr("Open"), hint: "Enter", action: "open" })
         if (!many && dir) list.push({ label: qsTr("Open in new tab"), hint: "", action: "open-tab" })
-        if (!many && dir) list.push({ label: win.paneCount > 1 ? qsTr("Open in other pane") : qsTr("Open in new pane"),
-                                      hint: "", action: "open-other-pane" })
-        if (!many && dir) list.push({ label: qsTr("Let devices open this folder…"), hint: "", action: "device-share-folder" })
-        if (many || !dir) list.push({ label: qsTr("Send a copy to a device…"), hint: "", action: "device-send" })
-        if (!many && dir) {
-            const p = dirModel.entry_path(row)
-            const pinned = win.bookmarkList.some(b => b.path === p)
-            list.push(pinned
-                ? { label: qsTr("Remove from Bookmarks"), hint: "", action: "unpin-row" }
-                : { label: qsTr("Add to Bookmarks"), hint: "Ctrl+B", action: "pin-row" })
-        }
-        if (!many && !dir) list.push({ label: qsTr("Open with…"), hint: win.keyPreset === "vim" ? "o" : "", action: "open-with" })
+        if (!many && !dir) list.push({ label: qsTr("Open with…"), hint: win.keyPreset === "vim" ? "o" : "", action: "open-with", icon: "app" })
         // Programs start only from here or the palette, after a prompt.
         if (!many && !dir && dirModel.program_state(row) !== "")
             list.push({ label: qsTr("Run…"), hint: "", action: "run" })
+        if (!many && dir)
+            list.push(win.pinnedPaths.indexOf(dirModel.entry_path(row)) >= 0
+                ? { label: qsTr("Unpin"), hint: "Ctrl+B", action: "unpin-row" }
+                : { label: qsTr("Pin to sidebar"), hint: "Ctrl+B", action: "pin-row" })
         list.push({ label: qsTr("Quick Look"), hint: "Space", action: "quicklook" })
-        if (!many) list.push({ label: qsTr("Properties"), hint: "Alt+Enter", action: "quicklook" })
         list.push(sep)
-        list.push({ label: qsTr("Cut"), hint: "Ctrl+X", action: "cut" })
         list.push({ label: qsTr("Copy"), hint: "Ctrl+C", action: "copy" })
+        list.push({ label: qsTr("Cut"), hint: "Ctrl+X", action: "cut" })
         // On a folder, Paste goes INTO that folder — the one that was
         // clicked — never silently into the folder around it.
         if (!many && dir) list.push({ label: qsTr("Paste into folder"), hint: "", action: "paste-into", enabled: canPaste })
         else list.push({ label: qsTr("Paste"), hint: "Ctrl+V", action: "paste", enabled: canPaste })
-        list.push({ label: many ? qsTr("Copy paths") : qsTr("Copy path"), hint: "Ctrl+Shift+C", action: "copy-path" })
-        list.push(sep)
-        if (many) list.push({ label: qsTr("Rename ") + dirModel.sel_count() + qsTr(" items…"), hint: "", action: "bulk" })
+        if (many) list.push({ label: qsTr("Rename %1 items…").arg(n), hint: "", action: "bulk" })
         else list.push({ label: qsTr("Rename…"), hint: "F2", action: "rename" })
-        list.push({ label: qsTr("Duplicate"), hint: "Ctrl+D", action: "duplicate" })
-        list.push({ label: qsTr("Tag…"), hint: "Alt+1–7", action: "tag-menu" })
-        if (!many) list.push({ label: qsTr("Make link"), hint: "", action: "make-link" })
+        list.push({ label: qsTr("Color tags"), hint: "Alt+1–7", action: "tags", tags: dirModel.entry_tags(row) })
+        list.push({ label: qsTr("Move to Trash…"), hint: "Delete", action: "trash", danger: true })
         // The user's own actions (~/.config/gust/actions/*.toml) that fit
         // this selection.
         let custom = []
@@ -3152,12 +3313,22 @@ Window {
             list.push(sep)
             for (const c of custom) list.push({ label: c.name, hint: "", action: "custom:" + c.id })
         }
-        list.push({ label: qsTr("Permissions…"), hint: "", action: "permissions" })
-        list.push({ label: qsTr("Owner…"), hint: "", action: "owner" })
-        list.push({ label: qsTr("Compress"), hint: "", action: "compress" })
-        if (!many && dirModel.row_is_archive(row)) list.push({ label: qsTr("Extract here"), hint: "", action: "extract" })
         list.push(sep)
-        list.push({ label: qsTr("Delete…"), hint: "Delete", action: "trash", danger: true })
+        const more = []
+        if (!many && dir) more.push({ label: win.paneCount > 1 ? qsTr("Open in other pane") : qsTr("Open in new pane"),
+                                      hint: "", action: "open-other-pane" })
+        more.push({ label: qsTr("Duplicate"), hint: "Ctrl+D", action: "duplicate" })
+        more.push({ label: many ? qsTr("Copy paths") : qsTr("Copy path"), hint: "Ctrl+Shift+C", action: "copy-path" })
+        if (!many) more.push({ label: qsTr("Make link"), hint: "", action: "make-link" })
+        more.push({ label: qsTr("Compress"), hint: "", action: "compress" })
+        if (!many && dir) more.push({ label: qsTr("Let devices open this folder…"), hint: "", action: "device-share-folder" })
+        if (many || !dir) more.push({ label: qsTr("Send a copy to a device…"), hint: "", action: "device-send" })
+        more.push(sep)
+        if (!many) more.push({ label: qsTr("Properties"), hint: "Alt+Enter", action: "quicklook", icon: "info" })
+        more.push({ label: qsTr("Permissions…"), hint: "", action: "permissions" })
+        more.push({ label: qsTr("Owner…"), hint: "", action: "owner" })
+        if (!many && dirModel.row_is_archive(row)) list.push({ label: qsTr("Extract here"), hint: "", action: "extract" })
+        list.push({ label: qsTr("More"), action: "more-menu", children: more })
         return list
     }
 
@@ -3189,6 +3360,7 @@ Window {
         if (quickLook.open) quickLook.hide()
     }
     function popupContextMenu(row, x, y, fromKeyboard) {
+        if (row >= 0) win.quiet = false
         win.templateMenuModel = row < 0 ? dirModel : null
         if (row < 0) dirModel.refresh_templates()
         contextMenu.popup(x, y, win.chooserMenu(win.contextItems(row)))
@@ -3214,7 +3386,7 @@ Window {
             || palette.visible || prompt.visible || prompt.claimingFocus
             || confirm.visible || connectionRecovery.visible || conflictDialog.visible
             || renameCard.open || quickLook.open || settingsPanel.open
-            || trashPanel.open || recentPanel.open || connectPanel.open || deviceSharing.open
+            || trashPanel.open || recentPanel.open || connectPanel.open || deviceSharing.open || everywherePanel.open
             || permissionsDialog.open || keyMapPanel.open || !!win.bulkConfirmPending
     onMenuBlockedChanged: { if (win.menuBlocked) win.menuIntent = null }
     function menuIntentSettled() {
@@ -3245,15 +3417,25 @@ Window {
         ]
     }
 
-    /// The toolbar uses the same choices as the folder's context menu.
-    function openSortMenu() {
+    /// How the folder is laid out, and in what order.
+    function openViewMenu(sortOnly = false) {
         if (!dirModel) return
         if (quickLook.open) quickLook.hide()
-        const anchor = actionTools.visible ? sortButton : moreButton
-        const p = anchor.mapToItem(null, 0, anchor.height)
-        contextMenu.popup(p.x, p.y, win.sortMenuItems())
-        win.qaDump("sort-menu")
+        const p = viewButton.mapToItem(null, 0, viewButton.height + Tokens.px(3))
+        const mark = (look) => win.shownLook === look ? "✓" : ""
+        const icons = { name: "text", kind: "documents", size: "data", modified: "calendar" }
+        const sort = win.sortMenuItems().map(i => i.separator ? i
+            : Object.assign({ icon: icons[i.action.split("-")[1]] || (i.action === "sortdir-asc" ? "up" : "down-arrow") }, i))
+        contextMenu.popup(p.x, p.y, sortOnly ? sort : [
+            { label: qsTr("Grid"), hint: mark("grid"), action: "view-grid", icon: "grid" },
+            { label: qsTr("Folders, then a list"), hint: mark("mixed"), action: "view-mixed", icon: "folder" },
+            { label: qsTr("List"), hint: mark("rows"), action: "view-rows", icon: "rows" },
+            { separator: true },
+            ...sort
+        ])
+        win.qaDump(sortOnly ? "sort-menu" : "view-menu")
     }
+    function openSortMenu() { win.openViewMenu(true) }
 
     /// Undo the last change (Ctrl+Z and the More menu).
     function doUndo() {
@@ -3290,45 +3472,42 @@ Window {
         if (quickLook.open) quickLook.hide()
         win.alertText = ""
         const sep = { separator: true }
-        const p = moreButton.mapToItem(null, 0, moreButton.height)
-        const overflow = actionTools.visible ? [] : [
-            ...(primaryTools.visible ? [] : [filterBar.showSearch
-                ? { label: qsTr("Close search"), action: "close-search" }
-                : { label: qsTr("Search"), hint: "Ctrl+F", action: "search" }]),
-            { label: qsTr("Sort by %1").arg(sortButton.word), action: "sort-menu" },
-            ...viewSwitches.model.map(v => ({
-                label: v.nm, hint: win.viewMode === v.m ? "✓" : "", action: "view-" + v.m
-            })),
-            sep
-        ]
+        const p = moreButton.mapToItem(null, 0, moreButton.height + Tokens.px(3))
         contextMenu.popup(p.x, p.y, win.chooserMenu([
-            ...overflow,
+            { label: qsTr("New tab"), hint: "Ctrl+T", action: "new-tab" },
+            ...(win.activePaneTabCount > 1 ? [{ label: qsTr("Close tab"), hint: "Ctrl+W", action: "close-tab" }] : []),
+            win.paneCount > 1
+                ? { label: qsTr("Close second pane"), hint: "F3", action: "unsplit" }
+                : { label: qsTr("Two panes"), hint: "F3", action: "split" },
             { label: qsTr("New folder"), hint: "Ctrl+N", action: "new-folder" },
-            { label: qsTr("New file"), hint: "", action: "new-file" },
-            { label: qsTr("Paste"), hint: "Ctrl+V", action: "paste", enabled: dirModel.can_paste() },
+            { label: qsTr("New file"), hint: "Ctrl+Shift+N", action: "new-file" },
+            { label: qsTr("Connect a device"), action: "connect" },
             sep,
+            { label: qsTr("Paste"), hint: "Ctrl+V", action: "paste", enabled: dirModel.can_paste() },
             { label: qsTr("Select all"), hint: "Ctrl+A", action: "select-all",
               enabled: dirModel.count > 0 && !dirModel.find_pending },
             { label: qsTr("Undo"), hint: "Ctrl+Z", action: "undo" },
             sep,
-            { label: qsTr("New tab"), hint: "Ctrl+T", action: "new-tab" },
-            win.paneCount > 1
-                ? { label: qsTr("Close second pane"), hint: "F3", action: "unsplit" }
-                : { label: qsTr("Two panes side by side"), hint: "F3", action: "split" },
+            ...(filterButton.visible ? [] : [{ label: qsTr("Filter this folder"), hint: "/", action: "filter", icon: "filter" }]),
+            { label: qsTr("Search this folder"), hint: "Ctrl+Shift+F", action: "search-here" },
+            { label: qsTr("Search inside files…"), hint: "", action: "grep" },
             { label: dirModel.show_hidden ? qsTr("Hide hidden files") : qsTr("Show hidden files"),
               hint: "Ctrl+H", action: "toggle-hidden" },
             { label: qsTr("Reload"), hint: "Ctrl+R", action: "reload" },
             sep,
-            { label: qsTr("Search inside files…"), hint: "", action: "grep" },
-            { label: qsTr("All commands…"), hint: ":", action: "palette" },
-            { label: qsTr("Keyboard shortcuts"), hint: "F1", action: "keys" }
+            { label: qsTr("Go to path"), hint: "Ctrl+L", action: "jump" },
+            { label: qsTr("Command palette"), hint: ":", action: "palette" },
+            { label: qsTr("Keyboard shortcuts"), hint: "F1", action: "keys" },
+            { label: win.prefsStatus === "unsaved" ? qsTr("Settings — not saved")
+                   : win.prefsStatus === "problem" ? qsTr("Settings — problem") : qsTr("Settings"),
+              hint: "Ctrl+,", action: "settings" }
         ]))
         win.qaDump("more-menu")
     }
 
     /// Menu key / Shift+F10: the same menu, anchored under the cursor row.
     function openContextMenuFromKeyboard() {
-        const row = dirModel.count > 0 ? dirModel.cursor : -1
+        const row = dirModel.count > 0 && !win.quiet ? dirModel.cursor : -1
         if (row >= 0 && !dirModel.sel_contains(row) && dirModel.sel_count() > 0)
             dirModel.sel_only(row)
         const p = row >= 0 ? win.activePaneItem().cursorAnchor() : Qt.point(win.width / 3, win.height / 3)
@@ -3450,7 +3629,7 @@ Window {
             if (m && (m.everActivated || sp === "")) tok = m.location_token()
             else if (sp.startsWith("token:")) tok = sp.substring(6)
             else tok = dirModel.token_for(sp)
-            lines.push(tok + " " + (win.tabViews[i] || "rows"))
+            lines.push(tok + " " + win.tabLook(i))
         }
         // "" is admitted (or deliberately not kept); otherwise the refusal.
         const err = dirModel.session_save(lines.join("\n"), win.activeTab)
@@ -3474,7 +3653,7 @@ Window {
         }
         win.refreshPaneTabCount()
         if (s.active > 0 && s.active < tabList.count) Qt.callLater(() => win.activateTab(s.active))
-        else { win.viewMode = win.tabViews[0]; win.refreshPanes() }
+        else { win.refreshPanes(); win.viewMode = win.paneViewMode(0) }
         hints.message = qsTr("Reopened ") + s.tabs.length + qsTr(" tabs from last time")
         return true
     }
@@ -3693,10 +3872,10 @@ Window {
         id: windowLayout
         anchors.fill: parent
 
-        // Share the available height between the toolbar (1.5 rows), footer
-        // and file area (one each), plus the rows that are currently open.
-        readonly property real rowCount: 3.5 + (win.activePaneTabCount > 1 ? 1 : 0)
-            + (win.adminMode ? 1 : 0) + (filterBar.shown ? 1 : 0)
+        // Share a low window between the top bar (two rows), the files (one)
+        // and whatever else is open.
+        readonly property real rowCount: 4 + (win.activePaneTabCount > 1 ? 1.2 : 0)
+            + (win.adminMode ? 1 : 0) + (filterBar.shown ? 1.2 : 0) + (selectionBar.visible ? 1.4 : 0)
         readonly property int controlHeight: Math.min(Tokens.controlHeight,
             Math.floor(Math.max(0, height - chooserBar.height - chooserFooter.height) / rowCount))
 
@@ -3706,9 +3885,9 @@ Window {
             width: parent.width
             height: win.adminMode ? windowLayout.controlHeight : 0
             visible: win.adminMode
-            color: Tokens.withAlpha(Tokens.danger, 0.16)
+            color: Tokens.mix(Tokens.danger, 0.16, Tokens.background)
             Rectangle {
-                width: Math.max(2, Tokens.borderWidth * 2)
+                width: Tokens.borderWidth * 3
                 height: parent.height
                 color: Tokens.danger
             }
@@ -3718,10 +3897,10 @@ Window {
                 x: Tokens.rowPaddingX
                 width: parent.width - Tokens.rowPaddingX * 2
                 text: qsTr("Administrator — changes affect the whole system")
-                color: Tokens.foregroundBright
+                color: Tokens.foreground
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontSmall
-                font.bold: true
+                font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }
             Accessible.role: Accessible.StaticText
@@ -3742,667 +3921,35 @@ Window {
             onCancelled: win.chooserCancel()
         }
 
-        // Tab strip. Hidden with a single tab: one tab is not a choice, and
-        // a strip showing it is chrome that earns nothing.
-        Rectangle {
-            id: tabStrip
-            z: 1 // Let the path tip extend over the toolbar below the strip.
-            width: parent.width
-            // Height and visibility both come from the SAME condition. Using
-            // `height: visible ? X : 0` makes height depend on a sibling
-            // binding's evaluation order: visible flipped true while height
-            // stayed 0, so the strip was shown and occupied no space at all.
-            height: win.activePaneTabCount > 1 ? windowLayout.controlHeight : 0
-            color: Tokens.barBackground
-            visible: win.activePaneTabCount > 1
-
-            Rectangle {
-                anchors.bottom: parent.bottom
-                width: parent.width
-                height: Math.max(1, Tokens.borderWidth)
-                color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
-            }
-
-            Flickable {
-                id: tabViewport
-                anchors.fill: parent
-                anchors.leftMargin: Tokens.rowPaddingX
-                anchors.rightMargin: Tokens.rowPaddingX
-                contentWidth: tabRow.width
-                contentHeight: height
-                clip: true
-                flickableDirection: Flickable.HorizontalFlick
-                boundsBehavior: Flickable.StopAtBounds
-
-                // Leave room for letters on both sides of a middle ellipsis,
-                // even when Search reduces the strip height. Scroll the rest.
-                TextMetrics {
-                    id: tabCaptionMetrics
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontCaption
-                    text: "MM…M"
-                }
-                readonly property int tabCount: Math.max(1, win.activePaneTabCount)
-                readonly property real tabBudget: Math.max(Math.ceil(tabCaptionMetrics.advanceWidth) + Tokens.spaceLg,
-                    (width - (tabCount - 1) * tabRow.spacing) / tabCount)
-
-                function scrollTo(x) {
-                    contentX = Math.max(0, Math.min(x, contentWidth - width))
-                }
-                function revealActive() {
-                    const tab = tabRepeater.itemAt(win.activeTab)
-                    if (!tab || !tab.visible) return
-                    const right = tab.x + tab.width
-                    scrollTo(Math.max(right - width, Math.min(tab.x, contentX)))
-                }
-                onWidthChanged: {
-                    Qt.callLater(revealActive)
-                    if (visible) win.qaDump("tab-strip")
-                }
-                onMovementEnded: win.qaDump("tab-strip")
-                // A mouse wheel supplies vertical deltas even on a horizontal strip.
-                WheelHandler {
-                    enabled: tabViewport.contentWidth > tabViewport.width
-                    target: null
-                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                    onWheel: (event) => {
-                        const delta = event.pixelDelta.y || event.angleDelta.y / 120 * tabStrip.height
-                        tabViewport.scrollTo(tabViewport.contentX - delta)
-                        win.qaDump("tab-strip")
-                    }
-                }
-                Connections {
-                    target: win
-                    function onActiveTabChanged() { Qt.callLater(tabViewport.revealActive) }
-                }
-
-                Row {
-                    id: tabRow
-                    onPositioningComplete: tabViewport.revealActive()
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Tokens.spaceSm
-
-                    Repeater {
-                        id: tabRepeater
-                        model: tabList
-                        delegate: Rectangle {
-                            // Only this pane's tabs. A strip mixing both panes
-                            // makes a click jump the user across the window.
-                            id: folderTab
-                            required property int pane
-                            visible: pane === win.activePane
-                            // `index` is supplied by the Repeater; `label` comes
-                            // from the ListModel role. Both must be declared or
-                            // the delegate fails to create — silently, leaving an
-                            // empty strip and one line in the log.
-                            required property int index
-                            required property string label
-                            required property string fullPath
-                            Accessible.role: Accessible.PageTab
-                            Accessible.name: fullPath
-                            Accessible.selectable: true
-                            Accessible.selected: current
-                            Accessible.onPressAction: win.activateTab(index)
-                            readonly property bool current: index === win.activeTab
-                            readonly property alias caption: tabText
-
-                            implicitWidth: Math.min(Math.round(Tokens.rowHeight * 7),
-                                                    Math.max(Math.round(Tokens.rowHeight * 3),
-                                                             tabText.implicitWidth
-                                                             + Tokens.spaceLg * 2))
-                            width: Math.min(implicitWidth, tabViewport.tabBudget)
-                            height: Math.round(tabStrip.height * 0.8)
-                            radius: Tokens.radius
-                            color: current ? Tokens.withAlpha(Tokens.foreground, 0.12)
-                                           : "transparent"
-                            border.width: current ? Math.max(1, Tokens.borderWidth) : 0
-                            border.color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
-
-                            Text {
-                                textFormat: Text.PlainText
-                                id: tabText
-                                Accessible.ignored: true
-                                anchors.centerIn: parent
-                                width: Math.max(0, parent.width - Tokens.spaceLg)
-                                horizontalAlignment: Text.AlignHCenter
-                                elide: Text.ElideMiddle
-                                text: parent.label
-                                color: parent.current ? Tokens.foreground
-                                                      : Tokens.foregroundDim
-                                font: tabCaptionMetrics.font
-                            }
-
-                            MouseArea {
-                                id: tabMouse
-                                hoverEnabled: true
-                                onEntered: tabPathTip.inspect(folderTab)
-                                onExited: tabPathTip.leave(folderTab)
-                                anchors.fill: parent
-                                acceptedButtons: Qt.LeftButton | Qt.MiddleButton
-                                preventStealing: true
-                                // A few pixels before a click becomes a drag, so
-                                // a slightly imprecise click is still a click —
-                                // the same threshold the file list uses.
-                                property point pressAt: Qt.point(0, 0)
-                                property bool dragging: false
-
-                                onPressed: (mouse) => {
-                                    tabPathTip.dismiss()
-                                    tabMouse.pressAt = Qt.point(mouse.x, mouse.y)
-                                    tabMouse.dragging = false
-                                }
-                                onPositionChanged: (mouse) => {
-                                    if (!(mouse.buttons & Qt.LeftButton)) return
-                                    const dx = mouse.x - tabMouse.pressAt.x
-                                    const dy = mouse.y - tabMouse.pressAt.y
-                                    if (!tabMouse.dragging
-                                        && Math.abs(dx) + Math.abs(dy) < 8) return
-                                    tabMouse.dragging = true
-                                    const p = tabMouse.mapToItem(null, mouse.x, mouse.y)
-                                    win.tabDragMoved(parent.index, p.x, p.y)
-                                }
-                                onReleased: (mouse) => {
-                                    if (!tabMouse.dragging) return
-                                    tabMouse.dragging = false
-                                    const p = tabMouse.mapToItem(null, mouse.x, mouse.y)
-                                    win.tabDragDropped(parent.index, p.x, p.y)
-                                }
-                                onCanceled: {
-                                    tabMouse.dragging = false
-                                    win.tabDragEnded()
-                                }
-                                onClicked: (mouse) => {
-                                    if (tabMouse.dragging) return
-                                    if (mouse.button === Qt.MiddleButton)
-                                        win.closeTab(parent.index)
-                                    else
-                                        win.activateTab(parent.index)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            TabPathTip {
-                id: tabPathTip
-                y: tabStrip.height
-                availableHeight: win.height - tabStrip.y - y
-                // Tab positions are relative to the horizontally scrolling row.
-                tabCenter: tab ? tabViewport.x + tab.x - tabViewport.contentX + tab.width / 2 : 0
-                onVisibleChanged: win.qaDump("tab-path")
-                onAtEndChanged: if (visible) win.qaDump("tab-path")
-            }
-        }
-
-        // Header: navigation + breadcrumbs + view switch.
-        Rectangle {
-            id: headerBar
-            width: parent.width
-            height: Math.round(windowLayout.controlHeight * 1.5)
-            color: Tokens.barBackground
-
-            // Keep the themed button sizes until the two persistent rows
-            // would touch. Then shrink their horizontal padding and gaps
-            // together, independently of their height.
-            readonly property real preferredToolsWidth:
-                (1 + navButtons.count + menuTools.children.length) * Tokens.controlHeight
-                + navButtons.count * Tokens.spaceSm + (menuTools.children.length - 1) * Tokens.spaceXs
-                + 2 * Tokens.spaceLg
-            readonly property real horizontalFit: Math.min(1, width / Math.max(1, preferredToolsWidth))
-            readonly property int toolWidth: Math.floor(Tokens.controlHeight * horizontalFit)
-            readonly property int sideMargin: Math.floor(Tokens.spaceLg * horizontalFit)
-
-            Rectangle {
-                anchors.bottom: parent.bottom
-                width: parent.width
-                height: Tokens.borderWidth
-                color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
-            }
-
-            Row {
-                id: leftTools
-                anchors.left: parent.left
-                anchors.leftMargin: headerBar.sideMargin
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Math.floor(Tokens.spaceSm * headerBar.horizontalFit)
-
-                // Sidebar toggle — the visible restore control for the rail.
-                BarButton {
-                    id: sidebarButton
-                    height: windowLayout.controlHeight
-                    width: headerBar.toolWidth
-                    objectName: "sidebarToggle"
-                    icon: "sidebar"
-                    label: win.sidebarVisible ? qsTr("Hide sidebar") : qsTr("Show sidebar")
-                    onClicked: win.sidebarVisible = !win.sidebarVisible
-                }
-
-                Repeater {
-                    id: navButtons
-                    model: [
-                        { act: "back",    nm: qsTr("Back") },
-                        { act: "forward", nm: qsTr("Forward") },
-                        { act: "up",      nm: qsTr("Up one folder") }
-                    ]
-                    delegate: BarButton {
-                        height: windowLayout.controlHeight
-                        objectName: "nav-" + modelData.act
-                        width: headerBar.toolWidth
-                        icon: modelData.act
-                        label: modelData.nm
-                        available: modelData.act === "back" ? win.canBack
-                                 : modelData.act === "forward" ? win.canForward
-                                 : true
-                        onClicked: {
-                            if (modelData.act === "back") dirModel.go_back()
-                            else if (modelData.act === "forward") dirModel.go_forward()
-                            else dirModel.navigate_up()
-                            win.focusList()
-                        }
-                    }
-                }
-            }
-
-            Breadcrumbs {
-                id: crumbs
-                height: windowLayout.controlHeight
-                onDragHover: (t) => { hints.message = t; win.qaDump("drag-hover") }
-                onDragLanded: (m, e) => { hints.message = ""; win.transferStarted(m, e, "drop") }
-                model: dirModel
-                anchors.verticalCenter: parent.verticalCenter
-                x: leftTools.x + leftTools.width + Tokens.spaceLg + Tokens.spaceSm * 2
-                width: Math.max(0, (primaryTools.visible ? primaryTools.x : menuTools.x) - x - Tokens.spaceLg * 2)
-                readonly property real reservedEnd: x + Tokens.spaceLg * 2
-                                                    + Math.min(implicitWidth, Tokens.fontBody * 7)
-                onPathChosen: (p) => { dirModel.navigate(p); win.focusList() }
-                onJumpRequested: if (win.chooserKeysFree && !win.chooserBusy) palette.openJump()
-            }
-
-            Row {
-                id: primaryTools
-                anchors.right: actionTools.visible ? actionTools.left : menuTools.left
-                anchors.rightMargin: Tokens.spaceSm + Tokens.spaceXs * 2
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Tokens.spaceXs
-                visible: x >= crumbs.reservedEnd
-
-                // Leave room for the path on small tiles. Large windows
-                // can name both actions directly, without waiting for a tip.
-                readonly property bool captions: headerBar.width >= Tokens.fontBody * 74 + Tokens.controlHeight * 3
-
-                // The everyday actions, one click away: they were reachable
-                // only by key or by right-clicking empty space, which a full
-                // list does not have.
-                BarButton {
-                    id: searchButton
-                    showLabel: primaryTools.captions
-                    height: windowLayout.controlHeight
-                    objectName: "searchButton"
-                    icon: "search"
-                    label: qsTr("Search")
-                    keys: "Ctrl+F"
-                    active: filterBar.showSearch
-                    onClicked: {
-                        if (filterBar.searchActive) win.closeSearch(false)
-                        else win.openSearch()
-                    }
-                }
-                BarButton {
-                    id: newFolderButton
-                    showLabel: primaryTools.captions
-                    height: windowLayout.controlHeight
-                    objectName: "newFolderButton"
-                    icon: "new-folder"
-                    label: qsTr("New folder")
-                    keys: "Ctrl+N"
-                    onClicked: win.askNewFolder()
-                }
-
-            }
-
-            // In a narrow tile, move sorting and views into More first.
-            // Keep Search and New folder beside a readable location.
-            Row {
-                id: actionTools
-                anchors.right: menuTools.left
-                anchors.rightMargin: Tokens.spaceSm + Tokens.spaceXs * 2
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Tokens.spaceXs
-                visible: x >= crumbs.reservedEnd + primaryTools.width + primaryTools.anchors.rightMargin
-
-                // Sort: what the list is ordered by, and a menu to change it,
-                // where Nautilus keeps the same control. Every view, not
-                // only Rows, whose column headers also sort.
-                Rectangle {
-                    id: sortButton
-                    objectName: "sortButton"
-                    width: sortText.implicitWidth + Tokens.spaceLg * 2
-                    height: windowLayout.controlHeight
-                    color: sortHover.hovered ? Tokens.withAlpha(Tokens.foreground, 0.1) : "transparent"
-                    radius: Tokens.radius
-                    readonly property string word: {
-                        const f = win.dirModel ? win.dirModel.sort_field : "name"
-                        return f === "kind" ? qsTr("Kind")
-                             : f === "size" ? qsTr("Size")
-                             : f === "modified" ? qsTr("Modified")
-                             : qsTr("Name")
-                    }
-                    HoverHandler { id: sortHover }
-                    Text {
-                        textFormat: Text.PlainText
-                        id: sortText
-                        anchors.centerIn: parent
-                        text: sortButton.word
-                              + ((win.dirModel && !win.dirModel.sort_ascending) ? " ▼" : " ▲")
-                        color: Tokens.foreground
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontSmall
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: win.openSortMenu()
-                    }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("Sort by %1").arg(sortButton.word)
-                }
-
-                Item { width: Tokens.spaceSm; height: 1 }
-
-                Repeater {
-                    id: viewSwitches
-                    model: [
-                        { m: "rows",    nm: qsTr("Rows view") },
-                        { m: "grid",    nm: qsTr("Grid view") },
-                        { m: "columns", nm: qsTr("Columns view") }
-                    ]
-                    delegate: BarButton {
-                        height: windowLayout.controlHeight
-                        objectName: "viewswitch-" + modelData.m
-                        icon: modelData.m
-                        label: modelData.nm
-                        active: win.viewMode === modelData.m
-                        onClicked: win.setView(modelData.m)
-                    }
-                }
-            }
-
-            Row {
-                id: menuTools
-                anchors.right: parent.right
-                anchors.rightMargin: headerBar.sideMargin
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Math.floor(Tokens.spaceXs * headerBar.horizontalFit)
-
-                // Everything else the window can do, in words.
-                BarButton {
-                    id: moreButton
-                    height: windowLayout.controlHeight
-                    width: headerBar.toolWidth
-                    objectName: "moreButton"
-                    icon: "more"
-                    label: qsTr("More")
-                    onClicked: win.openMoreMenu()
-                }
-
-                // Settings: a visible control, never only a shortcut.
-                BarButton {
-                    id: settingsButton
-                    height: windowLayout.controlHeight
-                    width: headerBar.toolWidth
-                    objectName: "settingsButton"
-                    visible: win.chooserMode === ""
-                    icon: "settings"
-                    label: win.prefsStatus === "unsaved" ? qsTr("Settings — not saved")
-                         : win.prefsStatus === "problem" ? qsTr("Settings — problem") : qsTr("Settings")
-                    keys: "Ctrl+,"
-                    onClicked: win.openSettings()
-                    // A preferences failure stays visible here until a save
-                    // succeeds: a failed sort or view save is otherwise silent.
-                    Rectangle {
-                        objectName: "settingsProblemDot"
-                        visible: win.prefsError !== ""
-                        anchors.top: parent.top
-                        anchors.right: parent.right
-                        anchors.margins: Tokens.spaceXs
-                        width: Tokens.spaceSm
-                        height: Tokens.spaceSm
-                        radius: Tokens.radius
-                        color: Tokens.danger
-                    }
-                }
-            }
-        }
-
-        // Keep the search scope and query beside the location, including
-        // after Enter has returned the keyboard to the matching files.
-        Rectangle {
-            id: filterBar
-            property bool filterActive: false
-            property bool searchActive: false
-            property bool contentSearch: false
-            // Before the debounce fires (or a content search is submitted),
-            // the visible selection still belongs to the previous query.
-            readonly property bool queryPending: searchActive && (!dirModel || searchInput.inputMethodComposing
-                || searchDebounce.running || searchInput.text.trim() !== dirModel.findNeedle
-                || (dirModel.finding && contentSearch !== dirModel.find_content))
-            readonly property bool resultsPending: !dirModel || dirModel.find_pending || dirModel.filter_pending
-                                                   || dirModel.selection_pending || queryPending
-
-            // Only the explicit path chord crosses the editor boundary.
-            // Ctrl+C and Ctrl+X still belong to the query's text selection.
-            function copyResultPath(event, field) {
-                if (event.key !== Qt.Key_C || event.modifiers !== (Qt.ControlModifier | Qt.ShiftModifier)
-                        || field.inputMethodComposing) return
-                event.accepted = true
-                if (resultsPending || dirModel.cursor < 0 || dirModel.cursor >= dirModel.count) return
-                hints.message = dirModel.copy_path(dirModel.cursor)
-                win.qaDump("copy-path")
-            }
-
-            readonly property bool showSearch: searchActive || (!filterActive && !!dirModel && dirModel.finding)
-            readonly property bool shown: filterActive || showSearch
-            readonly property bool editingContent: searchActive ? contentSearch : !!dirModel && dirModel.find_content
-            width: parent.width
-            height: shown ? windowLayout.controlHeight : 0
-            visible: shown
-            color: Tokens.backgroundDark
-            onFilterActiveChanged: win.qaDump("filterbar")
-            onSearchActiveChanged: win.qaDump("searchbar")
-
-            Row {
-                id: searchRow
-                anchors.fill: parent
-                anchors.leftMargin: Tokens.rowPaddingX
-                anchors.rightMargin: Tokens.spaceLg
-                spacing: Tokens.spaceLg
-                readonly property real queryReserve: Math.min(width / 2, Tokens.fontBody * 8)
-                readonly property real remaining: Math.max(0, width - clearButton.width - spacing * 2
-                    - (contentSubmit.visible ? contentSubmit.width + spacing : 0))
-                readonly property real querySpace: Math.max(0, remaining - searchLabel.width)
-
-                Text {
-                    id: searchLabel
-                    textFormat: Text.PlainText
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: filterBar.filterActive ? (dirModel && dirModel.finding ? qsTr("Filter results") : qsTr("Filter"))
-                        : filterBar.editingContent ? qsTr("File contents") : qsTr("Search names")
-                    width: Math.min(implicitWidth, Math.max(0, searchRow.remaining - searchRow.queryReserve))
-                    elide: Text.ElideRight
-                    color: Tokens.foregroundBright
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontBody
-                    font.bold: true
-                }
-
-                Item {
-                    id: queryField
-                    height: parent.height
-                    width: Math.max(0, searchRow.querySpace - (searchHint.visible ? searchHint.width + searchRow.spacing : 0))
-                    clip: true
-
-                    Text {
-                        textFormat: Text.PlainText
-                        visible: filterBar.filterActive ? filterInput.text === ""
-                                 : filterBar.searchActive && searchInput.text === ""
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width
-                        elide: Text.ElideRight
-                        text: filterBar.filterActive ? (dirModel && dirModel.finding
-                                ? qsTr("Narrow these results") : qsTr("This folder only"))
-                             : qsTr("This folder and subfolders")
-                        color: Tokens.foregroundDim
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                    }
-                    TextInput {
-                        id: filterInput
-                        objectName: "filterInput"
-                        visible: filterBar.filterActive
-                        anchors.fill: parent
-                        verticalAlignment: TextInput.AlignVCenter
-                        color: Tokens.foregroundBright
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                        selectByMouse: true
-                        selectionColor: Tokens.accent
-                        selectedTextColor: Tokens.background
-                        onTextEdited: dirModel.set_filter_text(text)
-                        Keys.onPressed: (event) => filterBar.copyResultPath(event, filterInput)
-                        Keys.onEscapePressed: win.clearFilter()
-                        Keys.onReturnPressed: win.keepFilter()
-                        Keys.onEnterPressed: win.keepFilter()
-                        Keys.onDownPressed: win.keepFilter()
-                        Accessible.role: Accessible.EditableText
-                        Accessible.name: searchLabel.text
-                    }
-                    TextInput {
-                        id: searchInput
-                        objectName: "searchInput"
-                        visible: filterBar.searchActive
-                        anchors.fill: parent
-                        verticalAlignment: TextInput.AlignVCenter
-                        color: Tokens.foregroundBright
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                        selectByMouse: true
-                        selectionColor: Tokens.accent
-                        selectedTextColor: Tokens.background
-                        // Content search reads files. Wait for submission
-                        // instead of scanning again on every pause in typing.
-                        onTextEdited: if (!filterBar.contentSearch) searchDebounce.restart()
-                        Keys.onPressed: (event) => filterBar.copyResultPath(event, searchInput)
-                        Keys.onEscapePressed: win.closeSearch(false)
-                        Keys.onReturnPressed: win.closeSearch(true)
-                        Keys.onEnterPressed: win.closeSearch(true)
-                        Keys.onDownPressed: if (!filterBar.contentSearch) win.closeSearch(true)
-                        Accessible.role: Accessible.EditableText
-                        Accessible.name: searchLabel.text
-                        Accessible.description: qsTr("This folder and subfolders")
-                    }
-                    Text {
-                        id: keptQuery
-                        textFormat: Text.PlainText
-                        visible: filterBar.showSearch && !filterBar.searchActive
-                        anchors.fill: parent
-                        verticalAlignment: Text.AlignVCenter
-                        text: dirModel ? dirModel.findNeedle : ""
-                        elide: Text.ElideRight
-                        color: Tokens.foregroundBright
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.IBeamCursor
-                            onClicked: win.openSearch()
-                        }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("Edit search for %1").arg(text)
-                        Accessible.onPressAction: win.openSearch()
-                    }
-                    Rectangle {
-                        anchors.bottom: parent.bottom
-                        width: parent.width
-                        height: Tokens.borderWidth
-                        visible: searchInput.activeFocus || filterInput.activeFocus
-                        color: Tokens.accent
-                    }
-                }
-
-                Text {
-                    id: searchHint
-                    textFormat: Text.PlainText
-                    anchors.verticalCenter: parent.verticalCenter
-                    // A selection or alert can temporarily take over the status strip.
-                    readonly property bool notice: hints.searchNotice !== "" && !hints.showingSearchNotice
-                    readonly property real available: Math.max(0, searchRow.querySpace - searchRow.queryReserve - searchRow.spacing)
-                    visible: notice ? available > Tokens.fontBody * 4 : implicitWidth <= available
-                    width: Math.min(implicitWidth, available)
-                    elide: Text.ElideRight
-                    text: notice ? hints.searchNotice
-                        : dirModel && dirModel.find_pending ? qsTr("Searching…")
-                        : contentSubmit.visible ? qsTr("Enter to search · Esc to close")
-                        : filterBar.searchActive || filterInput.activeFocus ? qsTr("Enter to browse · Esc to close")
-                        : filterBar.filterActive ? qsTr("Esc to clear")
-                        : qsTr("Click to edit · Esc to close")
-                    color: notice ? Tokens.foregroundBright : Tokens.foregroundDim
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontSmall
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: text
-                    Accessible.ignored: !notice
-                }
-
-                BarButton {
-                    id: contentSubmit
-                    visible: filterBar.searchActive && filterBar.contentSearch
-                    showLabel: visible
-                    height: parent.height
-                    icon: "search"
-                    label: qsTr("Search")
-                    keys: "Enter"
-                    available: visible && searchInput.text.trim() !== ""
-                    onClicked: win.closeSearch(true)
-                }
-
-                BarButton {
-                    id: clearButton
-                    height: parent.height
-                    icon: "close"
-                    keys: "Esc"
-                    label: filterBar.filterActive ? qsTr("Clear filter") : qsTr("Clear search")
-                    onClicked: filterBar.filterActive ? win.clearFilter() : win.closeSearch(false)
-                }
-            }
-
-            Timer {
-                id: searchDebounce
-                interval: 120
-                onTriggered: {
-                    if (!filterBar.searchActive || !dirModel) return
-                    win.applySearch()
-                    win.qaDump("search-typed")
-                }
-            }
-        }
-
-        // Body: sidebar + view.
+        // The sidebar runs the full height; everything about the files is
+        // beside it.
         Item {
-            id: body
+            id: stage
             width: parent.width
-            height: Math.max(0, parent.height - tabStrip.height - headerBar.height - filterBar.height - adminBanner.height
-                    - chooserBar.height - chooserFooter.height - interruptedNotice.height - jobDrawer.height - hints.height)
+            height: Math.max(0, parent.height - adminBanner.height - chooserBar.height - chooserFooter.height - hints.height)
 
             Sidebar {
                 id: sidebar
-                width: win.sidebarVisible ? Math.round(180 * Tokens.spacingScale) : 0
+                readonly property real ownWidth: Tokens.px(stage.width > Tokens.px(1170) ? 210 : 182)
+                readonly property real most: Math.max(Tokens.px(164), Math.min(Tokens.px(335), stage.width * 0.3))
+                // The files come first: in a narrow tile the names give way,
+                // and are asked for over the files instead.
+                compact: win.narrow ? !win.sidebarOver : !win.sidebarVisible
+                width: compact ? compactWidth : Math.round(Math.max(Tokens.px(164), Math.min(win.sidebarWidth || ownWidth, most)))
+                onToggled: win.toggleSidebar()
+                onUnpinned: (path) => { win.bookmarkMenuPath = path; win.runAction("bm-remove") }
+                onWidthDragged: (w, done) => {
+                    if (w < Tokens.px(105) && !win.narrow) { win.sidebarVisible = false; return }
+                    win.sidebarWidth = Math.round(Math.max(Tokens.px(164), Math.min(w, most)))
+                    if (done) win.saveSidebarWidth()
+                }
+                onWidthReset: { win.sidebarWidth = 0; win.saveSidebarWidth() }
                 height: parent.height
-                visible: win.sidebarVisible
+                z: 7
                 picker: win.chooserMode !== ""
                 model: dirModel
                 activePanel: trashPanel.open ? "trash" : recentPanel.open ? "recent" : ""
-                onPlaceChosen: (p) => { dirModel.navigate(p); win.focusList() }
+                onPlaceChosen: (p) => { win.sidebarOver = false; dirModel.navigate(p); win.focusList() }
                 onPlaceDragMoved: (path, label, x, y) => win.placeDragMoved(label, x, y)
                 onPlaceDragDropped: (path, x, y) => win.placeDragDropped(path, x, y)
                 onPlaceDragEnded: win.placeDragEnded()
@@ -4462,205 +4009,969 @@ Window {
                         { label: qsTr("Open"), hint: "", action: "bm-open" },
                         { label: qsTr("Open in new tab"), hint: "", action: "bm-open-tab" },
                         { separator: true },
-                        { label: qsTr("Remove from Bookmarks"), hint: "", action: "bm-remove" }
+                        { label: qsTr("Unpin"), hint: "", action: "bm-remove" }
                     ]))
                 }
             }
 
+            // Where the sidebar lies over the files, a click beside it closes it.
+            MouseArea {
+                anchors.fill: parent
+                z: 6
+                visible: win.narrow && win.sidebarOver
+                onClicked: win.sidebarOver = false
+            }
+
             Item {
-                id: paneArea
-                x: sidebar.visible ? sidebar.width : 0
-                width: parent.width - x
+                id: body
+                x: win.narrow ? sidebar.compactWidth : sidebar.width
+                width: Math.max(0, parent.width - x)
                 height: parent.height
 
-                // Two panes side by side, or one filling the area. With a
-                // single pane there is no splitter and no pane border:
-                // chrome that earns nothing is not shown (DESIGN §6.7).
-                Pane {
-                    id: paneA
-                    clickSelects: win.chooserMode === "open-folder"
-                    x: 0
-                    y: 0
-                    width: win.paneCount > 1
-                         ? Math.round((paneArea.width - paneSplit.width) * win.paneRatio)
-                         : paneArea.width
-                    height: paneArea.height
-                    model: win.paneAModel
-                    viewMode: win.paneAView
-                    dropAsMove: win.dropAsMove
-                    onActivated: (r) => { win.focusPane(0); win.activateRow(r) }
-                    onEmptyAction: (action) => { win.focusPane(0); win.runAction(action) }
-                    onOpenInNewTab: (r) => win.openRowInBackgroundTab(win.paneAModel, r)
-                    // A click in the list gives the list the keyboard, even
-                    // when this pane was already active (e.g. from a text
-                    // field such as the Save name).
-                    onSelectionTouched: { win.menuIntent = null; win.focusPane(0); win.focusList(); win.qaDump("select") }
-                    onScrollObserved: { if (win.activePane === 0 && win.qaStatePath !== "") qaSettle.restart() }
-                    onDragBegan: { win.focusPane(0); win.qaDump("drag-begin") }
-                    onDropPreview: (t) => { hints.message = t }
-                    onDropFailed: (owner, message) => { win.transferStarted(owner, message, "drop") }
-                    onDropMenu: (r, x, y) => { win.focusPane(0); win.openDropMenu(win.paneAModel, r, x, y) }
-                    onDropDone: (owner) => { win.transferStarted(owner, "", "drop") }
-                    onContextRequested: (r, x, y) => { win.focusPane(0); win.openContextMenu(r, x, y) }
-                    canEdgeSplit: win.paneCount < 2 && win.chooserMode === ""
-                    onOpenInSplit: (target, label) => win.openPathInPane(target, 1, label)
-                }
-
-                // The divider. It is a visible seam, not a decoration: the
-                // user needs to see where one pane ends.
+                // Tab strip. Hidden with a single tab: one tab is not a choice, and
+                // a strip showing it is chrome that earns nothing.
                 Rectangle {
-                    id: paneSplit
-                    visible: win.paneCount > 1
-                    width: visible ? Math.max(1, Tokens.borderWidth) : 0
-                    height: paneArea.height
-                    x: paneA.width
-                    color: Tokens.withAlpha(Tokens.border, Tokens.borderAlpha)
+                    id: tabStrip
+                    z: 1 // Let the path tip extend over the toolbar below the strip.
+                    width: parent.width
+                    // Height and visibility both come from the SAME condition. Using
+                    // `height: visible ? X : 0` makes height depend on a sibling
+                    // binding's evaluation order: visible flipped true while height
+                    // stayed 0, so the strip was shown and occupied no space at all.
+                    height: win.activePaneTabCount > 1 ? Math.round(windowLayout.controlHeight * 1.3) : 0
+                    color: Tokens.background
+                    visible: win.activePaneTabCount > 1
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: Tokens.borderWidth
+                        color: Tokens.line
+                    }
+
+                    Flickable {
+                        id: tabViewport
+                        anchors.fill: parent
+                        anchors.leftMargin: Tokens.px(20)
+                        anchors.rightMargin: (tabTools.visible ? tabTools.width : 0) + Tokens.px(20)
+                        contentWidth: tabRow.width
+                        contentHeight: height
+                        clip: true
+                        flickableDirection: Flickable.HorizontalFlick
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        // Leave room for letters on both sides of a middle ellipsis,
+                        // even when Search reduces the strip height. Scroll the rest.
+                        TextMetrics {
+                            id: tabCaptionMetrics
+                            font.family: Tokens.fontFamily
+                            font.pixelSize: Tokens.fontSmall
+                            text: "MM…M"
+                        }
+                        readonly property int tabCount: Math.max(1, win.activePaneTabCount)
+                        // The next tab always peeks in, whatever the text size.
+                        readonly property real tabBudget: Math.min(width * (tabCount > 1 ? 0.6 : 1),
+                            Math.max(Math.ceil(tabCaptionMetrics.advanceWidth) + tabRow.iconRoom,
+                                     (width - (tabCount - 1) * tabRow.spacing) / tabCount))
+
+                        function scrollTo(x) {
+                            contentX = Math.max(0, Math.min(x, contentWidth - width))
+                        }
+                        function revealActive() {
+                            const tab = tabRepeater.itemAt(win.activeTab)
+                            if (!tab || !tab.visible) return
+                            const right = tab.x + tab.width
+                            scrollTo(Math.max(right - width, Math.min(tab.x, contentX)))
+                        }
+                        onWidthChanged: {
+                            Qt.callLater(revealActive)
+                            if (visible) win.qaDump("tab-strip")
+                        }
+                        onMovementEnded: win.qaDump("tab-strip")
+                        // A mouse wheel supplies vertical deltas even on a horizontal strip.
+                        WheelHandler {
+                            enabled: tabViewport.contentWidth > tabViewport.width
+                            target: null
+                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                            onWheel: (event) => {
+                                const delta = event.pixelDelta.y || event.angleDelta.y / 120 * tabStrip.height
+                                tabViewport.scrollTo(tabViewport.contentX - delta)
+                                win.qaDump("tab-strip")
+                            }
+                        }
+                        Connections {
+                            target: win
+                            function onActiveTabChanged() { Qt.callLater(tabViewport.revealActive) }
+                        }
+
+                        Row {
+                            id: tabRow
+                            onPositioningComplete: tabViewport.revealActive()
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: Tokens.px(6)
+                            /// Where names barely fit, they come without the folder.
+                            readonly property bool drawn: tabViewport.width > Tokens.px(240)
+                            readonly property real iconRoom: Tokens.px(12) * 2 + (drawn ? Tokens.px(16) + Tokens.px(9) : 0)
+
+                            Repeater {
+                                id: tabRepeater
+                                model: tabList
+                                delegate: Rectangle {
+                                    // Only this pane's tabs. A strip mixing both panes
+                                    // makes a click jump the user across the window.
+                                    id: folderTab
+                                    required property int pane
+                                    visible: pane === win.activePane
+                                    // `index` is supplied by the Repeater; `label` comes
+                                    // from the ListModel role. Both must be declared or
+                                    // the delegate fails to create — silently, leaving an
+                                    // empty strip and one line in the log.
+                                    required property int index
+                                    required property string label
+                                    required property string fullPath
+                                    Accessible.role: Accessible.PageTab
+                                    Accessible.name: fullPath
+                                    Accessible.selectable: true
+                                    Accessible.selected: current
+                                    Accessible.onPressAction: win.activateTab(index)
+                                    readonly property bool current: index === win.activeTab
+                                    readonly property alias caption: tabText
+
+                                    implicitWidth: Math.min(Tokens.px(240), tabText.implicitWidth + tabRow.iconRoom)
+                                    width: Math.min(implicitWidth, tabViewport.tabBudget)
+                                    height: tabStrip.height - Tokens.px(12)
+                                    radius: Tokens.radius
+                                    color: current ? Tokens.pick : tabMouse.containsMouse ? Tokens.hover : "transparent"
+                                    Rectangle {
+                                        anchors.bottom: parent.bottom
+                                        width: parent.width
+                                        height: Tokens.borderWidth * 2
+                                        visible: parent.current
+                                        color: Tokens.accent
+                                    }
+                                    Glyph {
+                                        visible: tabRow.drawn
+                                        x: Tokens.px(12)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: "folder"
+                                        size: Tokens.px(16)
+                                        color: tabText.color
+                                    }
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        id: tabText
+                                        Accessible.ignored: true
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        x: Tokens.px(tabRow.drawn ? 37 : 12)
+                                        width: Math.max(0, parent.width - x - Tokens.px(12))
+                                        elide: Text.ElideMiddle
+                                        text: parent.label
+                                        color: parent.current ? Tokens.foreground : Tokens.foregroundDim
+                                        font: tabCaptionMetrics.font
+                                    }
+
+                                    MouseArea {
+                                        id: tabMouse
+                                        hoverEnabled: true
+                                        onEntered: tabPathTip.inspect(folderTab)
+                                        onExited: tabPathTip.leave(folderTab)
+                                        anchors.fill: parent
+                                        acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                                        preventStealing: true
+                                        // A few pixels before a click becomes a drag, so
+                                        // a slightly imprecise click is still a click —
+                                        // the same threshold the file list uses.
+                                        property point pressAt: Qt.point(0, 0)
+                                        property bool dragging: false
+
+                                        onPressed: (mouse) => {
+                                            tabPathTip.dismiss()
+                                            tabMouse.pressAt = Qt.point(mouse.x, mouse.y)
+                                            tabMouse.dragging = false
+                                        }
+                                        onPositionChanged: (mouse) => {
+                                            if (!(mouse.buttons & Qt.LeftButton)) return
+                                            const dx = mouse.x - tabMouse.pressAt.x
+                                            const dy = mouse.y - tabMouse.pressAt.y
+                                            if (!tabMouse.dragging
+                                                && Math.abs(dx) + Math.abs(dy) < 8) return
+                                            tabMouse.dragging = true
+                                            const p = tabMouse.mapToItem(null, mouse.x, mouse.y)
+                                            win.tabDragMoved(parent.index, p.x, p.y)
+                                        }
+                                        onReleased: (mouse) => {
+                                            if (!tabMouse.dragging) return
+                                            tabMouse.dragging = false
+                                            const p = tabMouse.mapToItem(null, mouse.x, mouse.y)
+                                            win.tabDragDropped(parent.index, p.x, p.y)
+                                        }
+                                        onCanceled: {
+                                            tabMouse.dragging = false
+                                            win.tabDragEnded()
+                                        }
+                                        onClicked: (mouse) => {
+                                            if (tabMouse.dragging) return
+                                            if (mouse.button === Qt.MiddleButton)
+                                                win.closeTab(parent.index)
+                                            else
+                                                win.activateTab(parent.index)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row {
+                        id: tabTools
+                        // The tabs come first; both are in the More menu too.
+                        visible: tabStrip.width > Tokens.px(300)
+                        // Beside the last tab, until the tabs need the room.
+                        x: Math.min(tabViewport.x + tabRow.width + Tokens.px(6), parent.width - width - Tokens.px(14))
+                        anchors.verticalCenter: parent.verticalCenter
+                        BarButton {
+                            objectName: "newTabButton"
+                            height: tabStrip.height - Tokens.px(12)
+                            icon: "plus"
+                            label: qsTr("New tab")
+                            keys: "Ctrl+T"
+                            onClicked: win.newTab("")
+                        }
+                        BarButton {
+                            objectName: "closeTabButton"
+                            height: tabStrip.height - Tokens.px(12)
+                            icon: "close"
+                            label: qsTr("Close tab")
+                            keys: "Ctrl+W"
+                            onClicked: win.closeTab(win.activeTab)
+                        }
+                    }
+
+                        TabPathTip {
+                            id: tabPathTip
+                            y: tabStrip.height
+                            availableHeight: win.height - tabStrip.y - y
+                            // Tab positions are relative to the horizontally scrolling row.
+                            tabCenter: tab ? tabViewport.x + tab.x - tabViewport.contentX + tab.width / 2 : 0
+                            onVisibleChanged: win.qaDump("tab-path")
+                            onAtEndChanged: if (visible) win.qaDump("tab-path")
+                        }
+                    }
+
+                // Where you are, and what can be done about it.
+                Rectangle {
+                    id: headerBar
+                    y: tabStrip.height
+                    width: parent.width
+                    height: Math.min(Tokens.px(win.narrow ? 62 : Tokens.lowWindow ? 59 : 74), windowLayout.controlHeight * 2)
+                    color: Tokens.background
+
+                    readonly property bool roomy: width > Tokens.px(960)
+                    readonly property bool named: width > Tokens.px(500)
+                    // The path keeps room for a name; what else can be reached
+                    // from the More menu goes first.
+                    readonly property bool whole: width > Tokens.px(400)
+                    readonly property real toolWidth: Math.min(Tokens.px(roomy ? 37 : 33), width / 10)
+                    /// The largest icon in a button that wide, so none touch.
+                    readonly property real mark: Math.floor(toolWidth * 0.62)
+                    readonly property real sideMargin: Tokens.px(roomy ? 26 : win.narrow ? 9 : 13)
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: Tokens.borderWidth
+                        color: Tokens.line
+                    }
+
+                    Row {
+                        id: leftTools
+                        x: headerBar.sideMargin
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: headerBar.roomy ? Tokens.px(3) : 0
+
+                        Repeater {
+                            id: navButtons
+                            model: [
+                                { act: "back",    nm: qsTr("Back"),          key: "Alt+←" },
+                                { act: "forward", nm: qsTr("Forward"),       key: "Alt+→" },
+                                { act: "up",      nm: qsTr("Up one folder"), key: "Backspace" }
+                            ]
+                            delegate: BarButton {
+                                height: windowLayout.controlHeight
+                                objectName: "nav-" + modelData.act
+                                width: headerBar.toolWidth
+                                icon: modelData.act
+                                iconSize: Math.min(Tokens.iconSize, headerBar.mark)
+                                label: modelData.nm
+                                keys: modelData.key
+                                available: modelData.act === "back" ? win.canBack
+                                         : modelData.act === "forward" ? win.canForward
+                                         : !dirModel || dirModel.location !== "/"
+                                onClicked: {
+                                    if (modelData.act === "back") dirModel.go_back()
+                                    else if (modelData.act === "forward") dirModel.go_forward()
+                                    else dirModel.navigate_up()
+                                    win.focusList()
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        id: headerRule
+                        visible: !win.narrow
+                        x: leftTools.x + leftTools.width + Tokens.px(8)
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Tokens.borderWidth
+                        height: Tokens.px(19)
+                        color: Tokens.line
+                    }
+
+                    Breadcrumbs {
+                        id: crumbs
+                        height: windowLayout.controlHeight
+                        onDragHover: (t) => { hints.message = t; win.qaDump("drag-hover") }
+                        onDragLanded: (m, e) => { hints.message = ""; win.transferStarted(m, e, "drop") }
+                        model: dirModel
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: leftTools.x + leftTools.width + (headerRule.visible ? Tokens.px(17) : Tokens.px(4))
+                        width: Math.max(0, Math.min(implicitWidth, tools.x - x - (pinHere.visible ? pinHere.width : 0) - Tokens.px(8)))
+                        onPathChosen: (p) => { dirModel.navigate(p); win.focusList() }
+                        onJumpRequested: if (win.chooserKeysFree && !win.chooserBusy) palette.openJump()
+                    }
+
+                    BarButton {
+                        id: pinHere
+                        objectName: "pinHereButton"
+                        x: crumbs.x + crumbs.width
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: headerBar.toolWidth
+                        height: windowLayout.controlHeight
+                        visible: headerBar.whole && win.chooserMode === ""
+                        readonly property bool pinned: !!dirModel && win.pinnedPaths.indexOf(dirModel.location) >= 0
+                        icon: "pin"
+                        iconSize: Math.min(Tokens.px(18), headerBar.mark)
+                        active: pinned
+                        underlined: pinned
+                        label: pinned ? qsTr("Unpin this folder") : qsTr("Pin this folder to the sidebar")
+                        onClicked: win.runAction(pinned ? "unpin-here" : "pin-here")
+                    }
+
+                    Row {
+                        id: tools
+                        anchors.right: parent.right
+                        anchors.rightMargin: headerBar.sideMargin
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: headerBar.roomy ? Tokens.px(3) : 0
+
+                        // Search looks like the field it opens.
+                        Rectangle {
+                            id: searchButton
+                            objectName: "searchButton"
+                            width: headerBar.roomy ? Math.max(Tokens.px(207), Math.min(Tokens.px(265), win.width * 0.17)) : headerBar.toolWidth
+                            height: windowLayout.controlHeight
+                            radius: Tokens.radius
+                            color: searchMouse.containsMouse && headerBar.roomy ? Tokens.line
+                                 : headerBar.roomy || searchMouse.containsMouse ? Tokens.hover : "transparent"
+                            readonly property string label: win.chooserMode !== "" || win.adminMode ? qsTr("Search this folder") : qsTr("Search everywhere")
+                            Glyph {
+                                x: headerBar.roomy ? Tokens.px(12) : Math.round((parent.width - width) / 2)
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "search"
+                                size: headerBar.roomy ? Tokens.px(18) : Math.min(Tokens.px(18), headerBar.mark)
+                                color: Tokens.foregroundDim
+                            }
+                            Text {
+                                visible: headerBar.roomy
+                                textFormat: Text.PlainText
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: Tokens.px(40)
+                                width: Math.max(0, searchKeys.x - x - Tokens.spaceMd)
+                                text: searchButton.label
+                                color: Tokens.foregroundDim
+                                elide: Text.ElideRight
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.fontSmall
+                            }
+                            Text {
+                                id: searchKeys
+                                visible: headerBar.roomy
+                                textFormat: Text.PlainText
+                                anchors.right: parent.right
+                                anchors.rightMargin: Tokens.px(12)
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "Ctrl F"
+                                color: Tokens.foregroundDim
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.fontCaption
+                                font.weight: Font.Medium
+                            }
+                            MouseArea {
+                                id: searchMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (filterBar.searchActive) win.closeSearch(false)
+                                    else win.searchEverywhere()
+                                }
+                            }
+                            Accessible.role: Accessible.Button
+                            Accessible.name: label
+                            Accessible.description: "Ctrl+F"
+                            Accessible.onPressAction: win.searchEverywhere()
+                        }
+                        Item { width: headerBar.roomy ? Tokens.px(11) : 0; height: 1 }
+                        BarButton {
+                            id: browseButton
+                            objectName: "browseButton"
+                            height: windowLayout.controlHeight
+                            width: headerBar.named ? implicitWidth : headerBar.toolWidth
+                            showLabel: headerBar.named
+                            icon: "browse"
+                            iconSize: Math.min(Tokens.px(18), headerBar.mark)
+                            caption: qsTr("Browse")
+                            label: win.browse ? qsTr("Hide the file column") : qsTr("Browse: a file column with a preview")
+                            keys: "F4"
+                            active: win.browse && win.paneCount === 1
+                            underlined: true
+                            onClicked: win.setBrowse(!win.browse)
+                        }
+                        Item { width: headerBar.roomy ? Tokens.px(6) : 0; height: 1 }
+                        BarButton {
+                            id: filterButton
+                            objectName: "filterButton"
+                            visible: headerBar.whole
+                            height: windowLayout.controlHeight
+                            width: headerBar.toolWidth
+                            icon: "filter"
+                            iconSize: Math.min(Tokens.iconSize, headerBar.mark)
+                            label: qsTr("Filter this folder")
+                            keys: "/"
+                            active: filterBar.filterActive
+                            onClicked: filterBar.filterActive ? win.clearFilter() : win.openFilter()
+                        }
+                        BarButton {
+                            id: viewButton
+                            objectName: "viewButton"
+                            height: windowLayout.controlHeight
+                            width: headerBar.toolWidth
+                            icon: win.browse && win.paneCount === 1 ? "columns" : win.shownLook === "rows" ? "rows" : "grid"
+                            iconSize: Math.min(Tokens.iconSize, headerBar.mark)
+                            label: qsTr("View and sort")
+                            onClicked: win.openViewMenu()
+                        }
+                        // Everything else the window can do, in words.
+                        BarButton {
+                            id: moreButton
+                            objectName: "moreButton"
+                            height: windowLayout.controlHeight
+                            width: headerBar.toolWidth
+                            icon: "more"
+                            iconSize: Math.min(Tokens.iconSize, headerBar.mark)
+                            label: win.prefsStatus === "unsaved" ? qsTr("More — settings not saved")
+                                 : win.prefsStatus === "problem" ? qsTr("More — settings problem") : qsTr("More actions")
+                            onClicked: win.openMoreMenu()
+                            // A preferences failure stays visible here until a save
+                            // succeeds: a failed sort or view save is otherwise silent.
+                            Rectangle {
+                                objectName: "settingsProblemDot"
+                                visible: win.prefsError !== ""
+                                anchors.top: parent.top
+                                anchors.right: parent.right
+                                anchors.margins: Tokens.px(5)
+                                width: Tokens.px(7)
+                                height: width
+                                radius: width / 2
+                                color: Tokens.danger
+                            }
+                        }
+                    }
                 }
 
-                // A Loader, not a hidden Pane: an unopened pane holds a null
-                // model, and every binding inside its three views throws on
-                // the first frame. A pane that is not open does not exist.
-                Loader {
-                    id: paneBLoader
-                    active: win.paneCount > 1
-                    x: paneA.width + paneSplit.width
-                    y: 0
-                    width: active ? paneArea.width - x : 0
-                    height: paneArea.height
-                    sourceComponent: Pane {
-                        model: win.paneBModel
-                        viewMode: win.paneBView
+                // Keep the search scope and query beside the location, including
+                // after Enter has returned the keyboard to the matching files.
+                Rectangle {
+                    id: filterBar
+                    y: headerBar.y + headerBar.height
+                    property bool filterActive: false
+                    property bool searchActive: false
+                    property bool contentSearch: false
+                    // Before the debounce fires (or a content search is submitted),
+                    // the visible selection still belongs to the previous query.
+                    readonly property bool queryPending: searchActive && (!dirModel || searchInput.inputMethodComposing
+                        || searchDebounce.running || searchInput.text.trim() !== dirModel.findNeedle
+                        || (dirModel.finding && contentSearch !== dirModel.find_content))
+                    readonly property bool resultsPending: !dirModel || dirModel.find_pending || dirModel.filter_pending
+                                                           || dirModel.selection_pending || queryPending
+
+                    // Only the explicit path chord crosses the editor boundary.
+                    // Ctrl+C and Ctrl+X still belong to the query's text selection.
+                    function copyResultPath(event, field) {
+                        if (event.key !== Qt.Key_C || event.modifiers !== (Qt.ControlModifier | Qt.ShiftModifier)
+                                || field.inputMethodComposing) return
+                        event.accepted = true
+                        if (resultsPending || dirModel.cursor < 0 || dirModel.cursor >= dirModel.count) return
+                        hints.message = dirModel.copy_path(dirModel.cursor)
+                        win.qaDump("copy-path")
+                    }
+
+                    readonly property bool showSearch: searchActive || (!filterActive && !!dirModel && dirModel.finding)
+                    readonly property bool shown: filterActive || showSearch
+                    readonly property bool editingContent: searchActive ? contentSearch : !!dirModel && dirModel.find_content
+                    width: parent.width
+                    height: shown ? Math.round(windowLayout.controlHeight * 1.25) : 0
+                    visible: shown
+                    color: Tokens.hover
+                    onFilterActiveChanged: win.qaDump("filterbar")
+                    onSearchActiveChanged: win.qaDump("searchbar")
+
+
+                    Item {
+                        id: searchRow
+                        anchors.fill: parent
+                        anchors.leftMargin: headerBar.sideMargin
+                        anchors.rightMargin: headerBar.sideMargin
+
+                        Glyph {
+                            id: searchLabel
+                            // What a screen reader calls the field, and what the
+                            // field is for while it is empty.
+                            readonly property string words: filterBar.filterActive
+                                ? (dirModel && dirModel.finding ? qsTr("Filter these results") : qsTr("Filter this folder"))
+                                : filterBar.editingContent ? qsTr("Search inside files, here and below") : qsTr("Search names, here and below")
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: filterBar.filterActive ? "filter" : "search"
+                            size: Tokens.px(17)
+                            color: Tokens.foregroundDim
+                        }
+
+                        Item {
+                            id: queryField
+                            anchors.left: searchLabel.right
+                            anchors.leftMargin: Tokens.px(12)
+                            anchors.right: searchEnd.left
+                            anchors.rightMargin: Tokens.px(12)
+                            height: parent.height
+                            clip: true
+
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: filterBar.filterActive ? filterInput.text === ""
+                                         : filterBar.searchActive && searchInput.text === ""
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width
+                                elide: Text.ElideRight
+                                text: searchLabel.words
+                                color: Tokens.foregroundDim
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.fontBody
+                            }
+                            TextInput {
+                                id: filterInput
+                                objectName: "filterInput"
+                                visible: filterBar.filterActive
+                                anchors.fill: parent
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: Tokens.foreground
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.fontBody
+                                selectByMouse: true
+                                selectionColor: Tokens.accent
+                                selectedTextColor: Tokens.background
+                                onTextEdited: dirModel.set_filter_text(text)
+                                Keys.onPressed: (event) => filterBar.copyResultPath(event, filterInput)
+                                Keys.onEscapePressed: win.clearFilter()
+                                Keys.onReturnPressed: win.keepFilter()
+                                Keys.onEnterPressed: win.keepFilter()
+                                Keys.onDownPressed: win.keepFilter()
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: searchLabel.words
+                            }
+                            TextInput {
+                                id: searchInput
+                                objectName: "searchInput"
+                                visible: filterBar.searchActive
+                                anchors.fill: parent
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: Tokens.foreground
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.fontBody
+                                selectByMouse: true
+                                selectionColor: Tokens.accent
+                                selectedTextColor: Tokens.background
+                                // Content search reads files. Wait for submission
+                                // instead of scanning again on every pause in typing.
+                                onTextEdited: if (!filterBar.contentSearch) searchDebounce.restart()
+                                Keys.onPressed: (event) => filterBar.copyResultPath(event, searchInput)
+                                Keys.onEscapePressed: win.closeSearch(false)
+                                Keys.onReturnPressed: win.closeSearch(true)
+                                Keys.onEnterPressed: win.closeSearch(true)
+                                Keys.onDownPressed: if (!filterBar.contentSearch) win.closeSearch(true)
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: searchLabel.words
+                                Accessible.description: qsTr("This folder and subfolders")
+                            }
+                            Text {
+                                id: keptQuery
+                                textFormat: Text.PlainText
+                                visible: filterBar.showSearch && !filterBar.searchActive
+                                anchors.fill: parent
+                                verticalAlignment: Text.AlignVCenter
+                                text: dirModel ? dirModel.findNeedle : ""
+                                elide: Text.ElideRight
+                                color: Tokens.foreground
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.fontBody
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.IBeamCursor
+                                    onClicked: win.openSearch()
+                                }
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("Edit search for %1").arg(text)
+                                Accessible.onPressAction: win.openSearch()
+                            }
+                        }
+
+                        Row {
+                            id: searchEnd
+                            anchors.right: parent.right
+                            height: parent.height
+                            spacing: Tokens.px(6)
+                            Text {
+                                id: searchHint
+                                textFormat: Text.PlainText
+                                anchors.verticalCenter: parent.verticalCenter
+                                readonly property bool notice: hints.searchNotice !== ""
+                                readonly property real available: Math.max(0, searchRow.width - Tokens.px(200) - contentSubmit.width - clearButton.width)
+                                visible: notice ? available > Tokens.px(60) : implicitWidth <= available
+                                width: Math.min(implicitWidth, available)
+                                elide: Text.ElideRight
+                                text: notice ? hints.searchNotice
+                                    : dirModel && dirModel.find_pending ? qsTr("Searching…")
+                                    : contentSubmit.visible ? qsTr("Enter to search")
+                                    : dirModel && filterBar.showSearch && dirModel.finding ? (dirModel.count === 1 ? qsTr("1 match") : qsTr("%1 matches").arg(dirModel.count))
+                                    : dirModel && filterBar.filterActive && filterInput.text !== "" ? qsTr("%1 shown").arg(dirModel.count)
+                                    : ""
+                                color: notice ? Tokens.foreground : Tokens.foregroundDim
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.fontSmall
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: text
+                                Accessible.ignored: !notice
+                            }
+                            BarButton {
+                                id: contentSubmit
+                                visible: filterBar.searchActive && filterBar.contentSearch
+                                showLabel: visible
+                                height: windowLayout.controlHeight
+                                anchors.verticalCenter: parent.verticalCenter
+                                icon: "search"
+                                label: qsTr("Search")
+                                keys: "Enter"
+                                available: visible && searchInput.text.trim() !== ""
+                                onClicked: win.closeSearch(true)
+                            }
+                            BarButton {
+                                id: clearButton
+                                height: windowLayout.controlHeight
+                                anchors.verticalCenter: parent.verticalCenter
+                                icon: "close"
+                                keys: "Esc"
+                                label: filterBar.filterActive ? qsTr("Clear filter") : qsTr("Clear search")
+                                onClicked: filterBar.filterActive ? win.clearFilter() : win.closeSearch(false)
+                            }
+                        }
+                    }
+
+                        Timer {
+                            id: searchDebounce
+                            interval: 120
+                            onTriggered: {
+                                if (!filterBar.searchActive || !dirModel) return
+                                win.applySearch()
+                                win.qaDump("search-typed")
+                            }
+                        }
+                    }
+
+                Item {
+                    id: paneArea
+                    y: filterBar.y + filterBar.height
+                    width: parent.width
+                    height: Math.max(0, parent.height - y - selectionBar.height - interruptedNotice.height - jobDrawer.height)
+
+                    // Two panes side by side, or one filling the area. With a
+                    // single pane there is no splitter and no pane border:
+                    // chrome that earns nothing is not shown (DESIGN §6.7).
+                    Pane {
+                        id: paneA
+                        clickSelects: win.chooserMode === "open-folder"
+                        x: 0
+                        y: 0
+                        width: win.paneCount > 1
+                             ? Math.round((paneArea.width - paneSplit.width) * win.paneRatio)
+                             : paneArea.width
+                        height: paneArea.height
+                        model: win.paneAModel
+                        viewMode: win.paneAView
+                        look: win.paneALook
+                        quiet: win.quiet && win.activePane === 0
+                        drive: { return win.driveAt(win.paneAModel) }
+                        pinnedPaths: win.pinnedPaths
+                        onTagToggled: (number) => win.applyTag(String(number))
+                        onPinToggled: win.togglePinAt(true)
+                        browseWidth: win.browseWidth
+                        onBrowseDragged: (width, done) => {
+                            win.browseWidth = Math.round(width)
+                            if (done) dirModel.settings_set("browse_width", String(win.browseWidth))
+                        }
+                        onBrowseReset: { win.browseWidth = 0; dirModel.settings_set("browse_width", "0") }
                         dropAsMove: win.dropAsMove
-                        onActivated: (r) => { win.focusPane(1); win.activateRow(r) }
-                        onEmptyAction: (action) => { win.focusPane(1); win.runAction(action) }
-                    onOpenInNewTab: (r) => win.openRowInBackgroundTab(win.paneBModel, r)
-                        onSelectionTouched: { win.menuIntent = null; win.focusPane(1); win.focusList(); win.qaDump("select") }
-                        onScrollObserved: { if (win.activePane === 1 && win.qaStatePath !== "") qaSettle.restart() }
-                        onDragBegan: { win.focusPane(1); win.qaDump("drag-begin") }
+                        onActivated: (r) => { win.focusPane(0); win.activateRow(r) }
+                        onEmptyAction: (action) => { win.focusPane(0); win.runAction(action) }
+                        onOpenInNewTab: (r) => win.openRowInBackgroundTab(win.paneAModel, r)
+                        // A click in the list gives the list the keyboard, even
+                        // when this pane was already active (e.g. from a text
+                        // field such as the Save name).
+                        onEmptied: win.emptyTouch = true
+                        onSelectionTouched: { win.touched(); win.menuIntent = null; win.focusPane(0); win.focusList(); win.qaDump("select") }
+                        onScrollObserved: { if (win.activePane === 0 && win.qaStatePath !== "") qaSettle.restart() }
+                        onDragBegan: { win.focusPane(0); win.qaDump("drag-begin") }
                         onDropPreview: (t) => { hints.message = t }
                         onDropFailed: (owner, message) => { win.transferStarted(owner, message, "drop") }
-                        onDropMenu: (r, x, y) => { win.focusPane(1); win.openDropMenu(win.paneBModel, r, x, y) }
+                        onDropMenu: (r, x, y) => { win.focusPane(0); win.openDropMenu(win.paneAModel, r, x, y) }
                         onDropDone: (owner) => { win.transferStarted(owner, "", "drop") }
-                        onContextRequested: (r, x, y) => { win.focusPane(1); win.openContextMenu(r, x, y) }
+                        onContextRequested: (r, x, y) => { win.focusPane(0); win.openContextMenu(r, x, y) }
+                        canEdgeSplit: win.paneCount < 2 && win.chooserMode === ""
+                        onOpenInSplit: (target, label) => win.openPathInPane(target, 1, label)
                     }
-                }
 
-                // Where a drag would land, drawn over the WHOLE area the
-                // result will occupy — the half a new pane opens in, the pane
-                // a tab or place goes to — the way a window snaps to a
-                // screen edge. Shown only over a real target: a highlight with
-                // no drop behind it would promise something that does not
-                // happen.
-                Rectangle {
-                    id: snapPreview
-                    z: 20
-                    enabled: false
-                    /// The last real zone, so the rectangle fades out where it
-                    /// was instead of jumping to nowhere first.
-                    property string zone: ""
-                    readonly property string live: win.snapZone
-                    onLiveChanged: if (live !== "") zone = live
-                    // The exact rectangle the pane will occupy, computed the
-                    // way paneA / paneSplit / paneBLoader lay themselves out,
-                    // so what lights up is pixel for pixel what you get.
-                    readonly property real splitW: Math.max(1, Tokens.borderWidth)
-                    readonly property real leftW: win.paneCount > 1
-                        ? paneA.width
-                        : Math.round((paneArea.width - splitW) * win.paneRatio)
-                    readonly property real rightX: leftW + splitW
-                    x: zone === "right" ? rightX : 0
-                    y: 0
-                    width: zone === "full" ? paneArea.width
-                         : zone === "right" ? paneArea.width - rightX
-                         : leftW
-                    height: paneArea.height
-                    opacity: live !== "" ? 1 : 0
-                    visible: opacity > 0
-                    // Opaque like a pane: it stands in for the pane that will
-                    // be there, bordered the way the active pane is.
-                    color: Tokens.background
-                    border.width: Math.max(1, Tokens.borderWidth)
-                    border.color: Tokens.accent
-                    radius: Tokens.radius
-                    Behavior on opacity { NumberAnimation { duration: Tokens.animFast } }
+                    // The divider. It is a visible seam, not a decoration: the
+                    // user needs to see where one pane ends.
                     Rectangle {
-                        anchors.fill: parent
-                        anchors.margins: parent.border.width
-                        color: Tokens.withAlpha(Tokens.accent, 0.06)
+                        id: paneSplit
+                        visible: win.paneCount > 1
+                        width: visible ? Tokens.borderWidth : 0
+                        height: paneArea.height
+                        x: paneA.width
+                        color: Tokens.line
                     }
 
-                    Column {
-                        anchors.centerIn: parent
-                        width: parent.width - Tokens.spaceXxl * 2
-                        spacing: Tokens.spaceMd
+                    // A Loader, not a hidden Pane: an unopened pane holds a null
+                    // model, and every binding inside its three views throws on
+                    // the first frame. A pane that is not open does not exist.
+                    Loader {
+                        id: paneBLoader
+                        active: win.paneCount > 1
+                        x: paneA.width + paneSplit.width
+                        y: 0
+                        width: active ? paneArea.width - x : 0
+                        height: paneArea.height
+                        sourceComponent: Pane {
+                            model: win.paneBModel
+                            viewMode: win.paneBView
+                            look: win.paneBLook
+                            quiet: win.quiet && win.activePane === 1
+                            drive: { return win.driveAt(win.paneBModel) }
+                            dropAsMove: win.dropAsMove
+                            onActivated: (r) => { win.focusPane(1); win.activateRow(r) }
+                            onEmptyAction: (action) => { win.focusPane(1); win.runAction(action) }
+                        onOpenInNewTab: (r) => win.openRowInBackgroundTab(win.paneBModel, r)
+                            onEmptied: win.emptyTouch = true
+                            onSelectionTouched: { win.touched(); win.menuIntent = null; win.focusPane(1); win.focusList(); win.qaDump("select") }
+                            onScrollObserved: { if (win.activePane === 1 && win.qaStatePath !== "") qaSettle.restart() }
+                            onDragBegan: { win.focusPane(1); win.qaDump("drag-begin") }
+                            onDropPreview: (t) => { hints.message = t }
+                            onDropFailed: (owner, message) => { win.transferStarted(owner, message, "drop") }
+                            onDropMenu: (r, x, y) => { win.focusPane(1); win.openDropMenu(win.paneBModel, r, x, y) }
+                            onDropDone: (owner) => { win.transferStarted(owner, "", "drop") }
+                            onContextRequested: (r, x, y) => { win.focusPane(1); win.openContextMenu(r, x, y) }
+                        }
+                    }
+
+                    // Where a drag would land, drawn over the WHOLE area the
+                    // result will occupy — the half a new pane opens in, the pane
+                    // a tab or place goes to — the way a window snaps to a
+                    // screen edge. Shown only over a real target: a highlight with
+                    // no drop behind it would promise something that does not
+                    // happen.
+                    Rectangle {
+                        id: snapPreview
+                        z: 20
+                        enabled: false
+                        /// The last real zone, so the rectangle fades out where it
+                        /// was instead of jumping to nowhere first.
+                        property string zone: ""
+                        readonly property string live: win.snapZone
+                        onLiveChanged: if (live !== "") zone = live
+                        // The exact rectangle the pane will occupy, computed the
+                        // way paneA / paneSplit / paneBLoader lay themselves out,
+                        // so what lights up is pixel for pixel what you get.
+                        readonly property real splitW: Tokens.borderWidth
+                        readonly property real leftW: win.paneCount > 1
+                            ? paneA.width
+                            : Math.round((paneArea.width - splitW) * win.paneRatio)
+                        readonly property real rightX: leftW + splitW
+                        x: zone === "right" ? rightX : 0
+                        y: 0
+                        width: zone === "full" ? paneArea.width
+                             : zone === "right" ? paneArea.width - rightX
+                             : leftW
+                        height: paneArea.height
+                        opacity: live !== "" ? 1 : 0
+                        visible: opacity > 0
+                        // Opaque like a pane: it stands in for the pane that will
+                        // be there, bordered the way the active pane is.
+                        color: Tokens.background
+                        border.width: Tokens.borderWidth
+                        border.color: Tokens.accent
+                        radius: Tokens.radius
+                        Behavior on opacity { NumberAnimation { duration: Tokens.animFast } }
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: parent.border.width
+                            color: Tokens.withAlpha(Tokens.accent, 0.06)
+                        }
+
+                        Column {
+                            anchors.centerIn: parent
+                            width: parent.width - Tokens.spaceXxl * 2
+                            spacing: Tokens.spaceMd
+                            Text {
+                                textFormat: Text.PlainText
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideMiddle
+                                text: win.snapTitle
+                                color: Tokens.foregroundBright
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.fontHeading
+                                font.bold: true
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                text: win.snapCaption
+                                color: Tokens.foregroundDim
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.fontBody
+                            }
+                        }
+                    }
+
+                    // The place being dragged follows the pointer, so the drag
+                    // reads as a drag before any zone lights up.
+                    Rectangle {
+                        parent: win.contentItem
+                        z: 1000
+                        enabled: false
+                        // Over a target the snap preview names the place instead.
+                        visible: win.placeDragLabel !== "" && win.snapZone === ""
+                        x: Math.min(win.placeDragAt.x + Tokens.spaceLg, win.width - width)
+                        y: Math.min(win.placeDragAt.y + Tokens.spaceLg, win.height - height)
+                        width: placeChip.implicitWidth + Tokens.spaceLg * 2
+                        height: placeChip.implicitHeight + Tokens.spaceSm * 2
+                        radius: Tokens.radius
+                        color: Tokens.withAlpha(Tokens.backgroundDark, 0.92)
+                        border.width: Tokens.borderWidth
+                        border.color: Tokens.accent
                         Text {
+                            id: placeChip
+                            anchors.centerIn: parent
                             textFormat: Text.PlainText
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            elide: Text.ElideMiddle
-                            text: win.snapTitle
+                            text: win.placeDragLabel
                             color: Tokens.foregroundBright
                             font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontHeading
-                            font.bold: true
+                            font.pixelSize: Tokens.fontSmall
                         }
-                        Text {
-                            textFormat: Text.PlainText
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            text: win.snapCaption
-                            color: Tokens.foregroundDim
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontBody
-                        }
+                    }
+
+                    // The active pane is marked by a border, not by colour alone:
+                    // a theme may make the two backgrounds nearly identical.
+                    // z: above the panes, or their own backgrounds cover it.
+                    Rectangle {
+                        z: 10
+                        visible: win.paneCount > 1
+                        x: win.activePane === 0 ? paneA.x : paneBLoader.x
+                        y: 0
+                        width: win.activePane === 0 ? paneA.width : paneBLoader.width
+                        height: paneArea.height
+                        color: "transparent"
+                        border.width: Tokens.borderWidth
+                        border.color: Tokens.accent
                     }
                 }
 
-                // The place being dragged follows the pointer, so the drag
-                // reads as a drag before any zone lights up.
-                Rectangle {
-                    parent: win.contentItem
-                    z: 1000
-                    enabled: false
-                    // Over a target the snap preview names the place instead.
-                    visible: win.placeDragLabel !== "" && win.snapZone === ""
-                    x: Math.min(win.placeDragAt.x + Tokens.spaceLg, win.width - width)
-                    y: Math.min(win.placeDragAt.y + Tokens.spaceLg, win.height - height)
-                    width: placeChip.implicitWidth + Tokens.spaceLg * 2
-                    height: placeChip.implicitHeight + Tokens.spaceSm * 2
-                    radius: Tokens.radius
-                    color: Tokens.withAlpha(Tokens.backgroundDark, 0.92)
-                    border.width: Math.max(1, Tokens.borderWidth)
-                    border.color: Tokens.accent
-                    Text {
-                        id: placeChip
-                        anchors.centerIn: parent
-                        textFormat: Text.PlainText
-                        text: win.placeDragLabel
-                        color: Tokens.foregroundBright
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontSmall
+                // What is chosen, and what can be done with it.
+                SelectionBar {
+                    id: selectionBar
+                    anchors.bottom: interruptedNotice.top
+                    width: parent.width
+                    count: win.chosenCount
+                    visible: win.chooserMode === "" && count > 0 && !(win.viewMode === "columns" && count === 1)
+                    readonly property int row: dirModel ? dirModel.cursor : -1
+                    folder: count === 1 && win.chosenIsFolder
+                    pinned: folder && win.pinnedPaths.indexOf(win.chosenPath) >= 0
+                    label: !dirModel || count === 0 ? "" : count > 1 ? dirModel.selection_text || qsTr("%1 selected").arg(count) : win.chosenName
+                    onPinToggled: win.togglePinAt(true)
+                    onDetails: win.toggleQuickLook()
+                    onCopied: { hints.message = dirModel.clip_copy(dirModel.cursor); win.qaDump("clip"); win.focusList() }
+                    onMenuRequested: (x, y) => win.openContextMenu(dirModel.cursor, x, y, true)
+                    onCleared: { dirModel.sel_clear(); win.quiet = true; win.focusList(); win.qaDump("select") }
+                }
+
+                InterruptedNotice {
+                    id: interruptedNotice
+                    width: parent.width
+                    anchors.bottom: jobDrawer.top
+                    onOpenDestination: (path) => {
+                        dirModel.navigate(path)
+                        win.qaDump("interrupted-open")
+                    }
+                    onDismiss: {
+                        dirModel.acknowledge_interrupted()
+                        interruptedNotice.items = []
+                        win.qaDump("interrupted-dismissed")
                     }
                 }
 
-                // The active pane is marked by a border, not by colour alone:
-                // a theme may make the two backgrounds nearly identical.
-                // z: above the panes, or their own backgrounds cover it.
-                Rectangle {
-                    z: 10
-                    visible: win.paneCount > 1
-                    x: win.activePane === 0 ? paneA.x : paneBLoader.x
-                    y: 0
-                    width: win.activePane === 0 ? paneA.width : paneBLoader.width
-                    height: paneArea.height
-                    color: "transparent"
-                    border.width: Math.max(1, Tokens.borderWidth)
-                    border.color: Tokens.accent
+                JobDrawer {
+                    id: jobDrawer
+                    width: parent.width
+                    anchors.bottom: parent.bottom
+                    model: dirModel
+                    job: win.job
+                    onRequestPause: {
+                        win.noteSplitTabWork(dirModel)
+                        dirModel.pause_job()
+                        hints.message = qsTr("Paused · Resume carries on, Cancel stops")
+                        const raw = dirModel.poll_job()
+                        if (raw !== "") { try { win.job = JSON.parse(raw) } catch (e) {} }
+                        win.qaDump("job-pause")
+                    }
+                    onRequestResume: {
+                        win.noteSplitTabWork(dirModel)
+                        dirModel.resume_job()
+                        hints.message = qsTr("Resumed")
+                        const raw = dirModel.poll_job()
+                        if (raw !== "") { try { win.job = JSON.parse(raw) } catch (e) {} }
+                        win.qaDump("job-resume")
+                    }
+                    onRequestCancel: {
+                        win.noteSplitTabWork(dirModel)
+                        dirModel.cancel_job()
+                        // Show "Stopping" now, not on the next poll.
+                        const raw = dirModel.poll_job()
+                        if (raw !== "") { try { win.job = JSON.parse(raw) } catch (e) {} }
+                        win.qaDump("job-cancel")
+                    }
                 }
+
             }
         }
 
-        // The rest of a dialog: the Save name and the file type.
         ChooserFooter {
             id: chooserFooter
             width: parent.width
@@ -4674,56 +4985,10 @@ Window {
             onListWanted: win.focusList()
         }
 
-        InterruptedNotice {
-            id: interruptedNotice
-            width: parent.width
-            onOpenDestination: (path) => {
-                dirModel.navigate(path)
-                win.qaDump("interrupted-open")
-            }
-            onDismiss: {
-                dirModel.acknowledge_interrupted()
-                interruptedNotice.items = []
-                win.qaDump("interrupted-dismissed")
-            }
-        }
-
-        JobDrawer {
-            id: jobDrawer
-            width: parent.width
-            model: dirModel
-            job: win.job
-            onRequestPause: {
-                win.noteSplitTabWork(dirModel)
-                dirModel.pause_job()
-                hints.message = qsTr("Paused · Resume carries on, Cancel stops")
-                const raw = dirModel.poll_job()
-                if (raw !== "") { try { win.job = JSON.parse(raw) } catch (e) {} }
-                win.qaDump("job-pause")
-            }
-            onRequestResume: {
-                win.noteSplitTabWork(dirModel)
-                dirModel.resume_job()
-                hints.message = qsTr("Resumed")
-                const raw = dirModel.poll_job()
-                if (raw !== "") { try { win.job = JSON.parse(raw) } catch (e) {} }
-                win.qaDump("job-resume")
-            }
-            onRequestCancel: {
-                win.noteSplitTabWork(dirModel)
-                dirModel.cancel_job()
-                // Show "Stopping" now, not on the next poll.
-                const raw = dirModel.poll_job()
-                if (raw !== "") { try { win.job = JSON.parse(raw) } catch (e) {} }
-                win.qaDump("job-cancel")
-            }
-        }
-
         HintStrip {
             id: hints
-            height: windowLayout.controlHeight
+            height: strip ? windowLayout.controlHeight : 0
             width: parent.width
-            preset: win.keyPreset
             pickerKeys: win.chooserHints
             // Bound for good: transient messages go to `message`, which
             // gives way when the folder, tab or pane changes. Writing
@@ -4756,6 +5021,26 @@ Window {
                     if (dirModel.selection_pending) hints.messageAboutSelection = false
                 }
             }
+        }
+    }
+
+    Toast {
+        id: toast
+        // News stays behind a dialog. A problem comes in front, unless the
+        // dialog is the one that says it.
+        z: problem && !connectPanel.open ? 150 : 45
+        most: Math.min(Tokens.px(720), win.width - Tokens.px(40))
+        anchors.horizontalCenter: parent.horizontalCenter
+        // Over the files, clear of whatever stands along the bottom.
+        y: parent.height - height - Tokens.px(28) - (selectionBar.visible ? selectionBar.height : 0)
+           - interruptedNotice.height - jobDrawer.height - chooserFooter.height
+        text: hints.strip ? "" : hints.toast
+        problem: hints.alert !== ""
+        action: problem ? hints.alertAction || qsTr("Dismiss") : ""
+        onActionChosen: {
+            if (win.actionAlert !== "") win.dismissAlert()
+            else toast.up = false
+            win.qaDump("hint")
         }
     }
 
@@ -4851,6 +5136,12 @@ Window {
             // keymap.rs), which also renders the ? key map: a shortcut and
             // its documentation cannot drift apart.
             const mapped = dirModel.key_action(win.keyPreset, event.key, event.modifiers)
+            if (win.quiet && dirModel.count > 0 && win.viewMode !== "columns"
+                    && (["open", "rename", "trash"].includes(mapped) || mapped.startsWith("tag-"))) {
+                win.wake()
+                win.qaDump("wake")
+                event.accepted = true; return
+            }
             if (mapped !== "" && win.runKeyAction(mapped)) {
                 event.accepted = true; return
             }
@@ -4870,6 +5161,24 @@ Window {
                 event.accepted = true; return
             }
 
+            // Nothing is marked yet: a key that acts on the cursor row, or
+            // moves from it, first shows which row that is.
+            if (win.quiet && !quickLook.open && dirModel.count > 0 && win.viewMode !== "columns") {
+                const ctrl = event.modifiers & Qt.ControlModifier
+                const arrow = [Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right].includes(event.key)
+                              && !(event.modifiers & Qt.AltModifier)
+                const acts = [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space, Qt.Key_Delete, Qt.Key_F2, Qt.Key_F5, Qt.Key_F6].includes(event.key)
+                             || ctrl && [Qt.Key_C, Qt.Key_X, Qt.Key_D].includes(event.key)
+                             || win.keyPreset === "vim" && !ctrl
+                                && [Qt.Key_J, Qt.Key_K, Qt.Key_L, Qt.Key_X, Qt.Key_Y, Qt.Key_D, Qt.Key_R, Qt.Key_O].includes(event.key)
+                if (arrow || acts) {
+                    win.wake()
+                    win.qaDump("wake")
+                    event.accepted = true; return
+                }
+                if ([Qt.Key_Home, Qt.Key_End, Qt.Key_PageDown, Qt.Key_PageUp].includes(event.key)) win.wake()
+            }
+
             // Navigation common to both presets.
             // In Grid, Up/Down move a whole row (two-dimensional selection);
             // Left/Right move one tile. Rows/Columns move one entry.
@@ -4882,9 +5191,14 @@ Window {
             const tileKey = win.viewMode === "grid" && !(event.modifiers & Qt.AltModifier)
                             && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)
             if (pageKey || tileKey || event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
-                const distance = pageKey ? win.currentView().pageDistance() : tileKey ? 1 : step
+                const view = win.currentView()
+                const distance = pageKey ? view.pageDistance() : tileKey ? 1 : step
                 const back = event.key === Qt.Key_PageUp || event.key === Qt.Key_Left || event.key === Qt.Key_Up
-                const delta = back ? -distance : distance
+                // Grid's lines differ in length and height, so it says where
+                // up and down lead; elsewhere every row is one step.
+                const delta = view.neighbour && !tileKey
+                              ? view.neighbour(dirModel.cursor, back ? -1 : 1, pageKey) - dirModel.cursor
+                              : back ? -distance : distance
                 if (extend) {
                     dirModel.sel_range_to(dirModel.cursor + delta)
                     win.qaDump("select")
@@ -5025,6 +5339,13 @@ Window {
                     win.qaDump("clip-cleared")
                     event.accepted = true; return
                 }
+                if (win.sidebarOver) { win.sidebarOver = false; event.accepted = true; return }
+                if (toast.open) toast.up = false
+                if (!win.quiet && win.chooserMode === "" && win.viewMode !== "columns") {
+                    win.quiet = true
+                    win.qaDump("select")
+                    event.accepted = true; return
+                }
                 break
             }
             case Qt.Key_F1:
@@ -5062,7 +5383,9 @@ Window {
                 if (event.key === Qt.Key_Comma) { win.openSettings(); event.accepted = true; return }
                 if (event.key === Qt.Key_B) {
                     // The folder under the cursor, else the one being viewed.
-                    const onDir = dirModel.count > 0 && dirModel.is_dir(dirModel.cursor)
+                    // Until something is marked, that is the one meant (D107).
+                    const marked = !win.quiet || win.viewMode === "columns"
+                    const onDir = marked && dirModel.count > 0 && dirModel.is_dir(dirModel.cursor)
                     const p = onDir ? dirModel.entry_path(dirModel.cursor) : dirModel.location
                     const pinned = win.bookmarkList.some(b => b.path === p)
                     if (onDir) win.runAction(pinned ? "unpin-row" : "pin-row")
@@ -5101,8 +5424,7 @@ Window {
                 case Qt.Key_L: win.activateRow(dirModel.cursor); event.accepted = true; return
                 case Qt.Key_H: dirModel.navigate_up(); event.accepted = true; return
                 case Qt.Key_G: dirModel.focus_row(0); event.accepted = true; return
-                case Qt.Key_V: win.setView(win.viewMode === "rows" ? "grid"
-                                        : win.viewMode === "grid" ? "columns" : "rows")
+                case Qt.Key_V: win.setView(win.shownLook === "rows" ? "grid" : "rows")
                                event.accepted = true; return
                 case Qt.Key_R:
                     // Shift+R is bulk rename over the selection (mockup C);
@@ -5130,8 +5452,9 @@ Window {
             // folder. They never start a search (Nautilus #1157).
             if (event.text.length === 1 && event.text >= " ") {
                 const row = dirModel.type_ahead(event.text)
-                hints.message = row >= 0
-                    ? "Selected " + dirModel.entry_name(row)
+                if (row >= 0) win.quiet = false
+                // Found: the mark itself shows which.
+                hints.message = row >= 0 ? ""
                     : "No file starting with \"" + event.text + "\""
                 event.accepted = true
             }
@@ -5332,6 +5655,18 @@ Window {
 
     CommandPalette {
         id: palette
+        places: {
+            const home = dirModel ? dirModel.home_path : ""
+            const own = [["", qsTr("Home")], ["/Documents", qsTr("Documents")], ["/Downloads", qsTr("Downloads")],
+                         ["/Pictures", qsTr("Pictures")], ["/Videos", qsTr("Videos")], ["/Music", qsTr("Music")]]
+            return own.map(p => ({ label: p[1], path: home + p[0], hint: p[0] === "" ? qsTr("Location") : qsTr("Home") }))
+                .concat(win.bookmarkList.filter(b => !b.scheme && b.exists !== false)
+                           .map(b => ({ label: b.label, path: b.path, hint: qsTr("Pinned") })))
+                .concat(win.deviceList.filter(d => d.mounted && d.mountPoint)
+                           .map(d => ({ label: d.label, path: d.mountPoint, hint: qsTr("Device") })))
+                .concat(win.connectedPlaces.filter(p => !p.lost)
+                           .map(p => ({ label: p.label || p.name, path: p.path, hint: qsTr("Connected") })))
+        }
         picker: win.chooserMode !== ""
         model: dirModel
         canUseTemplates: win.templateList.length > 0
@@ -5365,6 +5700,21 @@ Window {
         }
     }
 
+    LazyPanel {
+        id: everywherePanel
+        function show(text) { load().show(text) }
+        sourceComponent: SearchPanel {
+            model: dirModel
+            onClosed: { forgetNames.restart(); win.focusList(); win.qaDump("everywhere-closed") }
+            onHereRequested: (text) => {
+                win.openSearch()
+                searchInput.text = text
+                searchDebounce.restart()
+            }
+            onAnswerChanged: win.qaDump("everywhere")
+            onCurrentChanged: win.qaDump("everywhere")
+        }
+    }
     LazyPanel {
         id: recentPanel
         function show(json) { load().show(json) }
@@ -5494,6 +5844,10 @@ Window {
             // since the user just asked for it.
             if (err === "" && key === "show_hidden" && (value === "true") !== dirModel.show_hidden)
                 dirModel.toggle_hidden()
+            if (err === "" && key === "view") {
+                win.adoptView(value)
+                win.applyRememberedView()
+            }
             if (err === "" && key === "folders_first") {
                 for (let i = 0; i < tabList.count; i++) {
                     const model = tabs.objectAt(i)
@@ -5555,6 +5909,9 @@ Window {
         id: quickLook
         model: dirModel
         onVisualChanged: win.qaDump("quicklook-visual")
+        onOpenRequested: { quickLook.hide(); win.activateRow(dirModel.cursor); win.qaDump("quicklook") }
+        onHashRequested: { dirModel.hash_row(quickLook.row); win.qaDump("hash") }
+        onTagToggled: (number) => win.applyTag(String(number))
         // Polled player state; dumped so qa can follow playback.
         onAudioChanged: win.qaDump("quicklook-audio")
         onHashChanged: win.qaDump("hash")
@@ -6173,6 +6530,12 @@ Window {
             settingsScrollY: settingsPanel.scrollY,
             trashOpen: trashPanel.open,
             recentOpen: recentPanel.open,
+            everywhereOpen: everywherePanel.open,
+            everywhereText: everywherePanel.open ? everywherePanel.item.text : "",
+            everywhereResults: everywherePanel.open ? everywherePanel.item.resultNames().slice(0, 12) : [],
+            everywhereCurrent: everywherePanel.open ? everywherePanel.item.current : -1,
+            everywhereSettled: everywherePanel.open && everywherePanel.item.settled && !everywherePanel.item.answer.reading,
+            everywhereStatus: everywherePanel.open ? everywherePanel.item.statusText() : "",
             deleteTotal: dirModel.delete_total,
             recentItems: recentPanel.item ? recentPanel.item.items.slice(0, 5).map(i => i.name + "|" + i.folder) : [],
             trashItems: trashPanel.items.map(i => i.shown + "|" + i.from),
@@ -6196,6 +6559,8 @@ Window {
             settingsBusyKey: settingsPanel.busyKey,
             keyPreset: win.keyPreset,
             sidebarVisible: win.sidebarVisible,
+            sidebarWidth: sidebar.width, sidebarCompact: sidebar.compact,
+            browse: win.browse, browseWidth: win.browseWidth, look: win.shownLook,
             density: Tokens.density,
             spacingScale: Tokens.spacingScale,
             bookmarks: win.bookmarkList.map(b => b.label + "=" + b.path),
@@ -6279,25 +6644,32 @@ Window {
             scrollbar: win.currentView().scrollbarMetrics ? win.currentView().scrollbarMetrics() : {},
             columnsGutterX: win.currentView().bandGutterX ? win.currentView().bandGutterX() : null,
             modifiedLabels: win.currentView().modifiedLabels ? win.currentView().modifiedLabels() : {},
-            nerdGlyphs: Tokens.nerdGlyphs,
+            iconFont: Icons.family,
             icons: (function () {
                 const it = win.activePaneItem()
                 return it && it.iconInfo ? it.iconInfo() : []
             })(),
-            sortButtonPoint: win.qaPoint(sortButton),
+            sortButtonPoint: win.qaPoint(viewButton),
+            quiet: win.quiet,
+            look: win.shownLook,
+            chosen: { count: win.chosenCount, name: win.chosenName },
+            selectionBar: selectionBar.points(),
+            toast: toast.open ? toast.shown : "",
+            toastPoint: toast.actionPoint(),
             navButtonSize: [upButton.width, upButton.height],
             toolbarPoints: {
-                sidebar: win.qaPoint(sidebarButton),
+                sidebar: sidebar.togglePoint(),
                 back: win.qaPoint(navButtons.itemAt(0)), forward: win.qaPoint(navButtons.itemAt(1)),
-                up: win.qaPoint(upButton), settings: win.qaPoint(settingsButton),
+                up: win.qaPoint(upButton),
                 upEnd: win.qaPoint(upButton, upButton.width),
-                moreStart: win.qaPoint(moreButton, 0),
+                view: win.qaPoint(viewButton), browse: win.qaPoint(browseButton),
+                filter: filterButton.visible ? win.qaPoint(filterButton) : null,
+                pin: pinHere.visible ? win.qaPoint(pinHere) : null,
                 more: win.qaPoint(moreButton), search: win.qaPoint(searchButton),
-                newFolder: win.qaPoint(newFolderButton),
                 searchStart: win.qaPoint(searchButton, 0),
+                moreEnd: win.qaPoint(moreButton, moreButton.width),
                 pathStart: win.qaPoint(crumbs, 0), pathEnd: win.qaPoint(crumbs, crumbs.width)
             },
-            sortButtonText: sortText.text,
             model: JSON.parse(dirModel.state_json())
         }
         qaWriter.write(qaStatePath, JSON.stringify(payload, null, 2))
@@ -6352,7 +6724,7 @@ Window {
                 hints.message = ""
             win.refreshTabLabels()
             // A tab's view follows the location it is showing.
-            if (win.activeTab >= 0) win.tabViews[win.activeTab] = win.viewMode
+            if (win.activeTab >= 0) win.tabViews[win.activeTab] = win.tabLook(win.activeTab)
             // Adopt this location's remembered view before anything else
             // reacts to the new folder.
             win.applyRememberedView()

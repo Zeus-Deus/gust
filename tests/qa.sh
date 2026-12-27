@@ -440,7 +440,7 @@ else
   bad "view switch stranded the summary (shown='$(state "d['hintShown']")' sel=$(state "d['selCount']"))"
 fi
 vm wtype ":" >/dev/null 2>&1; sleep 1.0
-typ "View: Rows"
+typ "View: List"
 key Return
 sleep 1.2
 
@@ -901,7 +901,7 @@ LINES="$(grep -c ' = ' "$FIXTURE/.config/gust/views.toml" 2>/dev/null || echo 0)
 
 # Choose Rows for beta, then prove the two diverge on their own.
 vm wtype ":" >/dev/null 2>&1; sleep 1.0
-typ "View: R"; sleep 1.0
+typ "View: L"; sleep 1.0
 key Return
 wait_for "d['view']" "rows" 20 >/dev/null
 
@@ -1062,36 +1062,35 @@ sys.exit(0 if (w and w[0].get("floating")) else 1)'; then
   wait_for "d['model']['settled']" "True" 30 >/dev/null
 
   read -r WX WY WW WH <<<"$(win_geo)"
-  RIGHT=$((WX + WW))
-  HDR=$((WY + 21))
 
-  # The three view buttons, right-aligned in the header, left of the
-  # Settings button (one control width plus a small gap further left).
-  # Measured on screen: gear R-24, columns R-60, grid R-91, rows R-123.
-  SET=$((RIGHT - 24))
-  mouse click $((RIGHT - 91)) "$HDR"
-  sleep 1.2
-  expect "the Grid button switches view by mouse" "d['view']" "grid"
+  # Grid and List are a choice in the view menu; Browse beside it is a
+  # switch. Points come from the window, since font size moves them.
+  view_click() {
+    local at
+    at="$(state "' '.join(str(round(v)) for v in d['toolbarPoints']['$1'])")"
+    mouse click $((WX + ${at% *})) $((WY + ${at#* }))
+    sleep 1.2
+  }
+  menu_click() { read -r MX MY <<<"$(pt_of menuPoints "$1")"; mouse click $((WX + MX)) $((WY + MY)); sleep 1; }
+  view_click view; menu_click Grid
+  expect "the view menu switches view by mouse" "d['view']" "grid"
+  view_click browse
+  expect "the Browse button opens the list and preview" "d['view']" "columns"
+  view_click browse
+  expect "the Browse button closes it, and Grid was kept" "d['view']" "grid"
+  view_click view; menu_click List
+  expect "the view menu goes back to the list" "d['view']" "rows"
 
-  mouse click $((RIGHT - 60)) "$HDR"
-  sleep 1.2
-  expect "the Columns button switches view by mouse" "d['view']" "columns"
-
-  mouse click $((RIGHT - 123)) "$HDR"
-  sleep 1.2
-  expect "the Rows button switches view by mouse" "d['view']" "rows"
-
-  # The Settings button opens Settings; Escape closes it.
-  mouse click "$SET" "$HDR"
-  sleep 1.0
-  expect "the Settings button opens Settings by mouse" "d['settingsOpen']" "True"
+  # Settings is in the More menu; Escape closes it.
+  view_click more; menu_click Settings
+  expect "More opens Settings by mouse" "d['settingsOpen']" "True"
   key Escape
   sleep 0.6
   expect "Escape closes Settings" "d['settingsOpen']" "False"
 
-  # A row click moves the cursor; rows begin below the header + column titles.
-  ROW0=$((WY + 83))
-  mouse click $((WX + 400)) $((ROW0 + 52))
+  # A row click moves the cursor.
+  read -r RX RY <<<"$(pt_of rowPoints two.txt)"
+  mouse click $((WX + RX)) $((WY + RY))
   sleep 1.0
   CUR="$(state "d['model']['cursor']")"
   [[ "$CUR" != "0" ]] \
@@ -1099,7 +1098,8 @@ sys.exit(0 if (w and w[0].get("floating")) else 1)'; then
     || bad "clicking a row did not move the cursor"
 
   # Double-click opens a folder.
-  mouse doubleclick $((WX + 400)) "$ROW0"
+  read -r RX RY <<<"$(pt_of rowPoints target)"
+  mouse doubleclick $((WX + RX)) $((WY + RY))
   sleep 2
   expect_location "double-clicking a folder opens it" "$MG/target"
 
@@ -1108,7 +1108,8 @@ sys.exit(0 if (w and w[0].get("floating")) else 1)'; then
   expect "Back shows as available after navigating" "d['canBack']" "True"
 
   # A breadcrumb navigates back.
-  mouse click $((WX + 150)) "$HDR"
+  read -r RX RY <<<"$(pt_of crumbPoints "$(display_path "$MG")")"
+  mouse click $((WX + RX)) $((WY + RY))
   sleep 2
   LOC="$(state "d['model']['location']")"
   [[ "$LOC" != "$(display_path "$MG/target")" ]] \
@@ -1182,12 +1183,12 @@ else
   vm wtype -k Escape >/dev/null 2>&1; sleep 0.5
 
   read -r WX WY WW WH <<<"$(win_geo)"
-  ROW0=$((WY + 83))     # directories sort first: inbox
-  ROW1=$((ROW0 + 26))   # alpha.txt
-  MIDX=$((WX + 400))
+  read -r IX IY <<<"$(pt_of rowPoints inbox)"
+  read -r AX AY <<<"$(pt_of rowPoints alpha.txt)"
+  IX=$((WX + IX)); IY=$((WY + IY)); AX=$((WX + AX)); AY=$((WY + AY))
 
   # Drag alpha.txt onto the inbox folder.
-  mouse drag "$MIDX" "$ROW1" "$MIDX" "$ROW0"
+  mouse drag "$AX" "$AY" "$IX" "$IY"
   sleep 3
 
   [[ -f "$DD/inbox/alpha.txt" ]] \
@@ -1204,7 +1205,7 @@ else
 
   # Dropping a folder onto itself must not build an infinite tree.
   BEFORE="$(count_entries "$DD/inbox")"
-  mouse drag "$MIDX" "$ROW0" $((MIDX + 20)) $((ROW0 + 2))
+  mouse drag "$IX" "$IY" $((IX + 20)) $((IY + 2))
   sleep 2
   AFTER="$(count_entries "$DD/inbox")"
   [[ "$BEFORE" -eq "$AFTER" ]] \
@@ -1230,7 +1231,7 @@ else
   ctrl t; sleep 0.8
   goto "$TD/second" || bad "the second tab could not navigate"
   wait_for "d['model']['settled']" "True" 30 >/dev/null
-  key Down; sleep 0.4           # cursor on banana.txt
+  key Down; key Down; sleep 0.4 # the first shows the cursor; now on banana.txt
   expect "two tabs are open" "d['tabCount']" "2"
   expect "the cursor is on banana" "d['model']['cursor_name']" "banana.txt"
 
@@ -1591,7 +1592,8 @@ sleep 1.0
 [[ ! -e /tmp/gust-fixture-EXECUTED ]] \
   && ok "Enter on an executable at the far end of a big folder ran nothing" \
   || bad "an executable was RUN from a big folder"
-expect_contains "and said why" "d['hintShown']" "Run"
+# With the details already there the first asks, and the second says Cancel.
+expect_contains "and said why" "d['confirmTitle'] or d['hintShown']" "zzzz-trap"
 rm -f "$FIXTURE/big/zzzz-trap"
 
 say "12t · tabs: independent locations, selections and views"
@@ -1665,7 +1667,7 @@ expect "starts with one pane" "d['paneCount']" "1"
 
 # With one pane there is no other side. Refusing with a reason beats
 # doing nothing at all.
-key F5
+key Home; key F5
 sleep 0.8
 expect_contains "F5 with one pane explains itself" \
                 "d.get('alertText','')" "Only one pane"
@@ -1948,6 +1950,7 @@ sleep 0.8
 # still work — a shortcut that silently stops working is a regression.
 key Escape
 sleep 0.5
+key Home   # show the cursor: nothing is marked after Escape
 ctrl space
 key Down
 ctrl space

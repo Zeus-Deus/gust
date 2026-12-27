@@ -101,6 +101,7 @@ for c in json.load(sys.stdin):
 }
 key()  { vm wtype -k "$1" >/dev/null 2>&1; sleep 0.6; }
 typ()  { vm wtype "$1"    >/dev/null 2>&1; sleep 0.7; }
+ctrl_shift() { vm wtype -M ctrl -M shift -k "$1" -m shift -m ctrl >/dev/null 2>&1; sleep 0.5; }
 ctrl() { vm wtype -M ctrl -k "$1" -m ctrl >/dev/null 2>&1; sleep 0.5; }
 shot() { vm grim "$OUTDIR/$1.png" >/dev/null 2>&1; }
 
@@ -152,7 +153,7 @@ launch_gust() {
   vm env HOME="$FIXTURE" XDG_DATA_HOME="$FIXTURE/.local/share" \
     XDG_CACHE_HOME="$FIXTURE/.cache" XDG_CONFIG_HOME="$FIXTURE/.config" \
     XDG_STATE_HOME="$FIXTURE/.local/state" GUST_OMARCHY_STATE="$REAL_STATE" \
-    GUST_QA_STATE="$snapshot" PATH="${QA_PATH_PREPEND:+$QA_PATH_PREPEND:}$PATH" \
+    GUST_QA_STATE="$snapshot" GUST_QA_VIEW=rows PATH="${QA_PATH_PREPEND:+$QA_PATH_PREPEND:}$PATH" \
     "${qa_launch_env[@]}" "$BIN" "$@"
 }
 
@@ -213,9 +214,18 @@ palette_open() {
 }
 
 # Run one palette entry: open, type, confirm.
+# Browse is a switch beside Rows and Grid: choosing one of those leaves it on,
+# so a section that wants to SEE Rows or Grid turns it off first (F4).
 palette_run() {
+  local command="$1"
+  case "$command" in
+    "View: Columns") command="View: Browse" ;;
+    "View: Rows"|"View: Grid")
+      if [[ "$(state "d['view']")" == "columns" ]]; then key F4; sleep 0.6; fi
+      command="${command/Rows/List}" ;;
+  esac
   palette_open || return 1
-  typ "$1"
+  typ "$command"
   sleep 0.5
   key Return
   sleep 0.9
@@ -270,6 +280,10 @@ wait_for() {
   done
   return 1
 }
+
+# Centre of a named thing the window reports ("X Y", in window coordinates):
+# pt_of rowPoints inbox
+pt_of() { state "' '.join(str(round(v)) for v in d['$1']['$2'])"; }
 
 # ---------------------------------------------------------------------------
 # A fresh Omarchy install greets you with onboarding cards and can raise an

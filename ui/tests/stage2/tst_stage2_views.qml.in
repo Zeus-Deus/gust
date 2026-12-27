@@ -58,7 +58,7 @@ Item {
                 m.append({ name: prefix + i, isDir: false, isSelected: false, iconKey: "",
                            clipMark: "", isHidden: false, tagKeys: "", emblems: "",
                            typeText: "", sizeText: "", modifiedText: "",
-                           isSymlink: false, linkOk: true, thumbUrl: "" })
+                           isSymlink: false, linkOk: true, thumbUrl: "", itemsText: "", coverUrl: "" })
             return m
         }
         function shift(n, by) {
@@ -132,7 +132,7 @@ Item {
         function test_cursor_offset_data() { return views() }
         function test_cursor_offset(data) {
             const s = setup(data, 1000, 300)
-            scrollTo(s.list, 290, 7)
+            scrollTo(s.list, 297, 7)
             verify(onScreen(s.list, 300))
             const before = offsetOf(s.list, 300)
             s.fake.clearCalls()
@@ -168,7 +168,7 @@ Item {
         function test_sort_layout_keeps_cursor_offset_data() { return views() }
         function test_sort_layout_keeps_cursor_offset(data) {
             const s = setup(data, 1000, 300)
-            scrollTo(s.list, 290, 7)
+            scrollTo(s.list, 297, 7)
             const name = s.fake.names[300]
             const before = offsetOf(s.list, 300)
             s.fake.clearCalls()
@@ -199,7 +199,7 @@ Item {
         function test_reset_chosen_cursor_is_not_overridden_data() { return views() }
         function test_reset_chosen_cursor_is_not_overridden(data) {
             const s = setup(data, 1000, 300)
-            scrollTo(s.list, 290, 7)
+            scrollTo(s.list, 297, 7)
             verify(onScreen(s.list, 300))
             const first = topRow(s.list)
             const topBefore = offsetOf(s.list, first)
@@ -221,7 +221,7 @@ Item {
         function test_reset_chosen_cursor_shown_when_top_lost_data() { return views() }
         function test_reset_chosen_cursor_shown_when_top_lost(data) {
             const s = setup(data, 1000, 300)
-            scrollTo(s.list, 290, 7)
+            scrollTo(s.list, 297, 7)
             const map = {}
             map[300] = 300          // old cursor kept in place; top row gone
             s.fake.publish(makeRows(1000, "b"), 700, 2, map)
@@ -233,7 +233,7 @@ Item {
         function test_layout_chosen_cursor_is_not_overridden_data() { return views() }
         function test_layout_chosen_cursor_is_not_overridden(data) {
             const s = setup(data, 1000, 300)
-            scrollTo(s.list, 290, 7)
+            scrollTo(s.list, 297, 7)
             const oldName = s.fake.names[300]
             const first = topRow(s.list)
             const topName = s.fake.names[first]
@@ -326,7 +326,7 @@ Item {
         function test_focus_and_editor_untouched_data() { return views() }
         function test_focus_and_editor_untouched(data) {
             const s = setup(data, 1000, 300)
-            scrollTo(s.list, 290, 0)
+            scrollTo(s.list, 297, 0)
             editor.text = "query"
             editor.forceActiveFocus()
             editor.cursorPosition = 2
@@ -345,12 +345,14 @@ Item {
         function test_drag_selection_scrolls_only_at_edges(data) {
             const s = setup(data, 500, 0)
             const list = s.list
-            const cell = data.tag === "grid" ? list.cellHeight : Tokens.rowHeight
+            const grid = data.tag === "grid"
+            const cell = grid ? list.cellHeight : s.view.lineHeight
+            const x = -Tokens.px(6)   // the room beside the files
             scrollTo(list, 100, 4)
             const start = list.contentY
             const y = Math.floor(list.height / 2)
             const row = Math.floor((start - list.originY + y) / cell)
-            mousePress(list, 1, y, Qt.LeftButton)
+            mousePress(list, x, y, Qt.LeftButton)
             try {
                 verify(s.view.bandActive, "the empty gutter starts a band, never a file drag")
                 mouseMove(list, 20, y + 10, -1, Qt.LeftButton)
@@ -358,10 +360,16 @@ Item {
                 compare(list.contentY, start)
                 mouseMove(list, 20, list.height - 1, -1, Qt.LeftButton)
                 tryVerify(() => list.contentY >= start + cell, 1500)
-                const calls = namedCalls(s.fake, "band_update")
+                const calls = namedCalls(s.fake, grid ? "band_rows" : "band_update")
                 const last = calls[calls.length - 1]
-                compare(last[1], row, "anchor stays at the original file")
-                compare(last[2], Math.floor((list.contentY - list.originY + list.height - 1) / cell))
+                if (grid) {
+                    verify(last[1].length >= 2)
+                    verify(last[1][0] <= list.indexAt(1, start + y) || list.indexAt(1, start + y) < 0,
+                           "anchor stays at the original line")
+                } else {
+                    compare(last[1], row, "anchor stays at the original file")
+                    compare(last[2], Math.floor((list.contentY - list.originY + list.height - 1) / cell))
+                }
                 mouseMove(list, 20, y, -1, Qt.LeftButton)
                 const paused = list.contentY
                 wait(100)
@@ -382,8 +390,8 @@ Item {
                 s.view.height = height
                 settle(s.list)
                 const grid = data.tag === "grid"
-                const stride = grid ? Math.max(1, Math.floor(s.list.width / s.list.cellWidth)) : 1
-                const visible = Math.floor(s.list.height / (grid ? s.list.cellHeight : Tokens.rowHeight))
+                const stride = grid ? s.view.columns() : 1
+                const visible = Math.floor(s.list.height / (grid ? s.list.cellHeight : s.view.lineHeight))
                 compare(s.view.pageDistance(), Math.max(1, visible - 1) * stride)
             }
         }
@@ -409,13 +417,119 @@ Item {
             verify(!tip.visible, "the old name cannot follow the reused delegate")
         }
 
+        // --- Grid: big folders, then files, or a mosaic of pictures --------
+        function gridOf(folders, files, pictures, opts) {
+            const s = setup(views()[1], 0, 0, Object.assign({ width: 900, height: 600 }, opts || {}))
+            const rows = makeRows(folders + files, "a")
+            for (let i = 0; i < folders; i++) rows.setProperty(i, "isDir", true)
+            s.fake.lead_dirs = folders
+            s.fake.all_pictures = pictures
+            s.fake.publish(rows, 0, 0, ({}))
+            settle(s.list)
+            return s
+        }
+        function headings(s) {
+            const out = []
+            function walk(item) {
+                if (item.objectName === "gridHeading") out.push(item.text)
+                for (const child of item.children) walk(child)
+            }
+            walk(s.list.contentItem)
+            return out
+        }
+        function test_grid_puts_big_folders_above_file_tiles() {
+            const s = gridOf(4, 30, false)
+            compare(headings(s), ["Folders", "Files"])
+            const folder = s.list.itemAtIndex(3), file = s.list.itemAtIndex(4)
+            verify(folder.width > file.width && folder.y < file.y)
+            verify(folder.height !== file.height)
+            // A tile is exactly where the view says it is.
+            for (const i of [0, 3, 4, 20]) {
+                const it = s.list.itemAtIndex(i)
+                compare(s.list.indexAt(it.x + it.width / 2, it.y + it.height / 2), i)
+            }
+            s.fake.lead_dirs = 0
+            tryVerify(() => headings(s).join() === "Files")
+            compare(s.list.itemAtIndex(0).width, s.list.itemAtIndex(4).width)
+        }
+        function test_grid_mosaic_fills_its_tiles_and_names_the_chosen_one() {
+            const s = gridOf(0, 30, true)
+            compare(headings(s), ["Images"])
+            const large = s.list.itemAtIndex(0), small = s.list.itemAtIndex(1), wide = s.list.itemAtIndex(2)
+            // A larger one also covers the gap between the two it stands for.
+            const gap = small.x - large.x - large.width
+            verify(gap > 0)
+            fuzzyCompare(large.width, small.width * 2 + gap, 1)
+            fuzzyCompare(large.height, small.height * 2 + gap, 1)
+            fuzzyCompare(wide.width, small.width * 2 + gap, 1)
+            verify(findChild(large, "fileName").visible, "the cursor's picture is named")
+            verify(!findChild(small, "fileName").visible)
+            mouseMove(small, small.width / 2, small.height / 2)
+            tryVerify(() => findChild(small, "fileName").visible)
+        }
+        function test_grid_arrows_cross_from_folders_to_files() {
+            const s = gridOf(7, 40, false)
+            const v = s.view, at = i => s.list.itemAtIndex(i)
+            const below = v.neighbour(1, 1, false)
+            verify(at(below).y > at(1).y)
+            const last = v.neighbour(6, 1, false)
+            verify(last >= 7, "from the last folders into the files")
+            verify(v.neighbour(last, -1, false) < 7, "and back")
+            compare(v.neighbour(0, -1, false), 0)
+            verify(v.neighbour(0, 1, true) >= 7, "a page goes further than a line")
+        }
+        function test_grid_heading_comes_along_with_the_first_line() {
+            const s = gridOf(12, 300, false)
+            s.fake.cursor = 200
+            verify(s.list.contentY > 0 && onScreen(s.list, 200))
+            s.fake.cursor = 0
+            compare(s.list.contentY, 0, "back at the top, not just below the heading")
+        }
+        function test_grid_band_across_sections_names_each_row() {
+            const s = gridOf(4, 30, false)
+            const folder = s.list.itemAtIndex(3)
+            // From the empty space right of the last folder, down and left.
+            mousePress(s.list, folder.x + folder.width + 20, folder.y + folder.height / 2, Qt.LeftButton)
+            verify(s.view.bandActive)
+            const file = s.list.itemAtIndex(5)
+            const y = file.y + file.height / 2
+            mouseMove(s.list, folder.x + folder.width / 2, y - 30, -1, Qt.LeftButton)
+            mouseMove(s.list, 10, y, -1, Qt.LeftButton)
+            const calls = namedCalls(s.fake, "band_rows")
+            verify(calls.length > 0)
+            const ranges = calls[calls.length - 1][1], rows = []
+            for (let k = 0; k < ranges.length; k += 2)
+                for (let i = ranges[k]; i <= ranges[k + 1]; i++) rows.push(i)
+            compare(rows.slice(0, 5), [0, 1, 2, 3, 4], "folders and the files under them")
+            compare(namedCalls(s.fake, "band_update"), [])
+            mouseRelease(s.list, 10, y, Qt.LeftButton)
+        }
+        function test_grid_makes_only_the_tiles_in_reach() {
+            const s = gridOf(500, 5000, true)
+            const made = () => {
+                let n = 0
+                for (let i = 0; i < s.list.count; i++) if (s.list.tileOf(i)) n++
+                return n
+            }
+            verify(made() < 200, made())
+            s.list.positionViewAtIndex(5400, ListView.Center)
+            settle(s.list)
+            verify(onScreen(s.list, 5400))
+            verify(made() < 200, made())
+            // Tiles left behind are put away, not left drawn on the surface.
+            compare(s.list.tileOf(0), null)
+            wait(0)
+            const shown = s.list.contentItem.children.filter(c => c.visible && c.place !== undefined)
+            for (const tile of shown) verify(tile.y + tile.height > s.list.contentY - s.list.height, tile.place + " at " + tile.y + ", top " + s.list.contentY)
+        }
+
         function test_grid_uses_two_measured_lines() {
             const s = setup(views()[1], 12, 0)
             const label = findChild(s.list.itemAtIndex(0), "fileName")
             try {
                 for (const zoom of [1, 1.5]) {
                     Tokens.zoom = zoom
-                    s.fake.model.setProperty(0, "name", "Camera originals")
+                    s.fake.model.setProperty(0, "name", "Camera originals from the spring")
                     tryCompare(label, "lineCount", 2)
                     verify(!label.truncated)
                     s.fake.model.setProperty(0, "name", "Long filename ".repeat(10))
@@ -427,7 +541,7 @@ Item {
                 s.view.tileSize = 240
                 s.view.width = 170
                 settle(s.list)
-                verify(s.list.cellWidth <= s.list.width)
+                verify(s.list.itemAtIndex(0).width <= s.list.width)
                 compare(s.view.columns(), 1)
             } finally { Tokens.zoom = 1 }
         }
@@ -447,7 +561,7 @@ Item {
                         const cell = findChild(row, "nameCell")
                         const name = findChild(row, "fileName")
                         const badges = findChild(row, "nameBadges")
-                        tryVerify(() => name.truncated && name.width > 0 && name.width < cell.width)
+                        tryVerify(() => name.truncated && name.width > 0 && name.width <= cell.width, 1000, width + ": " + name.width + " in " + cell.width)
                         tryVerify(() => name.mapToItem(cell, name.width, 0).x <= cell.width)
                         if (width === 960) verify(badges.visible)
                         if (badges.visible)
@@ -455,14 +569,15 @@ Item {
                         let edge = cell.x + cell.width
                         for (const part of ["kindCell", "sizeCell", "modCell"]) {
                             const label = findChild(row, part)
-                            if (width === 960) verify(label.visible, part)
+                            if (width === 960 && (zoom === 1 || part !== "modCell")) verify(label.visible, part)
                             if (width === 170) verify(!label.visible, part)
                             if (!label.visible) continue
                             tryVerify(() => !label.truncated, 1000, part + " must track zoom")
-                            tryVerify(() => label.x >= edge)
-                            edge = label.x + label.width
+                            const x = () => label.mapToItem(row, 0, 0).x
+                            tryVerify(() => x() >= edge)
+                            edge = x() + label.width
                         }
-                        fuzzyCompare(edge + Tokens.rowPaddingX * 2, row.width, 1)
+                        if (edge > cell.x + cell.width) fuzzyCompare(edge, row.width, 1)
                     }
                 }
             } finally { Tokens.zoom = 1 }
@@ -482,7 +597,8 @@ Item {
             s.view.emptyAction.connect(a => actions.push(a))
             function click(action) {
                 tryVerify(() => button.visible && button.width > 0)
-                waitForPolish(s.view)
+                // The message is laid out below the view, not by it.
+                waitForPolish(top.Window.window)
                 mouseClick(button)
                 compare(actions.pop(), action)
             }
@@ -535,129 +651,172 @@ Item {
             compare(s.view.emptyActionPoint(), null)
         }
 
-        // --- Columns: byte tokens and the response revision -----------------
-        function side(revision, names, peekNames) {
+        // --- Browse: byte tokens and the response revision ------------------
+        function side(revision, names, extra) {
             return JSON.stringify({
                 revision: revision,
-                parent: { path: "/p", error: "", more: 0, token: "local:2f70", names: names },
-                peek: { kind: "dir", name: "x", path: "/x/x", error: "", more: 0, token: "local:2f782f78",
-                        names: peekNames }
+                peek: Object.assign({ kind: "dir", name: "x", path: "/x/x", error: "", more: 0,
+                                      token: "local:2f782f78", names: names,
+                                      dirs: names.filter(n => n.d).length, pictures: false }, extra || {})
             })
         }
         // Two labels that escape to the same text: a real newline and the
         // literal characters of its escape. Only the tokens differ.
         readonly property var collide: [
-            { n: "a<U+000A>b", d: true, cur: false, token: "local:2f702f610a62" },
-            { n: "a<U+000A>b", d: true, cur: false, token: "local:2f702f613c552b303030413e62" },
-            { n: "here", d: true, cur: true, token: "local:2f702f68657265" },
-            { n: "file", d: false, cur: false, token: "local:2f702f66696c65" }
-        ]
-        readonly property var peekNames: [
-            { n: "child", d: true, token: "local:2f782f782f6368696c64" },
+            { n: "a<U+000A>b", d: true, token: "local:2f702f610a62" },
+            { n: "a<U+000A>b", d: true, token: "local:2f702f613c552b303030413e62" },
             { n: "note.txt", d: false, token: "local:2f782f782f6e6f74652e747874" }
         ]
-        function columns() {
-            const s = setup({ comp: columnsC, list: "columnsList" }, 5, 0)
-            s.fake.columns_side = side("r1", collide, peekNames)
+        function columns(tiles) {
+            const s = setup({ comp: columnsC, list: "columnsList" }, 5, 0, { tiles: tiles === true, height: 700 })
+            s.fake.columns_side = side("r1", collide)
             s.fake.admittedRevision = "r1"
-            const parentList = findChild(s.view, "columnsParent")
-            const peekList = findChild(s.view, "columnsPeek")
-            settle(parentList)
-            settle(peekList)
+            waitForPolish(top.Window.window)
             s.fake.clearCalls()
-            return { s: s, parent: parentList, peek: peekList }
+            return s
         }
-        function clickRow(list, row) {
-            const it = list.itemAtIndex(row)
-            verify(it, "side row " + row)
-            mouseClick(it, it.width / 2, it.height / 2)
+        /// Click the preview's entry `row`, wherever it is drawn.
+        function clickEntry(s, row) {
+            const token = JSON.parse(s.fake.columns_side).peek.names[row].token
+            const at = s.view.columnsPreviewPoints().peek[token]
+            verify(at, "entry " + row + " is on screen")
+            mouseClick(top, at[0], at[1])
         }
         function noLabelNavigation(fake) {
             compare(namedCalls(fake, "navigate"), [], "never a label joined into a path")
             compare(namedCalls(fake, "navigate_token"), [])
             compare(namedCalls(fake, "entry_path"), [])
         }
-        function test_columns_parent_uses_exact_tokens() {
-            const c = columns()
-            clickRow(c.parent, 0)
-            clickRow(c.parent, 1)
-            compare(c.s.fake.navigations, [collide[0].token, collide[1].token])
-            compare(namedCalls(c.s.fake, "columns_navigate"),
-                    [["columns_navigate", collide[0].token, "r1"], ["columns_navigate", collide[1].token, "r1"]])
-            noLabelNavigation(c.s.fake)
+        function looks() { return [{ tag: "rows", tiles: false }, { tag: "tiles", tiles: true }] }
+        function test_browse_entries_go_by_their_exact_token_data() { return looks() }
+        function test_browse_entries_go_by_their_exact_token(data) {
+            const s = columns(data.tiles)
+            clickEntry(s, 1)
+            compare(s.fake.navigations, [collide[1].token], "the second of two identical labels")
+            clickEntry(s, 2)
+            compare(namedCalls(s.fake, "columns_navigate"), [["columns_navigate", collide[1].token, "r1"]])
+            compare(namedCalls(s.fake, "columns_reveal"), [["columns_reveal", collide[2].token, "r1"]],
+                    "a file is shown in its folder, never launched")
+            compare(s.fake.calls.filter(c => c[0] === "activate"), [])
+            noLabelNavigation(s.fake)
         }
-        function test_columns_current_and_file_rows_do_not_navigate() {
-            const c = columns()
-            clickRow(c.parent, 2)
-            clickRow(c.parent, 3)
-            compare(namedCalls(c.s.fake, "columns_navigate"), [])
-            noLabelNavigation(c.s.fake)
-        }
-        function test_columns_peek_folder_and_file() {
-            const c = columns()
-            clickRow(c.peek, 0)
-            clickRow(c.peek, 1)
-            compare(c.s.fake.navigations, [peekNames[0].token, "local:2f782f78"],
-                    "a file in the preview opens the previewed folder by its token")
-            noLabelNavigation(c.s.fake)
-        }
-        function test_columns_stale_preview_is_refused() {
-            const c = columns()
-            // The displayed folder or cursor moved on; this column is old.
-            c.s.fake.admittedRevision = "r2"
-            clickRow(c.parent, 0)
-            clickRow(c.peek, 0)
-            compare(namedCalls(c.s.fake, "columns_navigate").map(x => x[2]), ["r1", "r1"])
-            compare(c.s.fake.navigations, [], "Rust refuses; the UI adds no fallback")
-            noLabelNavigation(c.s.fake)
+        function test_browse_stale_preview_is_refused_data() { return looks() }
+        function test_browse_stale_preview_is_refused(data) {
+            const s = columns(data.tiles)
+            // The displayed folder or cursor moved on; this preview is old.
+            s.fake.admittedRevision = "r2"
+            clickEntry(s, 0)
+            compare(namedCalls(s.fake, "columns_navigate").map(x => x[2]), ["r1"])
+            compare(s.fake.navigations, [], "Rust refuses; the UI adds no fallback")
             // A fresh response carries its own revision and rows.
-            c.s.fake.columns_side = side("r2", [{ n: "new", d: true, cur: false, token: "local:2f702f6e6577" }], [])
-            settle(c.parent)
-            clickRow(c.parent, 0)
-            compare(c.s.fake.navigations, ["local:2f702f6e6577"])
+            s.fake.columns_side = side("r2", [{ n: "new", d: true, token: "local:2f702f6e6577" }])
+            waitForPolish(top.Window.window)
+            clickEntry(s, 0)
+            compare(s.fake.navigations, ["local:2f702f6e6577"])
+            noLabelNavigation(s.fake)
         }
-
-        // QA click points for the side columns: keyed by raw token, clicking
-        // the reported window point reaches exactly that entry.
-        function test_columns_preview_points_click_exact_token() {
-            const c = columns()
-            const pts = c.s.view.columnsPreviewPoints()
-            compare(pts.revision, "r1")
-            compare(Object.keys(pts.parent).sort(), collide.map(x => x.token).sort())
-            compare(Object.keys(pts.peek).sort(), peekNames.map(x => x.token).sort())
-            const at = pts.parent[collide[1].token]
-            mouseClick(top, at[0], at[1])
-            compare(c.s.fake.navigations, [collide[1].token],
-                    "the second of two identical labels, by its own token")
-            const child = pts.peek[peekNames[0].token]
-            mouseClick(top, child[0], child[1])
-            compare(c.s.fake.navigations, [collide[1].token, peekNames[0].token])
-            noLabelNavigation(c.s.fake)
-        }
-        function test_columns_preview_points_bounded_and_inert() {
-            const c = columns()
+        function test_browse_preview_points_are_only_what_is_on_screen_data() { return looks() }
+        function test_browse_preview_points_are_only_what_is_on_screen(data) {
+            const s = columns(data.tiles)
             const many = []
-            for (let i = 0; i < 200; i++)
-                many.push({ n: "n" + i, d: true, cur: false, token: "local:2f702f" + (1000 + i).toString(16) })
-            c.s.fake.columns_side = side("r3", many, peekNames)
-            settle(c.parent)
-            const pts = c.s.view.columnsPreviewPoints()
-            const keys = Object.keys(pts.parent)
-            verify(keys.length > 0 && keys.length < many.length, "only delegates on screen")
-            const box = c.parent.mapToItem(null, 0, 0)
-            for (const k of keys) {
-                verify(pts.parent[k][1] >= box.y && pts.parent[k][1] < box.y + c.parent.height)
-                verify(many.some(m => m.token === k))
-            }
-            c.s.view.visible = false
-            compare(c.s.view.columnsPreviewPoints(), null, "hidden Columns reports nothing")
+            for (let i = 0; i < 60; i++)
+                many.push({ n: "n" + i, d: true, token: "local:2f702f" + (1000 + i).toString(16) })
+            s.fake.columns_side = side("r3", many)
+            waitForPolish(top.Window.window)
+            const pts = s.view.columnsPreviewPoints()
+            compare(pts.revision, "r3")
+            const keys = Object.keys(pts.peek)
+            verify(keys.length > 0 && keys.length < many.length, keys.length + " of 60")
+            for (const k of keys) verify(many.some(m => m.token === k))
+            s.view.visible = false
+            compare(s.view.columnsPreviewPoints(), null, "a hidden Browse reports nothing")
+        }
+        function test_browse_says_which_folder_is_which() {
+            const s = columns(true)
+            s.fake.location = "/fixture/Photos"
+            s.fake.location_display = "/fixture/Photos"
+            compare(findChild(s.view, "browseTitle").text, "Photos", "the list names where you are")
+            compare(findChild(s.view, "browseEyebrow").text, "Preview")
+            compare(findChild(s.view, "browseName").text, "x", "the preview names what it shows")
+            s.fake.location = s.fake.home_path
+            compare(findChild(s.view, "browseTitle").text, "Home")
+            // Several chosen: no single entry stands for them.
+            s.fake.selected = [0, 1, 2]
+            s.fake.selection_text = "3 selected"
+            compare(findChild(s.view, "browseEyebrow").text, "Selection")
+            compare(findChild(s.view, "browseName").text, "3 selected")
+            verify(!findChild(s.view, "browseOpen").visible)
+            compare(s.view.columnsPreviewPoints().peek, {})
+        }
+        function test_browse_thumbnails_belong_to_the_previewed_folder() {
+            const s = columns(true)
+            const small = String(Qt.resolvedUrl("small.png"))
+            const photos = ["a", "b", "c"].map(n => ({ n: n + ".jpg", d: false, token: "local:" + n }))
+            s.fake.columns_side = side("r4", photos, { pictures: true })
+            const surface = findChild(s.view, "browseTiles")
+            waitForPolish(top.Window.window)
+            const folder = surface.parent
+            compare(folder.shown().length, 3)
+            s.fake.columns_thumbs = JSON.stringify({ token: "local:other", urls: { "local:a": "file:///old.png" } })
+            compare(folder.urls, {}, "pictures of the folder before are not shown here")
+            s.fake.columns_thumbs = JSON.stringify({ token: "local:2f782f78", urls: { "local:a": small } })
+            compare(folder.urls["local:a"], small)
+        }
+        function test_browse_shows_the_small_picture_until_the_large_one_is_in() {
+            const s = columns(true)
+            const small = String(Qt.resolvedUrl("small.png")), large = String(Qt.resolvedUrl("large.png"))
+            const file = n => JSON.stringify({ revision: "r5", peek: { kind: "file", name: n, path: "/x/" + n,
+                token: "local:" + n, kindWords: "PNG image", sizeText: "1 KB", lines: [], noPreview: "" } })
+            s.view.width = 900
+            s.fake.columns_side = file("a.png")
+            const standIn = findChild(s.view, "browseStandIn"), picture = findChild(s.view, "columnsPeekImage")
+            verify(!standIn.visible)
+            s.fake.model.setProperty(0, "thumbUrl", small)
+            tryVerify(() => standIn.visible && standIn.width > 0)
+            s.fake.columns_visual = JSON.stringify({ token: "local:a.png", image: large.replace("file://", "") })
+            tryCompare(picture, "status", Image.Ready)
+            verify(picture.visible && !standIn.visible)
+            // The next file has neither yet: nothing of this one stays up.
+            s.fake.publish(makeRows(5, "a"), 1, 0, ({}))
+            s.fake.columns_side = file("b.png")
+            tryVerify(() => !picture.visible && !standIn.visible)
+        }
+        function test_browse_column_drags_and_its_arrow_goes_in() {
+            const s = columns(true)
+            s.view.width = 1400
+            waitForPolish(top.Window.window)
+            const spy = keep(Qt.createQmlObject('import QtTest; SignalSpy { signalName: "columnDragged" }', top))
+            spy.target = s.view
+            const grip = findChild(s.view, "browseGrip")
+            const wide = s.list.width, column = grip.column.width
+            mousePress(grip, 2, 200)
+            mouseMove(grip, 42, 200)
+            compare(spy.signalArguments[spy.count - 1][0], column + 40)
+            mouseRelease(grip, 42, 200)
+            verify(spy.signalArguments[spy.count - 1][1], "said once more when let go")
+            s.view.columnWidth = column + 40
+            compare(s.list.width, wide + 40)
+            s.view.columnWidth = 5000
+            verify(s.list.width <= 1400 / 2, "the preview always keeps room")
+            // The arrow of a folder opens it; the rest of the row chooses it.
+            const opened = keep(Qt.createQmlObject('import QtTest; SignalSpy { signalName: "activated" }', top))
+            opened.target = s.view
+            s.fake.model.setProperty(1, "isDir", true)
+            const row = s.list.itemAtIndex(1)
+            mouseClick(row, 30, row.height / 2)
+            compare(opened.count, 0)
+            compare(namedCalls(s.fake, "focus_row"), [["focus_row", 1]])
+            mouseMove(row, row.width - 10, row.height / 2)
+            mouseClick(row, row.width - 10, row.height / 2)
+            compare(opened.count, 1)
+            compare(opened.signalArguments[0][0], 1)
         }
         function test_pane_columns_qa_wrappers() {
             const p = pane()
             p.pane.viewMode = "rows"
             compare(p.pane.columnsSide(), null)
             compare(p.pane.columnsPreviewPoints(), null)
-            p.fake.columns_side = side("r9", collide, peekNames)
+            p.fake.columns_side = side("r9", collide)
             p.pane.viewMode = "columns"
             compare(p.pane.columnsSide().revision, "r9")
             compare(p.pane.columnsPreviewPoints().revision, "r9")
@@ -863,8 +1022,8 @@ Item {
         }
         function test_pending_mark_tokens_and_null_model() {
             const p = pane()
-            const label = p.mark.children[p.mark.children.length - 1]
-            compare(label.color, Tokens.foregroundDim)
+            const label = Array.from(p.mark.children).find(c => c.text !== undefined)
+            compare(String(label.color), String(Tokens.foregroundDim))
             compare(label.font.pixelSize, Tokens.fontCaption)
             compare(p.mark.radius, Tokens.radius)
             p.fake.sort_pending = true

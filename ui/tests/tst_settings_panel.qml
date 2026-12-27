@@ -78,8 +78,8 @@ TestCase {
         test.error = "Settings: permission denied"
         keyClick(Qt.Key_R)
         compare(retry.count, 1)
-        mouseClick(statusLine())
-        compare(retry.count, 2, "the status line is a retry button while failed")
+        mouseClick(findChild(panel, "settingsRetry"))
+        compare(retry.count, 2, "a button beside the reason retries too")
     }
 
     function test_nothing_is_chosen_before_the_first_load() {
@@ -100,7 +100,7 @@ TestCase {
         compare(panel.valueOf("density"), "roomy", "bound, not assigned in show()")
         compare(findChild(panel, "settingsStatus"), before)
         // Rows do not depend on the snapshot, so they are never rebuilt.
-        compare(panel.rows.length, 10)
+        compare(panel.rows.length, 11)
         compare(panel.valueOf("folders_first"), "true")
         const omarchy = findChild(panel, "settingsNote-omarchy_keys")
         compare(omarchy.text, "You can switch back any time")
@@ -170,10 +170,11 @@ TestCase {
         const lastNote = findChild(panel, "settingsNote-omarchy_keys")
         verify(inBody(lastNote), "the last row follows the keyboard into view")
         test.status = "unsaved"
-        mouseWheel(body, body.width / 2, body.height / 2, 0, -960)
-        tryVerify(() => !body.moving && inBody(statusLine()))
-        mouseClick(statusLine())
-        compare(retry.count, 1, "the status below the last row can be reached by mouse")
+        const line = statusLine()
+        const y = line.mapToItem(panel, 0, 0).y
+        verify(y > 0 && y + line.height <= panel.height, "the status is never scrolled away")
+        mouseClick(findChild(panel, "settingsRetry"))
+        compare(retry.count, 1)
         compare(top(), headerY)
         mouseClick(close)
         verify(!panel.open)

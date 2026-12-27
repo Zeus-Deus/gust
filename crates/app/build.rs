@@ -13,6 +13,11 @@ fn main() {
         "ui/QuickLook.qml",
         "ui/RowsView.qml",
         "ui/IconGridView.qml",
+        "ui/TileLayout.qml",
+        "ui/TileHeading.qml",
+        "ui/SearchPanel.qml",
+        "ui/FolderPreview.qml",
+        "ui/EdgeGrip.qml",
         "ui/GridThumbnail.qml",
         "ui/ColumnsView.qml",
         "ui/Sidebar.qml",
@@ -47,14 +52,27 @@ fn main() {
         "ui/RenameCard.qml",
         "ui/PermissionsDialog.qml",
         "ui/TagDots.qml",
+        "ui/PushButton.qml",
+        "ui/FileFacts.qml",
+        "ui/FileColumns.qml",
+        "ui/DriveCard.qml",
+        "ui/SpaceBar.qml",
+        "ui/SelectionBar.qml",
+        "ui/Sheet.qml",
+        "ui/SheetRow.qml",
+        "ui/TickBox.qml",
+        "ui/Toast.qml",
+        "ui/TagRow.qml",
     ];
 
     let mut module = QmlModule::new("com.gust.app").qml_files(views);
     // Tokens is a singleton: one theme source for the whole UI.
     // QmlFile is constructed via From<AsRef<Path>>, not an inherent `new`.
     module = module.qml_file(QmlFile::from("ui/Tokens.qml").singleton(true));
+    module = module.qml_file(QmlFile::from("ui/Icons.qml").singleton(true));
 
     CxxQtBuilder::new_qml_module(module)
+        .qrc_resources(["ui/icons/gust-icons.ttf"])
         .files(["src/bridge.rs"])
         .include_dir("include")
         .cpp_file("src/model_probe.cpp")

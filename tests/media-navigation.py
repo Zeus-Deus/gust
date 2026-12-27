@@ -331,7 +331,7 @@ def main():
         checks.append("Quick Look navigation respects the committed folder filter")
         for view in ["grid", "columns"]:
             run("wtype", ":")
-            run("wtype", f"View: {view.title()}")
+            run("wtype", "View: Browse" if view == "columns" else "View: Grid")
             key("Return")
             wait_for(lambda: state()["view"] == view, f"{view} view")
             key("Home")

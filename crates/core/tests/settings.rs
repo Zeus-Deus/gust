@@ -13,6 +13,7 @@ fn defaults_are_the_safe_ones() {
     assert!(!s.show_hidden);
     assert!(s.folders_first);
     assert!(s.sidebar);
+    assert_eq!(s.view, gust_core::views::ViewMode::Grid);
     assert_eq!(s.density, Density::Normal);
     assert_eq!(s.renderer, RendererChoice::Auto);
 }
@@ -24,6 +25,10 @@ fn a_round_trip_keeps_every_value() {
         show_hidden: true,
         folders_first: false,
         sidebar: false,
+        sidebar_width: 260,
+        view: gust_core::views::ViewMode::Rows,
+        browse: true,
+        browse_width: 300,
         density: Density::Compact,
         renderer: RendererChoice::Software,
         restore_tabs: true,
@@ -47,6 +52,34 @@ fn one_bad_line_only_resets_that_line() {
     assert_eq!(s.density, Density::Normal);
     assert!(!s.show_hidden);
     assert!(!s.sidebar);
+}
+
+#[test]
+fn browse_is_its_own_switch_and_not_a_way_folders_open() {
+    let mut s = Settings::default();
+    assert!(!s.browse);
+    s.set("browse", "true").unwrap();
+    s.set("browse_width", "300").unwrap();
+    assert_eq!((s.browse, s.browse_width), (true, 300));
+    assert!(s.set("view", "columns").is_err());
+    s.set("view", "rows").unwrap();
+    assert!(s.browse, "choosing a view does not close Browse");
+}
+
+#[test]
+fn a_dragged_sidebar_width_is_kept_and_a_broken_one_is_refused() {
+    let mut s = Settings::default();
+    assert_eq!(s.sidebar_width, 0);
+    s.set("sidebar_width", "260").unwrap();
+    assert_eq!(s.sidebar_width, 260);
+    for bad in ["-1", "wide", "99999"] {
+        assert!(s.set("sidebar_width", bad).is_err(), "{bad}");
+        assert_eq!(s.sidebar_width, 260);
+    }
+    assert_eq!(
+        Settings::from_text("sidebar_width = 99999\n").sidebar_width,
+        0
+    );
 }
 
 #[test]
