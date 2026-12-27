@@ -256,6 +256,8 @@ fn a_dialog_finds_only_what_it_can_use() {
         "plans/old.txt",
         "Work/PLAN.PDF",
     ]);
+    // Where it leads is not known here, so a dialog is offered it.
+    std::os::unix::fs::symlink("plans", home.at("Work/planned")).unwrap();
     home.read();
     let find = |keep: Keep| {
         let query = Query::new("plan").keeping(keep);
@@ -266,11 +268,11 @@ fn a_dialog_finds_only_what_it_can_use() {
         names.sort();
         names
     };
-    assert_eq!(find(Keep::Folders), ["plans"]);
+    assert_eq!(find(Keep::Folders), ["planned", "plans"]);
     let pdf = Keep::Matching(vec!["*.pdf".into()]);
-    assert_eq!(find(pdf), ["PLAN.PDF", "plan.pdf", "plans"]);
+    assert_eq!(find(pdf), ["PLAN.PDF", "plan.pdf", "planned", "plans"]);
     assert_eq!(find(Keep::Matching(Vec::new())), find(Keep::All));
-    assert_eq!(find(Keep::All).len(), 4);
+    assert_eq!(find(Keep::All).len(), 5);
 }
 
 #[test]

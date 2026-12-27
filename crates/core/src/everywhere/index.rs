@@ -25,6 +25,8 @@ pub(super) const DIR: u8 = 1;
 pub(super) const HIDDEN: u8 = 2;
 /// Generated files (a build's output, installed packages): listed last.
 pub(super) const CLUTTER: u8 = 4;
+/// A link: to a folder, a file or nothing. Which is not asked while reading.
+pub(super) const LINK: u8 = 8;
 pub(super) const TOP: u32 = 0;
 
 #[derive(Debug, Clone, Copy)]
@@ -154,7 +156,11 @@ fn read(path: &Path, top: bool, closed: &[PathBuf]) -> Read {
         }
         let start = out.names.len();
         out.names.extend_from_slice(bytes);
-        if row.file_type().is_ok_and(|t| t.is_dir()) {
+        let kind = row.file_type().ok();
+        if kind.is_some_and(|t| t.is_symlink()) {
+            flags |= LINK;
+        }
+        if kind.is_some_and(|t| t.is_dir()) {
             flags |= DIR;
             if closed.is_empty() || !closed.contains(&path.join(&name)) {
                 out.dirs.push((start..out.names.len(), mask));

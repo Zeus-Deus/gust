@@ -141,6 +141,30 @@ Item {
             compare(chooseButton(0).label, box.picker === "" ? "Show in folder" : "Choose")
             compare(input.Accessible.name, data.tag === "open-folder" || data.tag === "save" ? "Search all folders" : "Search everywhere")
         }
+        function test_a_dialog_keeps_the_first_row_while_better_ones_arrive_data() {
+            return [{ tag: "open-folder", picker: "open-folder", want: "web" },
+                    { tag: "ordinary window", picker: "", want: "website" }]
+        }
+        function test_a_dialog_keeps_the_first_row_while_better_ones_arrive(data) {
+            box.picker = data.picker
+            type("w")
+            answer("w", ["web"], { reading: true })
+            compare(box.current, 0)
+            answer("w", ["website", "w1", "web"], { reading: true })
+            compare(box.rows[box.current].name, data.want)
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            compare(fake.named("go"), [["local:" + data.want, true]])
+            type("x")
+            answer("wx", ["wx1", "web"])
+            compare(box.current, 0, "other words start at the best again")
+        }
+        function test_a_linked_folder_can_be_chosen() {
+            box.picker = "open-folder"
+            type("p")
+            fake.everywhere = JSON.stringify({ query: "p", total: 1, rows: [row("Projects", { l: true })] })
+            waitForRendering(box)
+            verify(chooseButton(0).visible)
+        }
         function test_a_dialog_never_answers_with_a_row_not_yet_seen() {
             box.picker = "open-folder"
             type("w")

@@ -17,8 +17,9 @@ Item {
     property string picker: ""
     readonly property bool choosesFolders: picker === "open-folder" || picker === "save" || picker === "save-many"
     /// Enter goes to a row; this says whether the row can also be the answer.
+    /// A link may be either kind: it is looked at when it is chosen.
     function choosable(row) {
-        return picker === "" || picker === "open-folder" && row.d
+        return picker === "" || picker === "open-folder" && (row.d || row.l)
             || (picker === "open" || picker === "open-many") && !row.d
     }
     property int current: 0
@@ -109,12 +110,16 @@ Item {
         if (!root.open) return
         const a = root.answer
         if (a.nowhere) root.nowhere = true
-        const at = a.query === root.answered && root.current > 0
+        // The first row is only the best so far, so a better one may replace
+        // it. Not in a dialog: Ctrl+Enter must give the app the row it was
+        // aimed at.
+        const at = a.query === root.answered && (root.current > 0 || root.picker !== "")
                  ? a.rows.findIndex(r => r.token === root.chosen) : 0
         root.answered = a.query
         root.current = Math.max(0, at)
         root.remember()
         if (root.current === 0) list.positionViewAtBeginning()
+        else if (root.picker !== "") list.positionViewAtIndex(root.current, ListView.Contain)
         if (root.waiting > 0 && a.query === root.query && (a.rows.length > 0 || !a.reading)) {
             const show = root.waiting === 2
             root.waiting = 0
@@ -309,7 +314,7 @@ Item {
                 delegate: Item {
                     id: row
                     required property int index
-                    readonly property var hit: root.rows[index] || ({ name: "", where: "", look: "", token: "", d: false, group: "" })
+                    readonly property var hit: root.rows[index] || ({ name: "", where: "", look: "", token: "", d: false, l: false, group: "" })
                     readonly property bool isCurrent: index === root.current
                     width: list.width
                     height: list.rowSize

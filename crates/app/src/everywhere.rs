@@ -65,6 +65,7 @@ impl Shown {
             "name": escape_for_display(name),
             "where": path.parent().map(|p| place(p, roots)).unwrap_or_default(),
             "d": is_dir,
+            "l": false,
             "look": gust_core::icons::key_for(name, kind, None, path),
             "group": group,
         })
@@ -98,7 +99,11 @@ pub fn results(query: &str, found: &Found, names: &Snapshot) -> Shown {
     let rows: Vec<_> = found
         .hits
         .iter()
-        .map(|hit| shown.row(&hit.path, hit.is_dir, "", &roots))
+        .map(|hit| {
+            let mut row = shown.row(&hit.path, hit.is_dir, "", &roots);
+            row["l"] = hit.is_link.into();
+            row
+        })
         .collect();
     shown.json = serde_json::json!({
         "query": query, "rows": rows, "total": found.total,

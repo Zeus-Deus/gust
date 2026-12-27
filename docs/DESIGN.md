@@ -3181,7 +3181,9 @@ a later window error. A normal exit without a result file returns code 1.
   file is shown in its folder, never opened. Ctrl+Return or the row's button
   answers with it when it is what the dialog asked for, and otherwise goes
   there. A result that was not on screen when the key was pressed is not an
-  answer: the user presses again.
+  answer: the user presses again. While names are still being read, the
+  highlight stays on its row even when better ones arrive above it. Links are
+  offered in every dialog and looked at when chosen, on the worker.
 - **Replacing a file is asked about.** `save` and `save-many` check their
   targets on a worker (`chooser_check`, the UI thread never stats), and any
   existing target opens a confirmation with Cancel as the focused default. A
