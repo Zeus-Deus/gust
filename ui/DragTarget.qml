@@ -32,12 +32,15 @@ DropArea {
         return area.sourceModel(d) ? d.source.transferMode : 0
     }
     function read(d) {
-        area.uris = d.hasUrls ? d.urls.map(u => u.toString()).join("\r\n") + "\r\n"
-                              : (d.getDataAsString("text/uri-list") || "")
+        area.uris = d.urls.length > 0 ? d.urls.map(u => u.toString()).join("\r\n") + "\r\n"
+                                      : (d.getDataAsString("text/uri-list") || "")
         const mark = d.formats.indexOf("application/x-gust-drag") >= 0
                      ? (d.getDataAsString("application/x-gust-drag") || "") : ""
         area.fromGust = mark.indexOf("gust\n") === 0
-        area.mode = area.fromGust ? (parseInt(mark.split("\n")[1]) || 0) : 0
+        const lines = mark.split("\n")
+        area.mode = area.fromGust ? (parseInt(lines[1]) || 0) : 0
+        // Gust's own drag names its files itself (Pane.maybeHandOff).
+        if (area.fromGust && lines.length > 2) area.uris = lines.slice(2).join("\n")
     }
     onEntered: (d) => {
         if (area.path === "") { d.accepted = false; return }
@@ -65,7 +68,9 @@ DropArea {
         }
         if (!area.receiver) return
         area.read(d)
-        area.landed(area.receiver, area.receiver.uri_drop(-1, area.path, area.uris, area.mode, area.fromGust))
+        area.landed(area.receiver, area.uris.trim() === ""
+                    ? qsTr("The other app's files did not arrive. Copy and paste them instead.")
+                    : area.receiver.uri_drop(-1, area.path, area.uris, area.mode, area.fromGust))
     }
 
     Rectangle {

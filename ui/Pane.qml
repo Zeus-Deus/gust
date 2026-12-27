@@ -473,8 +473,10 @@ Item {
             "text/plain": m.text,
             "x-special/gnome-copied-files": m.gnome,
             // Marks the drag as Gust's own for another Gust window:
-            // "gust\n<mode>". Other applications ignore the type.
-            "application/x-gust-drag": "gust\n" + mode
+            // "gust\n<mode>\n<uris>". Other applications ignore the type.
+            // It carries the files itself: Qt fetches a uri list through the
+            // desktop's documents portal, and gets none where that is off.
+            "application/x-gust-drag": "gust\n" + mode + "\n" + m.uris
         }
         // Offer Move only when the user asked for it (Shift); otherwise a
         // drop in another application is a copy and the original stays.
@@ -545,12 +547,14 @@ Item {
         property bool fromGust: false
         property int mode: 0
         function read(d) {
-            inbound.uris = d.hasUrls ? d.urls.map(u => u.toString()).join("\r\n") + "\r\n"
-                                     : (d.getDataAsString("text/uri-list") || "")
+            inbound.uris = d.urls.length > 0 ? d.urls.map(u => u.toString()).join("\r\n") + "\r\n"
+                                             : (d.getDataAsString("text/uri-list") || "")
             const mark = d.formats.indexOf("application/x-gust-drag") >= 0
                          ? (d.getDataAsString("application/x-gust-drag") || "") : ""
             inbound.fromGust = mark.indexOf("gust\n") === 0
-            inbound.mode = inbound.fromGust ? (parseInt(mark.split("\n")[1]) || 0) : 0
+            const lines = mark.split("\n")
+            inbound.mode = inbound.fromGust ? (parseInt(lines[1]) || 0) : 0
+            if (inbound.fromGust && lines.length > 2) inbound.uris = lines.slice(2).join("\n")
         }
         onEntered: (drag) => {
             drag.accept(Qt.CopyAction)
@@ -597,7 +601,10 @@ Item {
             // The receiver does the move itself (journaled, undoable); the
             // source never deletes anything because of a drop.
             drop.accept(Qt.CopyAction)
-            const err = pane.model.uri_drop(row, "", inbound.uris, inbound.mode, inbound.fromGust)
+            // Another Qt or GTK app may offer its files only through the
+            // documents portal, which Omarchy keeps off: nothing arrives.
+            const err = inbound.uris.trim() === "" ? qsTr("The other app's files did not arrive. Copy and paste them instead.")
+                      : pane.model.uri_drop(row, "", inbound.uris, inbound.mode, inbound.fromGust)
             if (err !== "") pane.dropFailed(pane.model, err)
             else pane.dropDone(pane.model)
         }

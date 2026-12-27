@@ -702,8 +702,11 @@ undo as any other — never a shortcut around them.
   window is planned by the same rule as one inside a window: Move on the
   same drive, Copy onto another, Ctrl copies, Shift moves; the target names
   the operation and rings the folder while it is held. Gust recognises its
-  own drags by a private MIME type built in Rust; drags from other
-  applications still copy. Each network share is its own drive, so a drop
+  own drags by a private MIME type, which also names the files: Qt 6.12
+  fetches a uri list through the desktop's documents portal and gets nothing
+  where that is off, as on Omarchy. A drag from another application that
+  arrives empty for that reason says so. Drags from other applications
+  still copy. Each network share is its own drive, so a drop
   between two servers copies.
 - **The clipboard is shared through the system clipboard.** Paste reads it
   first; Gust's own record of a cut is used only while the system clipboard
