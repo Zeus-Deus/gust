@@ -2,8 +2,10 @@
 Tokens.qml and Icons.qml. Only the Rust object that reads the desktop's theme
 is a stand-in, so a token a component starts using is there for its test too.
 """
+import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 # What the stand-in says. Whole numbers, so a test can count pixels.
@@ -40,10 +42,28 @@ def theme(colors=None, light=False):
     }}"""
 
 
+def qt_version():
+    """The Qt these tests run on, as (6, 4); (99, 0) when nothing says."""
+    for tool in (os.environ.get("QMAKE"), "qmake6", "qmake"):
+        try:
+            said = subprocess.run([tool, "-query", "QT_VERSION"], capture_output=True, text=True, check=True)
+            return tuple(int(n) for n in said.stdout.split(".")[:2])
+        except (TypeError, OSError, ValueError, subprocess.CalledProcessError):
+            continue
+    return (99, 0)
+
+
+def for_qt(text, version):
+    """Gust needs Qt 6.11, but CI runs these tests on Ubuntu's 6.4 as well,
+    which cannot say how a Shape smooths its edges."""
+    return text if version >= (6, 6) else re.sub(r"\n *preferredRendererType: [^\n]*", "", text)
+
+
 def install(module, source, colors=None, light=False, leave_out=("Main.qml",)):
     """Write the module into `module` from the checkout at `source`."""
     module, ui = Path(module), Path(source) / "ui"
     module.mkdir(parents=True, exist_ok=True)
+    version = qt_version()
     tokens = (ui / "Tokens.qml").read_text().replace("import com.gust.app\n", "")
     start = tokens.index("    property ThemeTokens tokens: ThemeTokens {")
     end = tokens.index("\n    }", start) + len("\n    }")
@@ -53,7 +73,7 @@ def install(module, source, colors=None, light=False, leave_out=("Main.qml",)):
         if path.name in leave_out:
             continue
         if path.name != "Tokens.qml":
-            shutil.copyfile(path, module / path.name)
+            (module / path.name).write_text(for_qt(path.read_text(), version))
         single = re.match(r"\s*pragma Singleton", path.read_text())
         types.append(f"{'singleton ' if single else ''}{path.stem} 1.0 {path.name}")
     (module / "icons").mkdir(exist_ok=True)

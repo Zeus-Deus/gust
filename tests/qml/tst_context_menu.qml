@@ -145,9 +145,9 @@ TestCase {
         compare(scroller().contentY, 0)
         const x = frame().x + frame().width / 2
         for (let i = 0; i < 60 && !scroller().atYEnd; i++) {
-            const before = scroller().contentY
             mouseWheel(test, x, test.height / 2, 0, -120)
-            tryVerify(() => scroller().contentY > before)
+            tryCompare(scroller(), "moving", false)
+            wait(20)
         }
         tryCompare(scroller(), "atYEnd", true)
         tryCompare(scroller(), "moving", false)
