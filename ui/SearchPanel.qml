@@ -52,6 +52,11 @@ Item {
         input.forceActiveFocus()
         input.selectAll()
     }
+    /// Carry a word over from another box.
+    function type(text) {
+        input.text = text
+        root.model.everywhere_query(text)
+    }
     function hide() {
         if (!root.open) return
         root.open = false
@@ -117,50 +122,49 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: Tokens.withAlpha(Tokens.background, 0.72)
+        color: Tokens.scrim
         MouseArea { anchors.fill: parent; onClicked: root.hide(); onWheel: (wheel) => wheel.accepted = true }
     }
 
     Rectangle {
         id: card
-        readonly property real sideRoom: Math.min(Tokens.spaceXl * 4, parent.width * 0.06)
         anchors.horizontalCenter: parent.horizontalCenter
-        y: Math.round(parent.height * 0.08)
-        width: Math.min(parent.width - sideRoom, Math.round(740 * Tokens.spacingScale))
-        height: Math.min(parent.height - y * 2, head.height + body.wanted + foot.height)
-        color: Tokens.backgroundDark
+        // Its top stays put while results come and go under it.
+        y: Math.round(Math.max(parent.height * 0.05, (parent.height - tallest) / 2))
+        readonly property real tallest: Math.min(parent.height * 0.9, head.height + title.height + Tokens.px(63) * 7 + Tokens.px(8))
+        width: Math.min(parent.width * 0.92, Tokens.px(710))
+        height: Math.min(tallest, head.height + title.height + body.wanted)
+        color: Tokens.background
         radius: Tokens.radius
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.outline
+        border.width: Tokens.borderWidth
+        border.color: Tokens.line
         clip: true
         MouseArea { anchors.fill: parent }
 
         Item {
             id: head
             width: parent.width
-            height: Math.round(Tokens.controlHeight * 1.9)
+            height: Tokens.px(70)
 
             Glyph {
                 id: lens
-                x: Tokens.spaceXl
+                x: Tokens.px(21)
                 anchors.verticalCenter: parent.verticalCenter
-                visible: drawn
                 name: "search"
-                size: Tokens.fontHeading
-                color: Tokens.accent
+                size: Tokens.px(22)
             }
             TextInput {
                 id: input
                 objectName: "everywhereInput"
                 anchors.left: lens.right
-                anchors.leftMargin: Tokens.spaceLg
+                anchors.leftMargin: Tokens.px(14)
                 anchors.right: scope.left
                 anchors.rightMargin: Tokens.spaceLg
                 anchors.verticalCenter: parent.verticalCenter
                 clip: true
-                color: Tokens.foregroundBright
+                color: Tokens.foreground
                 font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontHeading
+                font.pixelSize: Math.round((Tokens.fontTitle + Tokens.fontHeading) / 2)
                 selectByMouse: true
                 selectionColor: Tokens.accent
                 selectedTextColor: Tokens.background
@@ -202,43 +206,82 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Tokens.spaceXs
                 BarButton {
-                    showLabel: card.width > Tokens.fontBody * 38
-                    visible: showLabel
-                    icon: "search"
-                    label: qsTr("Everywhere")
-                    active: true
-                    onClicked: input.forceActiveFocus()
+                    objectName: "everywhereHere"
+                    showLabel: card.width > Tokens.px(520)
+                    icon: "folder"
+                    iconSize: Tokens.px(17)
+                    label: qsTr("Search only this folder")
+                    caption: qsTr("This folder")
+                    keys: "Ctrl+F"
+                    ink: Tokens.foregroundDim
+                    onClicked: root.searchHere()
                 }
                 BarButton {
-                    objectName: "everywhereHere"
-                    showLabel: card.width > Tokens.fontBody * 26
-                    icon: "folder"
-                    label: qsTr("This folder")
-                    keys: "Ctrl+F"
-                    onClicked: root.searchHere()
+                    objectName: "everywhereClose"
+                    icon: "close"
+                    label: qsTr("Close")
+                    keys: "Esc"
+                    onClicked: root.hide()
                 }
             }
             Rectangle {
                 anchors.bottom: parent.bottom
                 width: parent.width
-                height: Tokens.borderWidth
-                color: Tokens.line
+                height: Tokens.borderWidth * (input.activeFocus ? 2 : 1)
+                color: input.activeFocus ? Tokens.accent : Tokens.line
+            }
+        }
+
+        Item {
+            id: title
+            anchors.top: head.bottom
+            width: parent.width
+            height: Math.max(Tokens.px(45), status.implicitHeight + Tokens.px(26))
+            Text {
+                id: status
+                objectName: "everywhereStatus"
+                textFormat: Text.PlainText
+                x: Tokens.px(20)
+                width: parent.width - x * 2
+                anchors.verticalCenter: parent.verticalCenter
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                readonly property int total: root.answer.total || 0
+                text: {
+                    if (root.error !== "") return root.error
+                    if (root.nowhere) return ""
+                    if (root.query === "") return root.rows.length > 0 ? qsTr("Suggested locations and files") : ""
+                    if (root.answer.query === "") return qsTr("Searching…")
+                    const n = Number(total).toLocaleString(Qt.locale(), "f", 0)
+                    const found = total === 1 ? qsTr("1 match across all locations")
+                                : total > root.rows.length ? qsTr("Best %1 of %2 matches across all locations").arg(root.rows.length).arg(n)
+                                : qsTr("%1 matches across all locations").arg(n)
+                    if (root.answer.reading) return qsTr("%1 · still looking…").arg(found)
+                    if (root.answer.limited) return qsTr("%1 · too many files to search them all").arg(found)
+                    return found
+                }
+                color: root.error !== "" ? Tokens.danger : Tokens.foregroundDim
+                font.family: Tokens.fontFamily
+                font.pixelSize: Tokens.fontSmall
             }
         }
 
         Item {
             id: body
-            anchors.top: head.bottom
-            anchors.bottom: foot.top
+            anchors.top: title.bottom
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Tokens.borderWidth
             width: parent.width
-            readonly property real wanted: root.rows.length > 0 ? list.contentHeight + Tokens.spaceSm * 2
-                                                               : Math.round(Tokens.rowHeight * 6)
+            readonly property real wanted: root.rows.length > 0 ? list.contentHeight + Tokens.borderWidth
+                                                               : Tokens.px(240)
 
             ListView {
                 id: list
                 objectName: "everywhereList"
                 anchors.fill: parent
-                anchors.margins: Tokens.spaceSm
+                anchors.leftMargin: Tokens.borderWidth
+                anchors.rightMargin: Tokens.borderWidth
                 visible: root.rows.length > 0
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
@@ -247,7 +290,7 @@ Item {
                 // Counted, not listed, so an answer of the same length reuses
                 // the rows on screen instead of building them again.
                 model: root.rows.length
-                readonly property real rowSize: Math.round(Tokens.rowHeight * 1.6)
+                readonly property real rowSize: Tokens.px(63)
                 readonly property int page: Math.max(1, Math.floor(height / rowSize) - 1)
                 WheelScroll { view: list }
 
@@ -256,36 +299,22 @@ Item {
                     required property int index
                     readonly property var hit: root.rows[index] || ({ name: "", where: "", look: "", token: "", d: false, group: "" })
                     readonly property bool isCurrent: index === root.current
-                    /// The first of its kind, before anything is typed.
-                    readonly property string heading: {
-                        const before = root.rows[index - 1]
-                        if (!hit.group || (before && before.group === hit.group)) return ""
-                        return hit.group === "pinned" ? qsTr("Pinned folders") : qsTr("Recent files")
-                    }
                     width: list.width
-                    height: list.rowSize + (heading !== "" ? headingText.height : 0)
+                    height: list.rowSize
 
-                    Text {
-                        id: headingText
-                        textFormat: Text.PlainText
-                        visible: row.heading !== ""
-                        height: Math.round(Tokens.rowHeight * 1.1)
-                        x: Tokens.rowPaddingX
-                        verticalAlignment: Text.AlignVCenter
-                        text: row.heading
-                        color: Tokens.foregroundDim
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontSmall
-                        font.weight: Font.DemiBold
-                    }
                     Rectangle {
                         anchors.bottom: parent.bottom
                         width: parent.width
                         height: list.rowSize
                         radius: Tokens.radius
-                        color: row.isCurrent ? Tokens.withAlpha(Tokens.accent, 0.16)
-                             : rowHover.hovered ? Tokens.withAlpha(Tokens.foreground, 0.05) : "transparent"
+                        color: row.isCurrent ? Tokens.pick : rowHover.hovered ? Tokens.hover : "transparent"
 
+                        Rectangle {
+                            visible: row.isCurrent
+                            width: Tokens.borderWidth * 3
+                            height: parent.height
+                            color: Tokens.accent
+                        }
                         HoverHandler { id: rowHover }
                         MouseArea {
                             anchors.fill: parent
@@ -294,14 +323,14 @@ Item {
                         }
                         Item {
                             id: art
-                            x: Tokens.rowPaddingX
+                            x: Tokens.px(19)
                             anchors.verticalCenter: parent.verticalCenter
-                            width: Math.round(Tokens.rowHeight * 1.2)
-                            height: Math.round(Tokens.rowHeight * 1.1)
+                            width: Tokens.px(44)
+                            height: Tokens.px(36)
                             clip: thumb.visible
                             FileIcon {
                                 anchors.centerIn: parent
-                                size: parent.height
+                                size: Tokens.px(row.hit.d ? 39 : 34)
                                 visible: !thumb.visible
                                 look: Tokens.iconLook(row.hit.look)
                                 open: row.isCurrent
@@ -316,7 +345,8 @@ Item {
                         }
                         Column {
                             anchors.left: art.right
-                            anchors.leftMargin: Tokens.spaceLg
+                            anchors.leftMargin: Tokens.px(14)
+                            spacing: Tokens.px(3)
                             anchors.right: showButton.visible ? showButton.left : parent.right
                             anchors.rightMargin: Tokens.spaceLg
                             anchors.verticalCenter: parent.verticalCenter
@@ -325,29 +355,31 @@ Item {
                                 textFormat: Text.PlainText
                                 width: parent.width
                                 text: row.hit.name
-                                color: Tokens.foregroundBright
+                                color: Tokens.foreground
                                 font.family: Tokens.fontFamily
                                 font.pixelSize: Tokens.fontBody
+                                font.weight: Font.Medium
                                 elide: Text.ElideMiddle
                             }
                             Text {
                                 textFormat: Text.PlainText
                                 width: parent.width
-                                text: row.hit.where
-                                color: Tokens.foregroundDim
+                                text: { return row.hit.where.split("/").join(" / ").replace(/^ . /, "/") }
+                                color: row.isCurrent ? Tokens.foreground : Tokens.foregroundDim
                                 font.family: Tokens.fontFamily
-                                font.pixelSize: Tokens.fontSmall
+                                font.pixelSize: Tokens.fontCaption
                                 elide: Text.ElideMiddle
                             }
                         }
                         BarButton {
                             id: showButton
-                            visible: (row.isCurrent || rowHover.hovered) && list.width > Tokens.fontBody * 30
+                            visible: list.width > Tokens.px(460)
                             anchors.right: parent.right
-                            anchors.rightMargin: Tokens.spaceSm
+                            anchors.rightMargin: Tokens.px(9)
                             anchors.verticalCenter: parent.verticalCenter
                             showLabel: true
-                            icon: "folder"
+                            icon: "open"
+                            iconSize: Tokens.px(15)
                             label: qsTr("Show in folder")
                             keys: "Ctrl+Enter"
                             onClicked: { root.current = row.index; root.go(true) }
@@ -367,7 +399,13 @@ Item {
                 visible: root.rows.length === 0 && (root.nowhere || (root.settled && !root.answer.reading))
                 anchors.centerIn: parent
                 width: parent.width - Tokens.spaceXl * 2
-                spacing: Tokens.spaceMd
+                spacing: Tokens.px(10)
+                Glyph {
+                    width: parent.width
+                    name: "search"
+                    size: Tokens.px(42)
+                    color: Tokens.foregroundDim
+                }
                 Text {
                     objectName: "everywhereEmptyTitle"
                     textFormat: Text.PlainText
@@ -375,9 +413,10 @@ Item {
                     horizontalAlignment: Text.AlignHCenter
                     text: root.nowhere ? qsTr("Your Home folder is on another computer")
                         : root.query === "" ? qsTr("Type part of a name") : qsTr("No matches")
-                    color: Tokens.foregroundBright
+                    color: Tokens.foreground
                     font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontSubtitle
+                    font.pixelSize: Tokens.fontTitle
+                    font.weight: Font.DemiBold
                 }
                 Text {
                     textFormat: Text.PlainText
@@ -391,55 +430,6 @@ Item {
                     font.family: Tokens.fontFamily
                     font.pixelSize: Tokens.fontSmall
                 }
-            }
-        }
-
-        Item {
-            id: foot
-            anchors.bottom: parent.bottom
-            width: parent.width
-            height: Math.max(Tokens.controlHeight, status.implicitHeight + Tokens.spaceLg)
-            Rectangle { width: parent.width; height: Tokens.borderWidth; color: Tokens.line }
-            Text {
-                id: status
-                objectName: "everywhereStatus"
-                textFormat: Text.PlainText
-                anchors.left: parent.left
-                anchors.leftMargin: Tokens.rowPaddingX
-                anchors.right: keys.visible ? keys.left : parent.right
-                anchors.rightMargin: Tokens.spaceLg
-                anchors.verticalCenter: parent.verticalCenter
-                wrapMode: Text.Wrap
-                maximumLineCount: 2
-                elide: Text.ElideRight
-                readonly property int total: root.answer.total || 0
-                text: {
-                    if (root.error !== "") return root.error
-                    if (root.nowhere || root.query === "") return ""
-                    if (root.answer.query === "") return qsTr("Searching…")
-                    const n = Number(total).toLocaleString(Qt.locale(), "f", 0)
-                    const found = total === 1 ? qsTr("1 match")
-                                : total > root.rows.length ? qsTr("Best %1 of %2 matches").arg(root.rows.length).arg(n)
-                                : qsTr("%1 matches").arg(n)
-                    if (root.answer.reading) return qsTr("%1 · still looking…").arg(found)
-                    if (root.answer.limited) return qsTr("%1 · too many files to search them all").arg(found)
-                    return found
-                }
-                color: root.error !== "" ? Tokens.danger : Tokens.foregroundDim
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSmall
-            }
-            Text {
-                id: keys
-                textFormat: Text.PlainText
-                visible: card.width > Tokens.fontBody * 38
-                anchors.right: parent.right
-                anchors.rightMargin: Tokens.rowPaddingX
-                anchors.verticalCenter: parent.verticalCenter
-                text: qsTr("Enter opens · Ctrl+Enter shows it in its folder · Esc closes")
-                color: Tokens.foregroundDim
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSmall
             }
         }
     }

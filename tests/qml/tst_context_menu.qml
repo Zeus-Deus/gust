@@ -85,7 +85,7 @@ TestCase {
     }
 
     function openTallMenu() {
-        test.height = 700
+        test.height = 900
         menu.popup(10, test.height - 20, entries(19))
         compare(frame().height, frame().fullHeight)
         verify(!scroller().interactive)
@@ -106,7 +106,7 @@ TestCase {
         shrinkOpenMenu()
         tryVerify(() => span(last)[1] <= frame().height)
         compare(menu.current, last)
-        for (const height of [450, 700]) {
+        for (const height of [450, 900]) {
             test.height = height
             tryVerify(() => scroller().contentY <= Math.max(0, scroller().contentHeight - scroller().height))
             verify(span(last)[0] >= 0 && span(last)[1] <= frame().height)
@@ -123,7 +123,7 @@ TestCase {
     }
 
     function test_parked_pointer_preserves_selection_when_the_menu_moves() {
-        test.height = 700
+        test.height = 900
         menu.popup(10, 120, entries(19))
         waitForRendering(menu)
         const first = menu.itemPoints()["Entry 0"]
@@ -144,7 +144,7 @@ TestCase {
         shrinkOpenMenu()
         compare(scroller().contentY, 0)
         const x = frame().x + frame().width / 2
-        for (let i = 0; i < 12 && !scroller().atYEnd; i++) {
+        for (let i = 0; i < 60 && !scroller().atYEnd; i++) {
             const before = scroller().contentY
             mouseWheel(test, x, test.height / 2, 0, -120)
             tryVerify(() => scroller().contentY > before)

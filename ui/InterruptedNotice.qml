@@ -22,31 +22,34 @@ Rectangle {
     signal openDestination(string path)
     signal dismiss()
 
-    height: shown ? col.implicitHeight + Tokens.spaceLg * 2 : 0
+    height: shown ? col.implicitHeight + Tokens.px(14) * 2 : 0
     visible: height > 0
     clip: true
-    color: Tokens.menuBackground
-    border.color: Tokens.warn
-    border.width: Tokens.borderWidth
+    color: Tokens.backgroundDark
+    Rectangle {
+        width: parent.width
+        height: Tokens.borderWidth * 2
+        color: Tokens.warn
+    }
 
     Column {
         id: col
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        anchors.leftMargin: Tokens.rowPaddingX
-        anchors.rightMargin: Tokens.rowPaddingX
-        spacing: Tokens.spaceSm
+        anchors.leftMargin: Tokens.px(22)
+        anchors.rightMargin: Tokens.px(22)
+        spacing: Tokens.px(6)
 
         Text {
             textFormat: Text.PlainText
             text: root.items.length === 1
                   ? qsTr("Gust closed during an operation")
                   : qsTr("Gust closed during %1 operations").arg(root.items.length)
-            color: Tokens.warn
+            color: Tokens.foreground
             font.family: Tokens.fontFamily
-            font.pixelSize: Tokens.fontBody
-            font.bold: true
+            font.pixelSize: Tokens.fontSubtitle
+            font.weight: Font.DemiBold
         }
 
         Repeater {
@@ -69,37 +72,16 @@ Rectangle {
                     font.pixelSize: Tokens.fontSmall
                 }
 
-                Rectangle {
+                // The primary action: checking what arrived is the one
+                // thing to do next, so it is the one that stands out.
+                PushButton {
                     id: openBtn
                     visible: modelData.dest !== ""
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    width: openLabel.implicitWidth + Tokens.spaceLg * 2
-                    height: Tokens.controlHeight - Tokens.spaceSm
-                    // The primary action: checking what arrived is the one
-                    // thing to do next, so it is the one that stands out.
-                    color: Tokens.withAlpha(Tokens.accent, openArea.containsMouse ? 0.30 : 0.18)
-                    border.color: Tokens.accent
-                    border.width: Math.max(1, Tokens.borderWidth)
-                    Text {
-                        textFormat: Text.PlainText
-                        id: openLabel
-                        anchors.centerIn: parent
-                        text: qsTr("Open destination")
-                        color: Tokens.foregroundBright
-                        font.bold: true
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontSmall
-                    }
-                    MouseArea {
-                        id: openArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.openDestination(modelData.dest)
-                    }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("Open destination")
+                    raised: true
+                    label: qsTr("Open destination")
+                    onClicked: root.openDestination(modelData.dest)
                 }
             }
         }
@@ -123,34 +105,12 @@ Rectangle {
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontSmall
             }
-            Rectangle {
+            PushButton {
                 id: dismissButton
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                width: dismissLabel.implicitWidth + Tokens.spaceLg * 2
-                height: Tokens.controlHeight - Tokens.spaceSm
-                // Secondary: no outline until hovered.
-                color: dismissArea.containsMouse ? Tokens.selectedBackground : "transparent"
-                border.color: dismissArea.containsMouse ? Tokens.border : "transparent"
-                border.width: Tokens.borderWidth
-                Text {
-                    textFormat: Text.PlainText
-                    id: dismissLabel
-                    anchors.centerIn: parent
-                    text: qsTr("Dismiss")
-                    color: Tokens.foreground
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontSmall
-                }
-                MouseArea {
-                    id: dismissArea
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.dismiss()
-                }
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Dismiss")
+                label: qsTr("Dismiss")
+                onClicked: root.dismiss()
             }
         }
     }

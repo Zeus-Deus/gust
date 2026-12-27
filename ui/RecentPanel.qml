@@ -29,7 +29,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: Tokens.withAlpha(Tokens.background, 0.82)
+        color: Tokens.scrim
         MouseArea { anchors.fill: parent; onClicked: root.hide() }
     }
 
@@ -46,169 +46,83 @@ Item {
         }
     }
 
-    Rectangle {
+    Sheet {
         anchors.centerIn: parent
-        width: Math.min(parent.width - Tokens.spaceXl * 4, Math.round(Tokens.rowHeight * 30))
-        height: Math.min(parent.height - Tokens.spaceXl * 4, Math.round(Tokens.rowHeight * 22))
-        color: Tokens.backgroundDark
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.outline
-        MouseArea { anchors.fill: parent }
+        width: Math.min(parent.width * 0.94, Tokens.px(860))
+        height: Math.min(parent.height * 0.9, headHeight + head.height
+                         + Math.max(Tokens.px(260), root.items.length * list.rowSize) + Tokens.borderWidth)
+        title: qsTr("Recent files")
+        closeName: "recentClose"
+        onDismissed: root.hide()
 
-        // A visible way out: Escape and a click outside were the only ones.
-        BarButton {
-            objectName: "recentClose"
-            anchors.top: parent.top
-            anchors.right: parent.right
-            anchors.margins: Tokens.spaceSm
-            z: 1
-            icon: "close"
-            label: qsTr("Close")
-            keys: "Esc"
-            onClicked: root.hide()
-        }
-
-        Column {
+        Text {
             id: head
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: Tokens.spaceXl
-            spacing: Tokens.spaceSm
-            Text {
-                textFormat: Text.PlainText
-                text: qsTr("Recent files")
-                color: Tokens.foregroundBright
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSubtitle
-            }
-            Text {
-                textFormat: Text.PlainText
-                text: root.items.length === 0 ? qsTr("No recent files yet")
-                      : root.items.length === 1 ? qsTr("1 item") : qsTr("%1 items").arg(root.items.length)
-                color: Tokens.foregroundDim
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSmall
-            }
-            Text {
-                textFormat: Text.PlainText
-                visible: root.error !== ""
-                width: parent.width
-                text: root.error
-                color: Tokens.danger
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSmall
-                wrapMode: Text.Wrap
-            }
+            textFormat: Text.PlainText
+            x: Tokens.px(20)
+            width: parent.width - x * 2
+            height: Math.max(Tokens.px(45), implicitHeight)
+            topPadding: root.error !== "" ? Tokens.px(8) : 0
+            verticalAlignment: Text.AlignVCenter
+            text: root.error !== "" ? root.error
+                  : root.items.length === 0 ? "" : root.items.length === 1 ? qsTr("1 item") : qsTr("%1 items").arg(root.items.length)
+            color: root.error !== "" ? Tokens.danger : Tokens.foregroundDim
+            font.family: Tokens.fontFamily
+            font.pixelSize: Tokens.fontSmall
+            wrapMode: Text.Wrap
         }
 
         ListView {
             id: list
+            readonly property real rowSize: Tokens.px(63)
             WheelScroll { view: list }
             objectName: "recentList"
-            anchors.top: head.bottom
-            anchors.topMargin: Tokens.spaceLg
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: foot.top
-            anchors.margins: Tokens.spaceSm
+            x: Tokens.borderWidth
+            y: head.height
+            width: parent.width - x * 2
+            height: Math.max(0, parent.height - y)
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             model: root.items
             currentIndex: root.current
-            delegate: Rectangle {
+            highlightMoveDuration: 0
+            delegate: SheetRow {
                 id: row
                 required property var modelData
                 required property int index
                 width: list.width
-                height: Tokens.rowHeight * 1.7
-                color: index === root.current
-                       ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.14))
-                       : rowMouse.containsMouse ? Tokens.withAlpha(Tokens.foreground, 0.05) : "transparent"
-                MouseArea {
-                    id: rowMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: root.current = row.index
-                }
-                Column {
-                    anchors.left: parent.left
-                    anchors.leftMargin: Tokens.rowPaddingX
-                    anchors.right: buttons.left
-                    anchors.rightMargin: Tokens.spaceLg
-                    anchors.verticalCenter: parent.verticalCenter
-                    Text {
-                        textFormat: Text.PlainText
-                        width: parent.width
-                        text: row.modelData.name
-                        color: row.modelData.exists ? Tokens.foreground : Tokens.foregroundDim
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                        elide: Text.ElideMiddle
-                    }
-                    Text {
-                        textFormat: Text.PlainText
-                        width: parent.width
-                        text: (row.modelData.exists ? "" : qsTr("gone · ")) + qsTr("%1 · %2").arg(row.modelData.folder).arg(row.modelData.when)
-                        color: Tokens.foregroundDim
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontCaption
-                        elide: Text.ElideLeft
-                    }
-                }
-                Row {
-                    id: buttons
-                    anchors.right: parent.right
-                    anchors.rightMargin: Tokens.spaceLg
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Tokens.spaceSm
-                    Repeater {
-                        model: row.modelData.exists ? [["open", qsTr("Open")], ["show", qsTr("Show in folder")]] : []
-                        delegate: Rectangle {
-                            required property var modelData
-                            width: bl.implicitWidth + Tokens.spaceLg * 2
-                            height: Tokens.controlHeight - Tokens.spaceSm
-                            color: bm.containsMouse ? Tokens.withAlpha(Tokens.accent, 0.25) : "transparent"
-                            border.color: modelData[0] === "open" ? Tokens.accent : Tokens.outline
-                            border.width: Tokens.borderWidth
-                            Text {
-                                textFormat: Text.PlainText
-                                id: bl
-                                anchors.centerIn: parent
-                                text: modelData[1]
-                                color: Tokens.foreground
-                                font.family: Tokens.fontFamily
-                                font.pixelSize: Tokens.fontSmall
-                            }
-                            MouseArea {
-                                id: bm
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    root.current = row.index
-                                    if (modelData[0] === "open") root.openRequested(row.modelData.path)
-                                    else root.revealRequested(row.modelData.path)
-                                }
-                            }
-                            Accessible.role: Accessible.Button
-                            Accessible.name: modelData[1] + " " + row.modelData.name
-                        }
-                    }
+                height: list.rowSize
+                current: index === root.current
+                faded: !modelData.exists
+                look: "f:" + modelData.name.toLowerCase()
+                title: modelData.name
+                detail: (modelData.exists ? "" : qsTr("gone · ")) + qsTr("%1 · %2").arg(modelData.folder).arg(modelData.when)
+                onChosen: root.current = index
+                onActivated: if (modelData.exists) root.openRequested(modelData.path)
+                BarButton {
+                    visible: row.modelData.exists
+                    showLabel: list.width > Tokens.px(460)
+                    icon: "open"
+                    iconSize: Tokens.px(15)
+                    label: qsTr("Show in folder")
+                    onClicked: { root.current = row.index; root.revealRequested(row.modelData.path) }
+                    Accessible.name: label + " " + row.modelData.name
                 }
             }
         }
-
-        Text {
-            textFormat: Text.PlainText
-            id: foot
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.margins: Tokens.spaceXl
-            text: qsTr("Enter opens · Escape closes")
-            color: Tokens.foregroundDim
-            font.family: Tokens.fontFamily
-            font.pixelSize: Tokens.fontCaption
+        ScrollIndicator { target: list }
+        Column {
+            visible: root.items.length === 0
+            anchors.centerIn: list
+            spacing: Tokens.px(14)
+            Glyph { anchors.horizontalCenter: parent.horizontalCenter; name: "recent"; size: Tokens.px(42); color: Tokens.foregroundDim }
+            Text {
+                textFormat: Text.PlainText
+                text: qsTr("No recent files yet")
+                color: Tokens.foreground
+                font.family: Tokens.fontFamily
+                font.pixelSize: Tokens.fontTitle
+                font.weight: Font.DemiBold
+            }
         }
     }
 

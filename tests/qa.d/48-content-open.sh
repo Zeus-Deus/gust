@@ -45,12 +45,13 @@ done
 # left looking like a successful open.
 printf 'content fixture\n' > "$d48/orphan.nohandler"
 wait_for "'orphan.nohandler' in d['rowPoints']" "True" 20 >/dev/null
-# The status text is right-aligned in the bottom strip.
+# The message's own button, Dismiss or Next.
 click_open_alert() {
-  local x y w h row_height
+  local x y w h bx by
+  wait_for "d['toastPoint'] is not None" "True" 10 || { bad "the message has no button"; return 1; }
   read -r x y w h <<<"$(win_geo)"
-  row_height="$(state "d['rowHeight']")"
-  mouse click $((x + w - row_height)) $((y + h - row_height / 2))
+  read -r bx by <<<"$(state "' '.join(map(str, d['toastPoint']))")"
+  mouse click $((x + bx)) $((y + by))
 }
 if [[ "$MOUSE_OK" -eq 1 ]]; then
   read -r wx wy _ _ <<<"$(win_geo)"
@@ -93,6 +94,8 @@ registry="$d48/.desktop"
 mkdir -p "$registry"/{admin,user,data/applications,system,bin}
 ln -s /usr/share/mime "$registry/system/mime"
 ln -s "$(command -v gio)" "$registry/bin/gio"
+# Without these Gust rightly says that previews are off, over what is tested.
+for tool in bwrap prlimit; do ln -s "$(command -v "$tool")" "$registry/bin/$tool"; done
 cat > "$registry/admin/mimeapps.list" <<'ASSOCIATIONS'
 [Added Associations]
 text/plain=qa-editor.desktop;
@@ -115,7 +118,6 @@ ElementTree(doc).write(argv[2])
 PYTHON
 registry_env=("XDG_CONFIG_HOME=$registry/user" "XDG_CONFIG_DIRS=$registry/admin"
               "XDG_DATA_HOME=$registry/data" "XDG_DATA_DIRS=$registry/system")
-printf -v open_env '%q ' "${registry_env[@]}"
 # Ask the real desktop resolver to verify the fixture before exercising Gust.
 mime_report="$(env "${registry_env[@]}" LC_ALL=C gio mime text/x-diff)"
 if [[ "${mime_report%%$'\n'*}" == *"qa-editor.desktop" ]]; then
@@ -123,7 +125,8 @@ if [[ "${mime_report%%$'\n'*}" == *"qa-editor.desktop" ]]; then
 else
   bad "the isolated desktop did not resolve the patch editor: $mime_report"
 fi
-stop_gust; QA_ENV="$open_env" start_gust "$d48"
+qa_launch_env=("${registry_env[@]}")
+stop_gust; start_gust "$d48"
 key Escape; typ "fix.patch"
 expect "cursor on fix.patch" "d['model']['cursor_name']" "fix.patch"
 key Return
@@ -161,8 +164,8 @@ expect_contains "mixed selection counts submitted requests" "d['hintStatus']" 'S
 
 # Give only Gust a PATH containing real gio and no xdg-open. The valid editor's
 # missing working directory makes GIO return 2 during launch.
-printf -v gio_path 'PATH=%q' "$registry/bin"
-stop_gust; QA_ENV="$open_env$gio_path" start_gust "$d48"
+qa_launch_env+=("PATH=$registry/bin")
+stop_gust; start_gust "$d48"
 key Escape; typ "fix.patch"
 key Return
 wait_for "'fix.patch' in d['hintAlert']" "True" 20 >/dev/null
@@ -289,5 +292,5 @@ done
 exec {paste_gate}>&-
 exec {pdf_gate}>&-
 
-unset QA_PATH_PREPEND
+unset QA_PATH_PREPEND; qa_launch_env=()
 stop_gust; start_gust "$FIXTURE"

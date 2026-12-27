@@ -72,6 +72,94 @@ pub fn dir_size(root: &Path, cancel: &CancelToken, limits: SizeLimits) -> Sized 
     measure(&root, cancel, limits, &mounts, probe)
 }
 
+/// What a folder holds directly, for its tile: how many entries, and a
+/// picture to show in it when it is a folder of pictures.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Children {
+    pub shown: u32,
+    pub hidden: u32,
+    /// The first picture by name, when at least half of the files are.
+    pub cover: Option<std::ffi::OsString>,
+}
+
+/// Count one local folder without entering anything in it. `None` when it
+/// cannot be read, is a mount point or is on a share: the same rows
+/// [`dir_size`] refuses. A cancelled count is `None` too.
+pub fn children(root: &Path, cancel: &CancelToken) -> Option<Children> {
+    let root = std::path::absolute(root).ok()?;
+    let mounts = crate::stall::current_mounts()?;
+    if cancel.is_cancelled() || !local_row(&root, &mounts) {
+        return None;
+    }
+    let (parent, name) = (root.parent()?, root.file_name()?);
+    let parent = match openat2(
+        CWD,
+        parent,
+        OFlags::PATH | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    ) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::LOOP) => {
+            let (fd, path) = alias_parent(parent, &mounts, cancel)?;
+            if !local_row(&path.join(name), &mounts) {
+                return None;
+            }
+            fd
+        }
+        Err(_) => return None,
+    };
+    if !probe(parent.as_fd(), name).is_ok_and(|md| !boundary(&md)) {
+        return None;
+    }
+    let fd = openat2(
+        &parent,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS,
+    )
+    .ok()?;
+    let mut out = Children::default();
+    let (mut files, mut pictures) = (0u32, 0u32);
+    let mut buffer = [MaybeUninit::uninit(); 32 * 1024];
+    let mut rd = RawDir::new(&fd, &mut buffer);
+    while let Some(item) = rd.next() {
+        let e = match item {
+            Ok(e) => e,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(_) => return None,
+        };
+        let name = e.file_name().to_bytes();
+        if matches!(name, b"." | b"..") {
+            continue;
+        }
+        if name.starts_with(b".") {
+            out.hidden += 1;
+            continue;
+        }
+        out.shown += 1;
+        if out.shown.is_multiple_of(1024) && cancel.is_cancelled() {
+            return None;
+        }
+        if e.file_type() != FileType::RegularFile {
+            continue;
+        }
+        files += 1;
+        let name = OsStr::from_bytes(name);
+        if crate::mime::thumbnail_mime(name).is_some_and(|m| m.starts_with("image/")) {
+            pictures += 1;
+            if out.cover.as_deref().is_none_or(|have| name < have) {
+                out.cover = Some(name.to_owned());
+            }
+        }
+    }
+    if pictures * 2 < files {
+        out.cover = None;
+    }
+    Some(out)
+}
+
 fn probe(parent: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<Statx> {
     statx(
         parent,
@@ -320,6 +408,32 @@ fn measure(
 #[cfg(test)]
 mod view_tests {
     use super::*;
+
+    #[test]
+    fn children_counts_one_level_and_only_a_folder_of_pictures_has_a_cover() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("Trip");
+        std::fs::create_dir_all(root.join("Day 1/deeper")).unwrap();
+        for name in ["b.jpg", "a.png", ".hidden", "notes.txt"] {
+            std::fs::write(root.join(name), b"x").unwrap();
+        }
+        let look = |p: &Path| children(p, &CancelToken::new());
+        let got = look(&root).unwrap();
+        assert_eq!((got.shown, got.hidden), (4, 1));
+        assert_eq!(got.cover.as_deref(), Some(OsStr::new("a.png")));
+        for name in ["one.md", "two.md"] {
+            std::fs::write(root.join(name), b"x").unwrap();
+        }
+        assert_eq!(look(&root).unwrap().cover, None);
+        assert_eq!(look(&root.join("Day 1")).unwrap().shown, 1);
+        // A link is not followed, and a cancelled count says nothing.
+        std::os::unix::fs::symlink(&root, home.path().join("link")).unwrap();
+        assert_eq!(look(&home.path().join("link")), None);
+        assert_eq!(look(&home.path().join("gone")), None);
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert_eq!(children(&root, &cancel), None);
+    }
 
     // Synthetic mountinfo names the physical paths the kernel would show,
     // even if the temporary directory itself sits under an alias.

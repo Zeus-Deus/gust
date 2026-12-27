@@ -116,6 +116,15 @@ pub(crate) fn push_sanitised_char(out: &mut String, c: char) {
 ///
 /// The name is not proof of contents — that is exactly why nothing is run
 /// on the strength of it. It is enough to say "PDF document" honestly.
+/// The kind an entry is listed as: words for a person, from its name alone.
+pub fn listed_kind(e: &crate::Entry) -> String {
+    match e.kind {
+        crate::EntryKind::Dir => "Folder".into(),
+        crate::EntryKind::Symlink => "Link".into(),
+        _ => kind_words(&e.name),
+    }
+}
+
 pub fn kind_words(name: &OsStr) -> String {
     let lower = name.to_string_lossy().to_lowercase();
     let ext = lower.rsplit_once('.').map(|(_, e)| e.to_string());
@@ -140,6 +149,9 @@ pub fn kind_words(name: &OsStr) -> String {
         Some("toml") => "TOML configuration",
         Some("json") => "JSON data",
         Some("txt") | Some("log") => "Plain text",
+        Some("xls") | Some("xlsx") | Some("ods") | Some("csv") | Some("tsv") => "Spreadsheet",
+        Some("doc") | Some("docx") | Some("odt") | Some("rtf") => "Document",
+        Some("ppt") | Some("pptx") | Some("odp") => "Presentation",
         _ => "",
     };
     if !by_ext.is_empty() {

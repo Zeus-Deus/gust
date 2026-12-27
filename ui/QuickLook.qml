@@ -31,6 +31,16 @@ Item {
     function requestRun() {
         root.runRequested(root.model ? root.model.preview_row() : -1)
     }
+    signal openRequested()
+    signal hashRequested()
+    signal tagToggled(int number)
+    /// How the file shown looks, and its colours, read when it is shown.
+    property string look: ""
+    property string tagKeys: ""
+    function readLook() {
+        root.look = root.model && root.row >= 0 ? root.model.entry_icon_key(root.row) : ""
+        root.tagKeys = root.model && root.row >= 0 ? root.model.entry_tags(root.row) : ""
+    }
     /// The row shown, so h can hash it.
     property int row: -1
     property real imageZoom: 1
@@ -60,6 +70,7 @@ Item {
         const r = root.model.preview_row()
         if (r < 0) { root.hide(); return }
         root.row = r
+        root.readLook()
         // The cursor follows the preview, as when browsing: Enter opens
         // what is shown.
         if (root.model.cursor !== r) root.model.focus_row(r)
@@ -117,6 +128,7 @@ Item {
         }
         root.open = root.info !== null && root.info.ok
         root.row = row === undefined ? -1 : row
+        root.readLook()
         if (root.model) root.model.preview_track(root.open ? root.row : -1)
         root.audio = null
         root.imageZoom = 1
@@ -235,14 +247,14 @@ Item {
     // thing being interacted with.
     Rectangle {
         anchors.fill: parent
-        color: Tokens.withAlpha(Tokens.background, 0.82)
+        color: Tokens.scrim
         MouseArea {
             anchors.fill: parent
             onClicked: root.hide()
         }
     }
 
-    Rectangle {
+    Sheet {
         id: panel
         anchors.centerIn: parent
         // A file with nothing to preview gets a compact card that fits its
@@ -251,223 +263,30 @@ Item {
         readonly property bool hasPreview: root.info !== null
             && ((root.info.lines && root.info.lines.length > 0)
                 || root.info.visualExpected === true || root.visual !== null)
-        width: Math.min(parent.width - Tokens.spaceXl * 4,
-                        Math.round(Tokens.rowHeight * (hasPreview ? 26 : 20)))
+        width: Math.min(parent.width * 0.94, Tokens.px(hasPreview ? 980 : 660))
         height: hasPreview
-                ? Math.min(parent.height - Tokens.spaceXl * 4, Math.round(Tokens.rowHeight * 24))
-                : Math.min(parent.height - Tokens.spaceXl * 4, qlColumn.implicitHeight + Tokens.spaceXl * 2)
-        color: Tokens.backgroundDark
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.outline
-        radius: Tokens.radius
+                ? Math.min(parent.height * 0.92, Tokens.px(900))
+                : Math.min(parent.height * 0.92, headHeight + qlColumn.implicitHeight + Tokens.px(20) + Tokens.px(18))
+        title: root.info ? root.info.name : ""
+        onDismissed: root.hide()
 
         Column {
             id: qlColumn
             anchors.fill: parent
-            anchors.margins: Tokens.spaceXl
-            spacing: Tokens.spaceLg
+            anchors.leftMargin: panel.gutter
+            anchors.rightMargin: panel.gutter
+            anchors.topMargin: Tokens.px(20)
+            anchors.bottomMargin: Tokens.px(18)
+            spacing: Tokens.px(14)
 
-            Text {
-                textFormat: Text.PlainText
-                id: qlName
-                width: parent.width
-                text: root.info ? root.info.name : ""
-                color: Tokens.foregroundBright
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSubtitle
-                elide: Text.ElideMiddle
+            // What it is, large, when there is nothing to show of it.
+            FileIcon {
+                id: qlIcon
+                visible: !panel.hasPreview && root.info !== null && root.height > Tokens.px(560)
+                anchors.horizontalCenter: parent.horizontalCenter
+                size: Tokens.px(112)
+                look: Tokens.iconLook(root.look)
             }
-
-            // Kind, size and mode on one honest line. The kind is words
-            // ("PNG image"), never a MIME type.
-            Text {
-                textFormat: Text.PlainText
-                id: qlKind
-                width: parent.width
-                text: root.loading ? qsTr("Loading…") : root.info
-                      ? (root.info.kindWords
-                         + (root.info.size > 0 ? "  ·  " + root.info.sizeText : "")
-                         + (root.info.mode !== "" ? "  ·  " + root.info.mode : ""))
-                      : ""
-                color: Tokens.foregroundDim
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSmall
-                wrapMode: Text.WordWrap
-            }
-
-            // Properties: where it is, when it changed, who owns it — the
-            // facts a Properties window would hold, without a second window.
-            Grid {
-                id: factsGrid
-                width: parent.width
-                columns: 2
-                columnSpacing: Tokens.spaceXl
-                rowSpacing: Tokens.spaceXs
-                visible: root.info && root.info.facts && root.info.facts.length > 0
-                Repeater {
-                    model: root.info && root.info.facts ? root.info.facts.length * 2 : 0
-                    delegate: Text {
-                        required property int index
-                        readonly property var pair: root.info.facts[Math.floor(index / 2)]
-                        readonly property bool isLabel: index % 2 === 0
-                        width: isLabel ? Math.round(Tokens.rowHeight * 4)
-                                       : factsGrid.width - Math.round(Tokens.rowHeight * 4) - Tokens.spaceXl
-                        text: isLabel ? pair[0] : pair[1]
-                        color: isLabel ? Tokens.foregroundDim : Tokens.foreground
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontSmall
-                        textFormat: Text.PlainText
-                        elide: Text.ElideMiddle
-                    }
-                }
-            }
-
-            // SHA-256 on request (h): reading a big file is not free, so it
-            // is never started just because Quick Look opened.
-            Text {
-                id: qlHash
-                objectName: "quickLookHash"
-                width: parent.width
-                // Offered in the key hints; the line appears once asked for.
-                visible: root.hashable && root.hash !== ""
-                text: root.hash === "…" ? qsTr("SHA-256  reading…")
-                    : qsTr("SHA-256  ") + root.hash
-                color: root.hash.length === 64 ? Tokens.foreground : Tokens.foregroundDim
-                font.family: Tokens.monoFamily
-                font.pixelSize: Tokens.fontSmall
-                wrapMode: Text.WrapAnywhere
-                textFormat: Text.PlainText
-            }
-
-            // Run permission, where it matters. A downloaded program arrives
-            // without it; this is the switch a Properties window would hold.
-            Column {
-                id: qlProgram
-                objectName: "quickLookProgram"
-                width: parent.width
-                spacing: Tokens.spaceXs
-                visible: root.programSeen
-
-                Item {
-                    width: parent.width
-                    height: Tokens.controlHeight
-
-                    Row {
-                        id: allowSwitch
-                        objectName: "quickLookAllowRun"
-                        readonly property bool checked: root.program === "run"
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Tokens.spaceLg
-
-                        Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: Math.round(Tokens.fontBody * 1.2)
-                            height: width
-                            color: allowSwitch.checked ? Tokens.withAlpha(Tokens.accent, 0.2) : "transparent"
-                            border.width: Math.max(1, Tokens.borderWidth)
-                            border.color: allowSwitch.checked || allowArea.containsMouse
-                                          ? Tokens.accent : Tokens.foregroundDim
-                            radius: Tokens.radius
-                            Text {
-                                textFormat: Text.PlainText
-                                anchors.centerIn: parent
-                                visible: allowSwitch.checked
-                                text: "✓"
-                                color: Tokens.accent
-                                font.family: Tokens.fontFamily
-                                font.pixelSize: Tokens.fontSmall
-                                font.bold: true
-                            }
-                        }
-                        Text {
-                            textFormat: Text.PlainText
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("Allow running")
-                            color: Tokens.foregroundBright
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
-                        }
-
-                        Accessible.role: Accessible.CheckBox
-                        Accessible.name: qsTr("Allow running")
-                        Accessible.checkable: true
-                        Accessible.checked: allowSwitch.checked
-                    }
-                    MouseArea {
-                        id: allowArea
-                        anchors.fill: allowSwitch
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.setRunnable(!allowSwitch.checked)
-                    }
-
-                    Rectangle {
-                        id: runButton
-                        objectName: "quickLookRun"
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: runLabel.implicitWidth + Tokens.spaceXxl
-                        height: Tokens.controlHeight
-                        visible: root.program !== ""
-                        color: runArea.containsMouse ? Tokens.withAlpha(Tokens.accent, 0.2) : "transparent"
-                        border.width: Math.max(1, Tokens.borderWidth)
-                        border.color: Tokens.accent
-                        radius: Tokens.radius
-                        Text {
-                            id: runLabel
-                            textFormat: Text.PlainText
-                            anchors.centerIn: parent
-                            text: qsTr("Run…")
-                            color: Tokens.foregroundBright
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontSmall
-                        }
-                        MouseArea {
-                            id: runArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.requestRun()
-                        }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: runLabel.text
-                    }
-                }
-
-                // Only a failure gets words; the switch speaks for itself.
-                Text {
-                    textFormat: Text.PlainText
-                    width: parent.width
-                    visible: root.programError !== ""
-                    text: root.programError
-                    color: Tokens.danger
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontCaption
-                    wrapMode: Text.WordWrap
-                }
-            }
-
-            Rectangle {
-                visible: panel.hasPreview
-                width: parent.width
-                height: Math.max(1, Tokens.borderWidth)
-                color: Tokens.line
-            }
-
-            // The compact card keeps a reason only when it tells something
-            // (a link, a vanished file); "no preview" is what it already looks like.
-            Text {
-                textFormat: Text.PlainText
-                width: parent.width
-                visible: !panel.hasPreview && root.info !== null
-                         && root.info.noPreview !== "" && root.info.kind !== "File"
-                text: root.info ? root.info.noPreview : ""
-                color: Tokens.foregroundDim
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSmall
-                wrapMode: Text.WordWrap
-            }
-
             // Either a bounded text peek, or an honest sentence about why
             // there is nothing to show. "No preview" beats a preview that
             // required running the file.
@@ -476,13 +295,17 @@ Item {
                 width: parent.width
                 clip: visualImage.visible
                 // Everything else in the column, plus one spacing per gap.
-                height: panel.height - Tokens.spaceXl * 2
-                        - qlName.height - qlKind.height - qlClose.height
-                        - (factsGrid.visible ? factsGrid.height + parent.spacing : 0)
-                        - (qlHash.visible ? qlHash.height + parent.spacing : 0)
-                        - (qlProgram.visible ? qlProgram.height + parent.spacing : 0)
-                        - (qlTrunc.visible ? qlTrunc.height + parent.spacing : 0)
-                        - Math.max(1, Tokens.borderWidth) - parent.spacing * 4
+                height: Math.max(0, qlColumn.height
+                        - (qlTrunc.visible ? qlTrunc.height + qlColumn.spacing : 0)
+                        - (factsGrid.visible ? factsGrid.height + qlColumn.spacing : 0)
+                        - (qlTags.visible ? qlTags.height + qlColumn.spacing : 0)
+                        - (qlHash.visible ? qlHash.height + qlColumn.spacing : 0)
+                        - (qlProgram.visible ? qlProgram.height + qlColumn.spacing : 0)
+                        - qlClose.height - qlColumn.spacing)
+                Rectangle {
+                    anchors.fill: parent
+                    color: Tokens.backgroundDark
+                }
 
                 // Image, PDF first page or video frame: a PNG the sandboxed
                 // helper made. Only this PNG is decoded here, never the file.
@@ -509,30 +332,33 @@ Item {
                 }
 
                 // A PDF with more than one page: where we are, and how to move.
-                Rectangle {
+                Row {
                     objectName: "quickLookPages"
                     visible: root.pages > 1 && visualImage.visible
-                    anchors.bottom: visualImage.bottom
+                    anchors.bottom: parent.bottom
                     anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottomMargin: Tokens.spaceLg
-                    width: pageText.implicitWidth + Tokens.spaceXl * 2
-                    height: pageText.implicitHeight + Tokens.spaceSm * 2
-                    radius: Tokens.radius
-                    color: Tokens.withAlpha(Tokens.backgroundDark, 0.9)
-                    border.width: Math.max(1, Tokens.borderWidth)
-                    border.color: Tokens.outline
-                    Text {
-                        textFormat: Text.PlainText
-                        id: pageText
-                        anchors.centerIn: parent
-                        text: qsTr("‹  page %1 of %2  ›").arg(root.page).arg(root.pages)
-                        color: Tokens.foreground
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontSmall
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: (m) => root.turnPage(m.x < width / 2 ? -1 : 1)
+                    anchors.bottomMargin: Tokens.px(12)
+                    Rectangle {
+                        width: pageRow.width
+                        height: pageRow.height
+                        color: Tokens.background
+                        border.width: Tokens.borderWidth
+                        border.color: Tokens.line
+                        Row {
+                            id: pageRow
+                            BarButton { icon: "prev"; label: qsTr("Previous page"); keys: "←"; available: root.page > 1; onClicked: root.turnPage(-1) }
+                            Text {
+                                id: pageText
+                                textFormat: Text.PlainText
+                                height: Tokens.controlHeight
+                                verticalAlignment: Text.AlignVCenter
+                                text: qsTr("Page %1 of %2").arg(root.page).arg(root.pages)
+                                color: Tokens.foreground
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.fontSmall
+                            }
+                            BarButton { icon: "next"; label: qsTr("Next page"); keys: "→"; available: root.page < root.pages; onClicked: root.turnPage(1) }
+                        }
                     }
                 }
 
@@ -560,6 +386,7 @@ Item {
                     objectName: "quickLookMarkdown"
                     WheelScroll { view: mdFlick }
                     anchors.fill: parent
+                    anchors.margins: Tokens.px(24)
                     visible: root.visual !== null && root.visual.markdown !== undefined
                     clip: true
                     contentHeight: mdText.implicitHeight
@@ -586,8 +413,8 @@ Item {
                     objectName: "quickLookAudio"
                     visible: root.visual !== null && root.visual.audio !== undefined
                     anchors.centerIn: parent
-                    width: parent.width
-                    spacing: Tokens.spaceLg
+                    width: Math.min(parent.width - Tokens.px(48), Tokens.px(620))
+                    spacing: Tokens.px(12)
                     readonly property real dur: root.audio && root.audio.duration ? root.audio.duration : 0
                     readonly property real pos: root.audio ? root.audio.pos : 0
                     /// Nothing to play: the sandbox is missing, or the file
@@ -595,22 +422,18 @@ Item {
                     readonly property bool failed: (root.visual && root.visual.audio === false)
                                                    || (root.audio !== null && root.audio.state === "failed")
 
-                    Text {
-                        textFormat: Text.PlainText
+                    Glyph {
                         width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                        text: String.fromCodePoint(0xF0387)
-                        visible: Tokens.nerdGlyphs
-                        color: Tokens.accent
-                        font.family: Tokens.monoFamily
-                        font.pixelSize: Tokens.fontHeading * 3
+                        name: "music"
+                        color: Tokens.hot
+                        size: Tokens.px(60)
                     }
                     Text {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
                         text: root.audio && root.audio.title !== "" ? root.audio.title
                               : (root.info ? root.info.name : "")
-                        color: Tokens.foregroundBright
+                        color: Tokens.foreground
                         font.family: Tokens.fontFamily
                         font.pixelSize: Tokens.fontSubtitle
                         textFormat: Text.PlainText
@@ -668,33 +491,18 @@ Item {
                             font.family: Tokens.fontFamily
                             font.pixelSize: Tokens.fontSmall
                         }
-                        Rectangle {
+                        BarButton {
                             id: playBtn
                             objectName: "quickLookPlay"
                             anchors.horizontalCenter: parent.horizontalCenter
-                            width: Tokens.controlHeight * 1.4
-                            height: Tokens.controlHeight
-                            radius: Tokens.radius
-                            color: playMouse.containsMouse ? Tokens.withAlpha(Tokens.accent, 0.22) : "transparent"
-                            border.width: Math.max(1, Tokens.borderWidth)
-                            border.color: Tokens.accent
-                            Text {
-                                textFormat: Text.PlainText
-                                anchors.centerIn: parent
-                                text: !root.audio || root.audio.state === "loading" ? "…"
-                                      : root.audio.state === "playing" ? "❚❚"
-                                      : root.audio.state === "ended" ? "↺" : "▶"
-                                color: Tokens.accent
-                                font.family: Tokens.fontFamily
-                                font.pixelSize: Tokens.fontBody
-                            }
-                            MouseArea {
-                                id: playMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.togglePlay()
-                            }
+                            icon: !root.audio || root.audio.state === "loading" ? "more"
+                                  : root.audio.state === "playing" ? "pause"
+                                  : root.audio.state === "ended" ? "refresh" : "play"
+                            iconSize: Tokens.px(23)
+                            ink: Tokens.foreground
+                            label: root.audio && root.audio.state === "playing" ? qsTr("Pause") : qsTr("Play")
+                            keys: "P"
+                            onClicked: root.togglePlay()
                         }
                         Text {
                             textFormat: Text.PlainText
@@ -726,6 +534,7 @@ Item {
                     id: archiveList
                     WheelScroll { view: archiveList }
                     anchors.fill: parent
+                    anchors.margins: Tokens.px(24)
                     visible: root.visual && root.visual.archive !== undefined
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
@@ -755,6 +564,7 @@ Item {
                 Text {
                     textFormat: Text.PlainText
                     anchors.fill: parent
+                    anchors.margins: Tokens.px(24)
                     visible: root.visual && root.visual.why !== undefined && root.visual.audio === undefined
                     text: visible ? qsTr("Can't preview: %1").arg(root.visual.why) : ""
                     color: Tokens.foregroundDim
@@ -766,6 +576,7 @@ Item {
                 Text {
                     textFormat: Text.PlainText
                     anchors.fill: parent
+                    anchors.margins: Tokens.px(24)
                     visible: root.info && root.info.noPreview !== "" && !root.visual
                     text: root.info ? root.info.noPreview : ""
                     color: Tokens.foregroundDim
@@ -778,6 +589,7 @@ Item {
                     id: textFlick
                     WheelScroll { view: textFlick }
                     anchors.fill: parent
+                    anchors.margins: Tokens.px(24)
                     visible: root.textLines.length > 0
                     clip: true
                     contentHeight: peekText.implicitHeight
@@ -799,6 +611,176 @@ Item {
                 }
             }
 
+            // The facts a Properties window would hold, without a second
+            // window. The kind is words ("PNG image"), never a MIME type.
+            Grid {
+                id: factsGrid
+                objectName: "quickLookFacts"
+                width: parent.width
+                readonly property var pairs: {
+                    const i = root.info
+                    if (!i) return []
+                    const own = [[qsTr("Kind"), root.loading ? qsTr("Loading…") : i.kindWords]]
+                    if (i.size > 0) own.push([qsTr("Size"), i.sizeText])
+                    return own.concat((i.facts || []).filter(f => f[0] !== "Kind" && f[0] !== "Size"))
+                }
+                columns: panel.hasPreview && width > Tokens.px(640) ? 2 : 1
+                columnSpacing: Tokens.px(34)
+                readonly property real cellWidth: Math.floor((width - (columns - 1) * columnSpacing) / columns)
+                visible: pairs.length > 0
+                Repeater {
+                    model: factsGrid.pairs.length
+                    delegate: Item {
+                        required property int index
+                        readonly property var pair: factsGrid.pairs[index] || ["", ""]
+                        width: factsGrid.cellWidth
+                        height: Tokens.px(panel.hasPreview ? 34 : 40)
+                        Text {
+                            id: factName
+                            textFormat: Text.PlainText
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Tokens.px(115)
+                            text: parent.pair[0]
+                            color: Tokens.foregroundDim
+                            font.family: Tokens.fontFamily
+                            font.pixelSize: Tokens.fontSmall
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: factName.width
+                            width: Math.max(0, parent.width - x)
+                            text: parent.pair[1] || ""
+                            color: Tokens.foreground
+                            font.family: Tokens.fontFamily
+                            font.pixelSize: Tokens.fontSmall
+                            font.weight: Font.Medium
+                            elide: Text.ElideMiddle
+                        }
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            width: parent.width
+                            height: Tokens.borderWidth
+                            color: Tokens.line
+                        }
+                    }
+                }
+            }
+
+            Item {
+                id: qlTags
+                width: parent.width
+                height: Tokens.px(30)
+                visible: root.row >= 0
+                Text {
+                    textFormat: Text.PlainText
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Tags")
+                    color: Tokens.foregroundDim
+                    font.family: Tokens.fontFamily
+                    font.pixelSize: Tokens.fontSmall
+                }
+                TagRow {
+                    x: Tokens.px(110)
+                    anchors.verticalCenter: parent.verticalCenter
+                    keys: root.tagKeys
+                    onToggled: (number) => { root.tagToggled(number); root.readLook() }
+                }
+            }
+
+            // SHA-256 on request (h): reading a big file is not free, so it
+            // is never started just because Quick Look opened.
+            Text {
+                id: qlHash
+                objectName: "quickLookHash"
+                width: parent.width
+                // Offered in the key hints; the line appears once asked for.
+                visible: root.hashable && root.hash !== ""
+                text: root.hash === "…" ? qsTr("SHA-256  reading…")
+                    : qsTr("SHA-256  ") + root.hash
+                color: root.hash.length === 64 ? Tokens.foreground : Tokens.foregroundDim
+                font.family: Tokens.monoFamily
+                font.pixelSize: Tokens.fontSmall
+                wrapMode: Text.WrapAnywhere
+                textFormat: Text.PlainText
+            }
+
+            // Run permission, where it matters. A downloaded program arrives
+            // without it; this is the switch a Properties window would hold.
+            Column {
+                id: qlProgram
+                objectName: "quickLookProgram"
+                width: parent.width
+                spacing: Tokens.spaceXs
+                visible: root.programSeen
+
+                Item {
+                    width: parent.width
+                    height: Tokens.controlHeight
+
+                    Row {
+                        id: allowSwitch
+                        objectName: "quickLookAllowRun"
+                        readonly property bool checked: root.program === "run"
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Tokens.spaceLg
+
+                        TickBox {
+                            anchors.verticalCenter: parent.verticalCenter
+                            on: allowSwitch.checked
+                            lit: allowArea.containsMouse
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("Allow running")
+                            color: Tokens.foreground
+                            font.family: Tokens.fontFamily
+                            font.pixelSize: Tokens.fontSmall
+                        }
+
+                        Accessible.role: Accessible.CheckBox
+                        Accessible.name: qsTr("Allow running")
+                        Accessible.checkable: true
+                        Accessible.checked: allowSwitch.checked
+                    }
+                    MouseArea {
+                        id: allowArea
+                        anchors.fill: allowSwitch
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.setRunnable(!allowSwitch.checked)
+                    }
+                }
+
+                // Only a failure gets words; the switch speaks for itself.
+                Text {
+                    textFormat: Text.PlainText
+                    width: parent.width
+                    visible: root.programError !== ""
+                    text: root.programError
+                    color: Tokens.danger
+                    font.family: Tokens.fontFamily
+                    font.pixelSize: Tokens.fontCaption
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            // The compact card keeps a reason only when it tells something
+            // (a link, a vanished file); "no preview" is what it already looks like.
+            Text {
+                textFormat: Text.PlainText
+                width: parent.width
+                visible: !panel.hasPreview && root.info !== null
+                         && root.info.noPreview !== "" && root.info.kind !== "File"
+                text: root.info ? root.info.noPreview : ""
+                color: Tokens.foregroundDim
+                font.family: Tokens.fontFamily
+                font.pixelSize: Tokens.fontSmall
+                wrapMode: Text.WordWrap
+            }
+
             Text {
                 textFormat: Text.PlainText
                 id: qlTrunc
@@ -812,20 +794,39 @@ Item {
                 font.pixelSize: Tokens.fontCaption
             }
 
-            Text {
-                textFormat: Text.PlainText
+            // What else can be done from here, each with its key.
+            Item {
                 id: qlClose
                 width: parent.width
-                horizontalAlignment: Text.AlignRight
-                text: [root.pages > 1 ? "" : qsTr("← → next file"),
-                       root.hashable && root.hash === "" ? qsTr("h sha-256") : "",
-                       visualImage.visible ? qsTr("↑ ↓ zoom") : "",
-                       root.programSeen ? qsTr("x allow") : "",
-                       root.program !== "" ? qsTr("Enter run") : "",
-                       qsTr("Esc close")].filter(t => t !== "").join("  ·  ")
-                color: Tokens.foregroundDim
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontCaption
+                height: Tokens.controlHeight
+                Row {
+                    anchors.left: parent.left
+                    anchors.leftMargin: -Tokens.px(10)
+                    spacing: Tokens.px(4)
+                    BarButton { icon: "back"; label: qsTr("Previous file"); keys: root.pages > 1 ? "" : "←"; onClicked: root.browse(-1) }
+                    BarButton { icon: "forward"; label: qsTr("Next file"); keys: root.pages > 1 ? "" : "→"; onClicked: root.browse(1) }
+                    BarButton {
+                        objectName: "quickLookHashButton"
+                        visible: root.hashable && root.hash === "" && panel.width > Tokens.px(420)
+                        showLabel: true
+                        icon: "shield"
+                        iconSize: Tokens.px(17)
+                        ink: Tokens.foregroundDim
+                        label: qsTr("Compute SHA-256")
+                        caption: qsTr("SHA-256")
+                        keys: "H"
+                        onClicked: root.hashRequested()
+                    }
+                }
+                PushButton {
+                    objectName: "quickLookOpen"
+                    anchors.right: parent.right
+                    raised: true
+                    focused: false
+                    label: root.program !== "" ? qsTr("Run…") : qsTr("Open")
+                    trailing: root.program !== "" ? "play" : "forward"
+                    onClicked: root.program !== "" ? root.requestRun() : root.openRequested()
+                }
             }
         }
     }

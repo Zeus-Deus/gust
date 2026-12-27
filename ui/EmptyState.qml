@@ -46,26 +46,27 @@ Loader {
         Column {
             anchors.centerIn: parent
             width: Math.max(0, parent.width - Tokens.spaceLg * 2)
-            spacing: Tokens.spaceXxl
+            spacing: Tokens.px(14)
 
             Item {
-                visible: state.action !== "" && state.height > Tokens.rowHeight * 6
+                visible: state.action !== "" && state.height > Tokens.px(230)
                          && width >= height
                 width: parent.width
-                height: Tokens.rowHeight * 1.5
+                height: search ? Tokens.px(48) : Tokens.px(80)
                 readonly property bool search: state.kind === "filtered" || state.kind === "search"
                 FileIcon {
                     visible: !parent.search
-                    anchors.centerIn: parent
-                    size: parent.height
-                    look: "folder"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    size: Tokens.px(90)
+                    y: Tokens.px(70) - height
+                    look: root.model && root.model.location ? Tokens.iconLook("d:" + root.model.location) : "folder"
                 }
                 Glyph {
                     visible: parent.search
-                    anchors.centerIn: parent
+                    anchors.horizontalCenter: parent.horizontalCenter
                     name: "search"
-                    size: parent.height
-                    color: Tokens.accent
+                    size: Tokens.px(42)
+                    color: Tokens.foregroundDim
                 }
             }
 
@@ -87,58 +88,38 @@ Loader {
                     default: return qsTr("This folder is empty")
                     }
                 }
-                color: Tokens.foregroundBright
+                color: state.kind === "loading" || state.kind === "searching" ? Tokens.foregroundDim : Tokens.foreground
                 font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontBody
-                maximumLineCount: state.height > Tokens.rowHeight * 4 ? 2 : 1
+                font.pixelSize: state.width > Tokens.px(300) ? Tokens.fontTitle : Tokens.fontBody
+                font.weight: Font.DemiBold
+                maximumLineCount: state.height > Tokens.px(150) ? 2 : 1
                 elide: Text.ElideRight
                 wrapMode: Text.Wrap
                 Accessible.role: Accessible.StaticText
                 Accessible.name: text
             }
 
-            Rectangle {
+            PushButton {
                 id: actionButton
                 objectName: "emptyAction"
-                visible: state.action !== "" && state.height >= Tokens.rowHeight * 3
+                raised: true
+                focused: false
+                visible: state.action !== "" && state.height >= Tokens.px(114)
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: Math.min(parent.width, label.implicitWidth + Tokens.rowPaddingX * 2)
-                height: Tokens.controlHeight
-                color: Tokens.withAlpha(Tokens.accent, hover.hovered ? 0.2 : 0.08)
-                radius: Tokens.radius
-                border.width: Tokens.borderWidth
-                border.color: Tokens.accent
-                Text {
-                    id: label
-                    textFormat: Text.PlainText
-                    anchors.centerIn: parent
-                    width: Math.max(0, parent.width - Tokens.spaceMd * 2)
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideRight
-                    text: {
-                        switch (state.action) {
-                        case "retry-search":
-                        case "reload": return qsTr("Try again")
-                        case "close-search": return qsTr("Clear search")
-                        case "clear-filter": return qsTr("Clear filter")
-                        case "toggle-hidden": return qsTr("Show hidden files")
-                        case "new-folder": return qsTr("New folder")
-                        default: return ""
-                        }
+                width: Math.min(parent.width, implicitWidth)
+                icon: state.action === "new-folder" ? "plus" : ""
+                label: {
+                    switch (state.action) {
+                    case "retry-search":
+                    case "reload": return qsTr("Try again")
+                    case "close-search": return qsTr("Clear search")
+                    case "clear-filter": return qsTr("Clear filter")
+                    case "toggle-hidden": return qsTr("Show hidden files")
+                    case "new-folder": return qsTr("New folder")
+                    default: return ""
                     }
-                    color: Tokens.foregroundBright
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontBody
                 }
-                HoverHandler { id: hover }
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.requested(state.action)
-                }
-                Accessible.role: Accessible.Button
-                Accessible.name: label.text
-                Accessible.onPressAction: root.requested(state.action)
+                onClicked: root.requested(state.action)
             }
         }
     }

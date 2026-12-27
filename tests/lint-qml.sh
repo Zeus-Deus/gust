@@ -113,7 +113,9 @@ SAFE = re.compile(r':\s*(Qt|Math|JSON|String|Number|Boolean|parseInt|parseFloat|
 # clock (QuickLook) is pure too: it formats the seconds it is given.
 # split is a String method on a delegate role (Breadcrumbs' "path\tlabel"):
 # the role is the binding's dependency, so it re-runs when the role changes.
-ALLOW = re.compile(r'\b(columns|pageStep|currentView|withAlpha|color|metric|scaled|indexOf|includes|valueOf|iconLook|wrapName|clock|split)\s*\(')
+# px and mix (Tokens) read the theme's own notifying properties, as withAlpha
+# does; character (Icons) only looks a name up.
+ALLOW = re.compile(r'\b(px|pad|mix|character|columns|pageStep|currentView|withAlpha|color|metric|scaled|indexOf|includes|valueOf|iconLook|wrapName|clock|split)\s*\(')
 BIND = re.compile(r'^\s*(readonly\s+)?(property\s+[\w<>.]+\s+)?(?!on[A-Z])[a-z][\w.]*\s*:\s+[A-Za-z_][\w.]*\s*\(')
 
 bad = []

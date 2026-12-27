@@ -1,9 +1,9 @@
 import QtQuick
 import com.gust.app
 
-// Status strip: what the folder holds, what is selected, what just happened.
-// Keys are listed only where they are not the usual ones — in a dialog and in
-// an Open or Save window. The rest are in the menus, the tips and F1.
+// What just happened, in words. An ordinary window says it for a moment over
+// the files (Toast); what the folder holds and what is chosen have places of
+// their own. An Open or Save window keeps a strip, which also lists its keys.
 Rectangle {
     id: root
     /// The folder's own status ("12 items"), bound to the model.
@@ -56,7 +56,14 @@ Rectangle {
         : (root.selection !== "" ? root.selection
            : (root.message !== "" ? root.message : root.status))
 
+    readonly property bool strip: pickerKeys.length > 0
+    /// What the toast says: news and problems, never the folder's own count.
+    readonly property bool news: root.alert !== "" || root.message !== ""
+        || root.selection === "" && root.status !== "" && !/^[\d.,\u202f\u00a0]+ |^(reading|Reading|Searching|Loading|No |Empty)|…$/.test(root.status)
+    readonly property string toast: !news ? "" : root.alert !== "" ? root.alert + (root.queuedOpenFailures > 0 ? qsTr(" (%1 more)").arg(root.queuedOpenFailures) : "")
+        : root.message !== "" ? root.message : root.status
     implicitHeight: Tokens.controlHeight
+    visible: strip
     color: Tokens.backgroundDark
 
     Rectangle {
@@ -101,7 +108,7 @@ Rectangle {
                 Text {
                     textFormat: Text.PlainText
                     text: modelData.k
-                    color: Tokens.accent
+                    color: Tokens.hot
                     font.family: Tokens.fontFamily
                     font.pixelSize: Tokens.fontCaption
                 }

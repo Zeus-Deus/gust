@@ -45,7 +45,7 @@ TestCase {
                 cacheBuffer: 400
                 reuseItems: true
                 property bool iconsVisible: true
-                property string iconLook: "page\timage\t\tempty"
+                property string iconLook: "page\tvideo\t\tempty"
                 property int reused: 0
                 delegate: Item {
                     required property int index
@@ -65,7 +65,7 @@ TestCase {
                 id: smallIcon
                 x: 110; y: 150
                 visible: false
-                look: "page\timage\t\tempty"
+                look: "page\tvideo\t\tempty"
             }
         }
     }
@@ -122,6 +122,12 @@ TestCase {
                          tag + ": left of viewport")
         verifyBackground(image, grid.x + grid.width, grid.y, scene.width,
                          grid.y + grid.height, tag + ": right of viewport")
+    }
+
+    /// Another theme's magenta.
+    function paint(color) {
+        Tokens.tokens.colors = Object.assign({}, Tokens.tokens.colors, { magenta: color })
+        Tokens.tokens.revision++
     }
 
     function iconFrame(icon) {
@@ -281,7 +287,7 @@ TestCase {
         smallIcon.size = 50
         try {
             verifyPage(capture("repaint-before"), iconFrame(smallIcon), "initial page")
-            Tokens.magenta = "#70e0f0"
+            paint("#70e0f0")
             const recolored = capture("repaint-theme")
             const p = smallIcon.mapToItem(scene, smallIcon.size / 2, smallIcon.size * 0.32)
             verify(recolored.blue(Math.round(p.x), Math.round(p.y))
@@ -290,14 +296,14 @@ TestCase {
             const folder = capture("repaint-folder")
             const f = smallIcon.mapToItem(scene, smallIcon.size / 2, smallIcon.size * 0.6)
             verify(!isBackground(folder, Math.round(f.x), Math.round(f.y)), "folder body must appear")
-            Tokens.magenta = original
-            smallIcon.look = "page\timage\t\tempty"
+            paint(original)
+            smallIcon.look = "page\tvideo\t\tempty"
             for (const size of [72, 16, 50]) {
                 smallIcon.size = size
                 verifyPage(capture("repaint-size-" + size), iconFrame(smallIcon), "resized page")
             }
         } finally {
-            Tokens.magenta = original
+            paint(original)
         }
     }
 
@@ -323,7 +329,7 @@ TestCase {
         smallIcon.open = true
         compare(smallIcon.lift, 0)
         smallIcon.size = 100
-        smallIcon.look = "page\timage\t\t"
+        smallIcon.look = "page\tvideo\t\t"
         compare(smallIcon.lift, 0)
     }
 

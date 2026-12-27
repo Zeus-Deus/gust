@@ -7,7 +7,7 @@ mkdir -p "$REN"
 printf 'original rename bytes\n' > "$REN/from.txt"
 goto "$REN"
 wait_for "d['model']['settled']" "True" 15 >/dev/null
-key F2; ctrl a; typ "to.txt"; key Return
+key Home; key F2; ctrl a; typ "to.txt"; key Return
 wait_for "d['model']['cursor_name']" "to.txt" 10 >/dev/null
 ctrl z
 wait_for "d['model']['cursor_name']" "from.txt" 5 >/dev/null
@@ -53,7 +53,7 @@ for flow in noop failed supersede; do
   printf 'original preceding-copy bytes\n' > "$P/item.txt"
   [[ "$flow" == failed ]] && printf 'unrelated occupied name\n' > "$P/taken.txt"
   goto "$P"
-  ctrl d
+  key Home; ctrl d
   wait_for "'copied' in d['undoLabel']" "True" 20 >/dev/null
   expect_contains "the preceding copy offers Undo" "d['undoLabel']" "copied"
   prior_label="$(state "d['undoLabel']")"

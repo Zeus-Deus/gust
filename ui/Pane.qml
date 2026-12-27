@@ -24,7 +24,15 @@ Item {
     signal activated(int row)
     signal emptyAction(string action)
     signal selectionTouched()
+    signal emptied()
     signal scrollObserved()
+    /// Nothing has been chosen here yet, so no view marks the cursor.
+    property bool quiet: false
+    /// The drive this folder is the top of, or null.
+    property var drive: null
+    property var pinnedPaths: []
+    signal tagToggled(int number)
+    signal pinToggled()
     signal dragBegan()
     signal dropPreview(string text)
     signal dropFailed(var owner, string message)
@@ -83,6 +91,7 @@ Item {
 
     RowsView {
         id: rowsView
+        quiet: pane.quiet
         clickSelects: pane.clickSelects
         anchors.fill: parent
         visible: pane.viewMode === "rows"
@@ -90,6 +99,7 @@ Item {
         onActivated: (r) => pane.activated(r)
         onEmptyAction: (action) => pane.emptyAction(action)
         onSelectionTouched: pane.selectionTouched()
+        onEmptied: pane.emptied()
         onScrollObserved: pane.scrollObserved()
         onDragStarted: (r) => pane.startDrag(rowsView, r)
         // Say what a drop would do BEFORE the button is released, so the
@@ -110,6 +120,9 @@ Item {
 
     IconGridView {
         id: gridView
+        quiet: pane.quiet
+        listed: pane.look === "mixed"
+        drive: pane.drive
         clickSelects: pane.clickSelects
         anchors.fill: parent
         visible: pane.viewMode === "grid"
@@ -117,6 +130,7 @@ Item {
         onActivated: (r) => pane.activated(r)
         onEmptyAction: (action) => pane.emptyAction(action)
         onSelectionTouched: pane.selectionTouched()
+        onEmptied: pane.emptied()
         onDragStarted: (r) => pane.startDrag(gridView, r)
         onDropMovedOver: (r) => {
             if (!pane.model) return
@@ -140,6 +154,11 @@ Item {
     ColumnsView {
         id: columnsView
         tiles: pane.look !== "rows"
+        listed: pane.look === "mixed"
+        drive: pane.drive
+        pinnedPaths: pane.pinnedPaths
+        onTagToggled: (number) => pane.tagToggled(number)
+        onPinToggled: pane.pinToggled()
         columnWidth: pane.browseWidth
         onColumnDragged: (width, done) => pane.browseDragged(width, done)
         onColumnReset: pane.browseReset()
@@ -150,6 +169,7 @@ Item {
         onActivated: (r) => pane.activated(r)
         onEmptyAction: (action) => pane.emptyAction(action)
         onSelectionTouched: pane.selectionTouched()
+        onEmptied: pane.emptied()
         onScrollObserved: pane.scrollObserved()
         onDragStarted: (r) => pane.startDrag(columnsView, r)
         onDropMovedOver: (r) => {
@@ -339,9 +359,9 @@ Item {
         width: pendingText.implicitWidth + Tokens.spaceLg * 2
         height: pendingText.implicitHeight + Tokens.spaceSm * 2
         radius: Tokens.radius
-        color: Tokens.withAlpha(Tokens.backgroundDark, 0.92)
+        color: Tokens.background
         border.width: Tokens.borderWidth
-        border.color: Tokens.outline
+        border.color: Tokens.line
         Text {
             id: pendingText
             anchors.centerIn: parent

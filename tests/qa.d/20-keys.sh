@@ -50,7 +50,7 @@ rows="$(state "d['keyMapRows']")"
 shot 20d-keymap
 key Escape
 expect "Escape closes it" "d['keyMapOpen']" "False"
-key Down
+key Down; key Down
 expect "and the list has the keyboard again" "d['model']['cursor']" "1"
 
 say "20e · Ctrl+Shift+N makes an empty file, never over an existing one"

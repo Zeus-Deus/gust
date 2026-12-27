@@ -1,5 +1,12 @@
 # GUST
 
+![Gust showing a home folder: large coloured folders above the files](docs/screens/readme/home.webp)
+
+| | |
+|:-:|:-:|
+| ![A folder of photos as a mosaic](docs/screens/readme/pictures.webp)<br>Photos as a mosaic | ![Browse, with a folder's pictures beside the file list](docs/screens/readme/browse.webp)<br>Browse: look inside before you open |
+| ![Search finding notes for the mistyped word notse](docs/screens/readme/search.webp)<br>Search every name, typing mistakes included | ![Gust in the Catppuccin Latte theme](docs/screens/readme/catppuccin-latte.webp)<br>Follows your Omarchy theme, light or dark |
+
 A Rust and Qt Quick file manager for Omarchy, with theme tokens adapted from
 Omarchy and a fallback palette for other desktops. MIT licensed.
 
@@ -10,7 +17,7 @@ and their prerequisites.
 
 ## Current source scope
 
-- Rows and Grid views, and Browse: a file column with a live preview; tabs, two panes, keyboard navigation,
+- Grid and List views, folders above a list, and Browse: a file column with a live preview; tabs, two panes, keyboard navigation,
   type-ahead, filtering, typo-tolerant search of every file name, and
   search by name or contents inside one folder.
 - Copy, move, duplicate, rename and bulk rename; conflict choices including

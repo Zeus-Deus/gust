@@ -7,12 +7,15 @@ Rectangle {
     signal clicked()
     signal focusStep(int direction)
     width: Math.min(implicitWidth, parent ? parent.width : implicitWidth)
-    implicitWidth: label.implicitWidth + Tokens.spaceLg * 2
+    /// The one the row is for.
+    property bool raised: false
+    implicitWidth: label.implicitWidth + Tokens.px(14) * 2
     height: Tokens.controlHeight
-    color: enabled && pointer.containsMouse ? Tokens.withAlpha(Tokens.accent, 0.18) : "transparent"
-    border.color: activeFocus ? Tokens.foregroundBright : Tokens.accent
-    border.width: Tokens.borderWidth
-    opacity: enabled ? 1 : 0.5
+    radius: Tokens.radius
+    color: raised ? Tokens.foreground : enabled && pointer.containsMouse ? Tokens.line : Tokens.hover
+    border.color: Tokens.hot
+    border.width: activeFocus ? Tokens.borderWidth * 2 : 0
+    opacity: !enabled ? 0.33 : raised && pointer.containsMouse ? 0.85 : 1
     activeFocusOnTab: true
     Keys.onReturnPressed: if (enabled) root.clicked()
     Keys.onEnterPressed: if (enabled) root.clicked()
@@ -26,9 +29,10 @@ Rectangle {
         text: root.text
         textFormat: Text.PlainText
         elide: Text.ElideRight
-        color: Tokens.foreground
+        color: root.raised ? Tokens.background : Tokens.foreground
         font.family: Tokens.fontFamily
         font.pixelSize: Tokens.fontSmall
+        font.weight: root.raised ? Font.DemiBold : Font.Medium
     }
     MouseArea {
         id: pointer

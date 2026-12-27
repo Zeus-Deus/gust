@@ -15,27 +15,21 @@ Item {
     property var rows: []
     signal closed()
 
-    // Groups placed into three columns, each group going to the shortest
-    // column so far: no tall column beside a mostly empty one.
+    // Two columns, each group in the shorter one so far.
     readonly property var columns: {
-        // Help is this panel itself; the subtitle says how it opens.
+        // Help is this panel itself.
         const order = ["Go", "Files", "Select", "View", "Find"]
-        const cols = [[], [], []], h = [0, 0, 0]
+        const n = panel.width > Tokens.px(560) ? 2 : 1
+        const cols = Array.from({ length: n }, () => []), h = Array(n).fill(0)
         for (const g of order) {
             const items = root.rows.filter(r => r.group === g)
             if (items.length === 0) continue
             let k = 0
-            for (let i = 1; i < 3; i++) if (h[i] < h[k]) k = i
+            for (let i = 1; i < n; i++) if (h[i] < h[k]) k = i
             cols[k].push({ name: g, items: items })
-            h[k] += items.length + 2
+            h[k] += items.length + 1.6
         }
-        // Each column's key width fits its own longest key, so nothing wraps
-        // and a short key ("/") is not stranded far from what it does.
-        return cols.map(c => {
-            let longest = 1
-            for (const g of c) for (const it of g.items) longest = Math.max(longest, it.keys.length)
-            return { groups: c, keyChars: longest }
-        })
+        return cols
     }
 
     function show(json, presetName) {
@@ -48,133 +42,107 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: Tokens.withAlpha(Tokens.backgroundDark, 0.96)
+        color: Tokens.scrim
         MouseArea { anchors.fill: parent; onClicked: root.hide() }
     }
 
     Item {
         id: keys
         focus: root.open
-        Keys.onPressed: (event) => { root.hide(); event.accepted = true }
+        Keys.onPressed: (event) => {
+            const down = event.key === Qt.Key_Down || event.key === Qt.Key_PageDown
+            if ((down || event.key === Qt.Key_Up || event.key === Qt.Key_PageUp) && scroller.contentHeight > scroller.height)
+                scroller.contentY = Math.max(0, Math.min(scroller.contentHeight - scroller.height,
+                                                         scroller.contentY + (down ? 1 : -1) * Tokens.px(120)))
+            else root.hide()
+            event.accepted = true
+        }
     }
 
-    Rectangle {
+    Sheet {
         id: panel
         objectName: "keyMapPanel"
         anchors.centerIn: parent
-        // Sized to its content, capped by the window: never a small island.
-        width: Math.min(parent.width - Tokens.spaceXl * 4, flow.implicitWidth + (Tokens.spaceXxl + Tokens.spaceSm) * 2)
-        height: Math.min(parent.height - Tokens.spaceXl * 4, content.implicitHeight + (Tokens.spaceXxl + Tokens.spaceSm) * 2)
-        color: Tokens.background
-        border.width: Math.max(2, Tokens.borderWidth * 2)
-        border.color: Tokens.accent
-        clip: true
-        MouseArea { anchors.fill: parent; onClicked: root.hide() }
+        width: Math.min(parent.width * 0.92, Tokens.px(860))
+        height: Math.min(parent.height * 0.92, headHeight + flow.implicitHeight + Tokens.px(12) + Tokens.px(26))
+        closeName: "keyMapClose"
+        title: root.preset === "standard" ? qsTr("Keyboard shortcuts") : qsTr("Keyboard shortcuts · %1").arg(root.preset)
+        onDismissed: root.hide()
 
-        // A visible way out: Escape and a click outside were the only ones.
-        BarButton {
-            objectName: "keyMapClose"
-            anchors.top: parent.top
-            anchors.right: parent.right
-            anchors.margins: Tokens.spaceSm
-            z: 1
-            icon: "close"
-            label: qsTr("Close")
-            keys: "Esc"
-            onClicked: root.hide()
-        }
-
-        Column {
-            id: content
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: Tokens.spaceXxl + Tokens.spaceSm
-            spacing: Tokens.spaceXl
-
-            Row {
-                spacing: Tokens.spaceLg
-                Text {
-                    textFormat: Text.PlainText
-                    text: qsTr("Keys")
-                    color: Tokens.foregroundBright
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontTitle
-                    font.bold: true
-                }
-                Text {
-                    textFormat: Text.PlainText
-                    anchors.baseline: parent.children[0].baseline
-                    text: qsTr("preset: ") + root.preset
-                    color: Tokens.foregroundDim
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontSmall
-                }
-            }
-
+        Flickable {
+            id: scroller
+            anchors.fill: parent
+            contentWidth: width
+            contentHeight: flow.implicitHeight + Tokens.px(12) + Tokens.px(26)
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            WheelScroll { view: scroller }
             Row {
                 id: flow
-                spacing: Tokens.spaceXxl * 3
-                // Keys are short; a long one ("PgUp PgDn Home End") wraps
-                // rather than pushing every description far from its key.
-                readonly property real charWidth: keyMetrics.averageCharacterWidth
-                readonly property real doesWidth: Math.round(Tokens.fontSmall * 15)
-                FontMetrics {
-                    id: keyMetrics
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontSmall
-                    font.bold: true
-                }
-
+                x: Tokens.px(22)
+                y: Tokens.px(12)
+                width: parent.width - x * 2
+                spacing: Tokens.px(34)
                 Repeater {
                     model: root.open ? root.columns : []
                     delegate: Column {
                         id: column
                         required property var modelData
-                        readonly property real keyWidth: Math.ceil(flow.charWidth * (modelData.keyChars + 1))
-                        spacing: Tokens.spaceXl
+                        width: Math.floor((flow.width - flow.spacing * (root.columns.length - 1)) / root.columns.length)
                         Repeater {
-                            model: column.modelData.groups
+                            model: column.modelData
                             delegate: Column {
                                 required property var modelData
-                                spacing: Tokens.spaceXs
+                                width: column.width
                                 Text {
                                     textFormat: Text.PlainText
+                                    height: Tokens.px(48)
+                                    verticalAlignment: Text.AlignBottom
+                                    bottomPadding: Tokens.px(9)
                                     text: modelData.name
-                                    font.capitalization: Font.AllUppercase
-                                    color: Tokens.accent
+                                    color: Tokens.foreground
                                     font.family: Tokens.fontFamily
-                                    font.pixelSize: Tokens.fontCaption
-                                    font.bold: true
-                                    font.letterSpacing: 1
-                                    bottomPadding: Tokens.spaceXs
+                                    font.pixelSize: Tokens.fontSubtitle
+                                    font.weight: Font.DemiBold
                                 }
                                 Repeater {
                                     model: modelData.items
-                                    delegate: Row {
+                                    delegate: Item {
                                         required property var modelData
-                                        spacing: Tokens.spaceLg
-                                        // The key is what the eye looks for:
-                                        // brightest and bold. What it does is
-                                        // secondary text.
+                                        width: column.width
+                                        height: Math.max(Tokens.px(38), does.implicitHeight + Tokens.px(14))
                                         Text {
+                                            id: does
                                             textFormat: Text.PlainText
-                                            width: column.keyWidth
-                                            text: modelData.keys
-                                            color: Tokens.foregroundBright
-                                            font.family: Tokens.fontFamily
-                                            font.pixelSize: Tokens.fontSmall
-                                            font.bold: true
-                                            wrapMode: Text.WordWrap
-                                        }
-                                        Text {
-                                            textFormat: Text.PlainText
-                                            width: flow.doesWidth
+                                            anchors.left: parent.left
+                                            anchors.right: key.left
+                                            anchors.rightMargin: Tokens.px(15)
+                                            anchors.verticalCenter: parent.verticalCenter
                                             text: modelData.does
                                             color: Tokens.foreground
                                             font.family: Tokens.fontFamily
                                             font.pixelSize: Tokens.fontSmall
                                             wrapMode: Text.WordWrap
+                                        }
+                                        Text {
+                                            id: key
+                                            textFormat: Text.PlainText
+                                            anchors.right: parent.right
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: Math.min(implicitWidth, parent.width * 0.55)
+                                            horizontalAlignment: Text.AlignRight
+                                            text: modelData.keys
+                                            color: Tokens.foregroundDim
+                                            font.family: Tokens.fontFamily
+                                            font.pixelSize: Tokens.fontCaption
+                                            font.weight: Font.Medium
+                                            wrapMode: Text.WordWrap
+                                        }
+                                        Rectangle {
+                                            anchors.bottom: parent.bottom
+                                            width: parent.width
+                                            height: Tokens.borderWidth
+                                            color: Tokens.line
                                         }
                                     }
                                 }
@@ -184,5 +152,6 @@ Item {
                 }
             }
         }
+        ScrollIndicator { target: scroller }
     }
 }

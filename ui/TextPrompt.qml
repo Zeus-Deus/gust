@@ -83,7 +83,7 @@ FocusScope {
     // Keep controls behind a modal prompt visually separate from its actions.
     Rectangle {
         anchors.fill: parent
-        color: Tokens.withAlpha(Tokens.backgroundDark, 0.68)
+        color: Tokens.scrim
     }
     MouseArea {
         anchors.fill: parent
@@ -91,45 +91,44 @@ FocusScope {
         onClicked: root.close()
     }
 
-    Rectangle {
+    Sheet {
         id: card
         anchors.centerIn: parent
-        width: Math.min(parent.width - Tokens.spaceXl * 2, Math.round(420 * Tokens.spacingScale))
-        height: column.implicitHeight + Tokens.spaceXxl * 2
-        color: Tokens.menuBackground
-        border.color: root.errorText !== "" ? Tokens.danger : Tokens.border
-        border.width: Tokens.borderWidth
-        radius: Tokens.radius
-
-        // Swallow clicks so the scrim does not close the prompt.
-        MouseArea { anchors.fill: parent }
+        width: Math.min(parent.width - Tokens.spaceXl * 2, Tokens.px(600))
+        height: headHeight + column.implicitHeight + Tokens.px(18) + Tokens.px(22)
+        title: root.title
+        onDismissed: root.close()
 
         Column {
             id: column
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.margins: Tokens.spaceXxl
-            spacing: Tokens.spaceXl
+            x: Tokens.px(22)
+            y: Tokens.px(18)
+            width: parent.width - x * 2
+            spacing: Tokens.px(16)
 
             Text {
                 textFormat: Text.PlainText
-                text: root.title
                 width: parent.width
-                elide: Text.ElideRight
-                color: Tokens.foregroundBright
+                text: root.hint
+                color: Tokens.foregroundDim
                 font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSubtitle
-                font.bold: true
+                font.pixelSize: Tokens.fontSmall
+                wrapMode: Text.Wrap
+                visible: text !== ""
             }
 
             Rectangle {
                 width: parent.width
-                height: Tokens.controlHeight
-                color: Tokens.backgroundDark
-                border.color: field.activeFocus ? Tokens.accent : Tokens.border
-                border.width: Tokens.borderWidth
+                height: Tokens.px(46)
+                color: Tokens.hover
                 radius: Tokens.radius
+                Rectangle {
+                    anchors.bottom: parent.bottom
+                    width: parent.width
+                    height: Tokens.borderWidth * 2
+                    color: root.errorText !== "" ? Tokens.danger : Tokens.accent
+                    visible: field.activeFocus || root.errorText !== ""
+                }
 
                 TextInput {
                     id: field
@@ -137,8 +136,8 @@ FocusScope {
                     Accessible.name: root.title
                     Accessible.description: root.errorText || root.hint
                     anchors.fill: parent
-                    anchors.leftMargin: Tokens.spaceMd
-                    anchors.rightMargin: Tokens.spaceMd
+                    anchors.leftMargin: Tokens.px(10)
+                    anchors.rightMargin: Tokens.px(10)
                     verticalAlignment: TextInput.AlignVCenter
                     // A secret must not be readable over a shoulder or in a
                     // screenshot. Set by the caller, never guessed from the
@@ -152,7 +151,7 @@ FocusScope {
                     selectionColor: Tokens.accent
                     selectedTextColor: Tokens.background
                     font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontBody
+                    font.pixelSize: Tokens.fontTitle
                     clip: true
                     // IME composition must win over file shortcuts.
                     Keys.onPressed: function (event) {
@@ -169,88 +168,47 @@ FocusScope {
                 }
             }
 
-            Text {
-                textFormat: Text.PlainText
+            Item {
                 width: parent.width
-                text: root.errorText !== "" ? root.errorText : root.hint
-                color: root.errorText !== "" ? Tokens.danger : Tokens.foregroundDim
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSmall
-                wrapMode: Text.Wrap
-                visible: text !== ""
-            }
+                height: Math.max(buttons.height, warning.implicitHeight)
+                Text {
+                    id: warning
+                    textFormat: Text.PlainText
+                    anchors.left: parent.left
+                    anchors.right: buttons.left
+                    anchors.rightMargin: Tokens.spaceXl
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.errorText
+                    color: Tokens.danger
+                    font.family: Tokens.fontFamily
+                    font.pixelSize: Tokens.fontSmall
+                    wrapMode: Text.Wrap
+                }
+                Row {
+                    id: buttons
+                    anchors.right: parent.right
+                    spacing: Tokens.px(10)
+                    // A prompt can change its action in the same event that
+                    // opens the next step. Keep the right edge fixed before polish.
+                    width: cancelButton.width + spacing + acceptButton.width
 
-            Row {
-                spacing: Tokens.spaceMd
-                anchors.right: parent.right
-                // A prompt can change its action in the same event that
-                // opens the next step. Keep the right edge fixed before polish.
-                width: cancelButton.width + spacing + acceptButton.width
-
-                Rectangle {
-                    id: cancelButton
-                    width: cancelLabel.implicitWidth + Tokens.rowPaddingX * 2
-                    height: Tokens.controlHeight
-                    color: cancelArea.containsMouse ? Tokens.backgroundLighter : "transparent"
-                    border.color: Tokens.border
-                    border.width: Tokens.borderWidth
-                    radius: Tokens.radius
-                    Text {
-                        textFormat: Text.PlainText
-                        id: cancelLabel
-                        anchors.centerIn: parent
-                        text: qsTr("Cancel")
-                        color: Tokens.foreground
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                    }
-                    MouseArea {
-                        id: cancelArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
+                    PushButton {
+                        id: cancelButton
+                        label: qsTr("Cancel")
+                        focused: false
                         onClicked: root.close()
                     }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: cancelLabel.text
-                    Accessible.onPressAction: root.close()
-                }
-
-                Rectangle {
-                    id: acceptButton
-                    width: Math.min(okLabel.implicitWidth + Tokens.rowPaddingX * 2,
-                                    Math.max(0, column.width - cancelButton.width - parent.spacing))
-                    height: Tokens.controlHeight
-                    enabled: root.canAccept
-                    color: enabled ? Tokens.withAlpha(Tokens.accent, okArea.containsMouse ? 0.22 : 0.1)
-                                   : "transparent"
-                    border.color: enabled ? Tokens.accent : Tokens.border
-                    border.width: Tokens.borderWidth
-                    radius: Tokens.radius
-                    Text {
-                        textFormat: Text.PlainText
-                        id: okLabel
-                        anchors.centerIn: parent
-                        width: Math.max(0, parent.width - Tokens.spaceMd * 2)
-                        elide: Text.ElideRight
-                        horizontalAlignment: Text.AlignHCenter
-                        text: root.allowEmpty && root.emptyAcceptText !== "" && field.text.trim() === ""
-                              ? root.emptyAcceptText : root.acceptText
-                        color: root.canAccept ? Tokens.foregroundBright : Tokens.foregroundDim
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                        font.bold: true
-                    }
-                    MouseArea {
-                        id: okArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
+                    PushButton {
+                        id: acceptButton
+                        raised: true
+                        focused: false
+                        enabled: root.canAccept
+                        available: root.canAccept
+                        width: Math.min(implicitWidth, Math.max(0, column.width - cancelButton.width - parent.spacing))
+                        label: root.allowEmpty && root.emptyAcceptText !== "" && field.text.trim() === ""
+                               ? root.emptyAcceptText : root.acceptText
                         onClicked: root.accepted(field.text)
                     }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: okLabel.text
-                    Accessible.onPressAction: if (root.canAccept) root.accepted(field.text)
                 }
             }
         }

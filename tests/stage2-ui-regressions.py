@@ -18,25 +18,8 @@ import subprocess
 import sys
 import zlib
 
-THEME = '''    property QtObject tokens: QtObject {
-        property int revision: 0
-        property int icons_rev: 0
-        property string name: "fixture"
-        property bool is_light: false
-        property real fontBase: 12
-        property real spacingScale: 1
-        function color(k) { return "#808080" }
-        function metric(k) {
-            return ({ font_base: fontBase, spacing_scale: spacingScale, selected_background_alpha: 0.2,
-                      normal_border_alpha: 0.5, border_width: 1 })[k] || 0
-        }
-        function icon_look(k) { return "" }
-        function reload() {}
-        function watch_theme() {}
-    }'''
-THEME_SOURCE = '''    property ThemeTokens tokens: ThemeTokens {
-        Component.onCompleted: watch_theme()
-    }'''
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+import qml_module  # noqa: E402
 
 MAIN_FUNCTIONS = ["selectionSettling", "askBulkRename", "askBulkPattern", "askRename", "askOwner",
                   "askTrash", "cancelDeletePlan", "showDeletePlan", "openContextMenu", "popupContextMenu", "chooserAccept", "activateRow"]
@@ -92,18 +75,7 @@ def main():
     # The ui files become module com.gust.app, as in production, so files
     # that use Tokens without importing the module (WheelScroll) resolve.
     module = out / "imports/com/gust/app"
-    module.mkdir(parents=True)
-    ui = module
-    for p in ui_files:
-        if p.name != "Tokens.qml":
-            shutil.copy2(p, ui / p.name)
-    tokens = (source / "ui/Tokens.qml").read_text()
-    if tokens.count(THEME_SOURCE) != 1:
-        raise SystemExit("Tokens.qml ThemeTokens block changed; update the runner")
-    tokens = tokens.replace(THEME_SOURCE, THEME).replace("import com.gust.app\n", "")
-    (module / "Tokens.qml").write_text(tokens)
-    types = "".join(f"{p.stem} 1.0 {p.name}\n" for p in ui_files if p.name != "Tokens.qml")
-    (module / "qmldir").write_text("module com.gust.app\nsingleton Tokens 1.0 Tokens.qml\n" + types)
+    ui = qml_module.install(module, source, leave_out=())
 
     tests = out / "tests"
     tests.mkdir()

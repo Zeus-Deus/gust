@@ -50,7 +50,7 @@ expect "a .tar.gz is an archive labelled tar"   "$(look_of archive.tar.gz 1)+$(l
 expect "an empty file is a blank page"          "$(look_of empty 3)" "empty"
 expect "a broken link is drawn as broken"       "$(look_of broken-link 0)" "broken"
 expect "every row on screen draws its icon"     "all(r['shown'] for r in d['icons'])" "True"
-expect "the Nerd Font glyphs are available"     "d['nerdGlyphs']" "True"
+expect "the icon font is there"                 "d['iconFont']" "Gust Icons"
 shot 31a-rows-icons
 
 say "31b · emblems: read-only, no access, mount point, link, broken link"
@@ -71,6 +71,24 @@ palette_open >/dev/null; key Escape; sleep 0.8
 expect "grid view"                                   "d['view']" "grid"
 expect "every tile on screen draws its icon"          "all(r['shown'] for r in d['icons'])" "True"
 shot 31c-grid-icons
+
+say "31c2 · back from Browse, every tile still shows its own file"
+# Tiles were once recycled while the rows arrived, and kept another file's
+# picture under the right name.
+pics="$look/shots"; mkdir -p "$pics/old" "$pics/new"
+for i in $(seq -w 1 24); do
+  magick -size 64x48 "xc:hsl($((10#$i * 15)),70%,50%)" "$pics/p$i.png"; printf x > "$pics/t$i.txt"
+done
+goto "$pics" || bad "could not open $pics"
+sleep 3
+for at in Home End; do
+  key "$at"; key F4; sleep 1.2; key F4; sleep 1.5
+  palette_open >/dev/null; key Escape; sleep 0.8
+  expect "$at: there are tiles to check" "sum(1 for i in d['icons'] if i['tileName']) > 0" "True"
+  expect "$at: every tile shows its own name and picture" \
+    "[i['name'] for i in d['icons'] if i['tileName'] and (i['tileName'] != i['name'] or (i['picture'] or '') != (i['wanted'] or ''))]" "[]"
+done
+goto "$look"; sleep 0.6
 
 say "31d · arrow keys still work after clicking empty space"
 if [[ "$MOUSE_OK" == 1 ]]; then
@@ -134,7 +152,6 @@ fi
 say "31f · a sort button in the toolbar, in every view"
 goto "$look"; sleep 0.8
 palette_run "View: Grid"; sleep 1.2
-expect_contains "the button says what the list is sorted by" "d['sortButtonText']" "Name"
 if [[ "$MOUSE_OK" == 1 ]]; then
   read -r WX WY WW WH <<<"$(win_geo)"
   read -r BX BY <<<"$(state "' '.join(map(str, d['sortButtonPoint']))")"
@@ -151,7 +168,6 @@ if [[ "$MOUSE_OK" == 1 ]]; then
   mouse click $((WX + MX)) $((WY + MY)); sleep 1.2
   expect "Descending flips only the direction" "d['model']['sort_ascending']" "False"
   expect "the field stayed Size" "d['model']['sort_field']" "size"
-  expect_contains "the button shows it" "d['sortButtonText']" "Size ▼"
   expect "the keyboard is back on the list" "d['focusOwner']" "listFocus"
   shot 31f-sorted
   # Put it back so later sections see the default.

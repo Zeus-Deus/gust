@@ -17,12 +17,14 @@ Rectangle {
     signal closed()
 
     anchors.fill: parent
-    color: Tokens.withAlpha(Tokens.background, 0.6)
+    color: "transparent"
     visible: false
     z: 90
 
-    /// True when opened with Ctrl+L: folders come before actions.
+    /// True when opened with Ctrl+L: where to go, not what to do.
     property bool jumpFirst: false
+    /// Offered before anything is typed there: [{label, path, hint}].
+    property var places: []
 
     function open() {
         jumpFirst = false
@@ -60,7 +62,7 @@ Rectangle {
         if (!root.model || t.length === 0) return []
         let hits = []
         try { hits = JSON.parse(root.model.jump_query(t, limit)) } catch (e) { hits = [] }
-        return hits.map(h => ({ kind: "path", label: "Go to " + h.shown, payload: h.path,
+        return hits.map(h => ({ kind: "path", label: root.jumpFirst ? h.shown : "Go to " + h.shown, payload: h.path,
                                 hint: h.source }))
     }
     /// Open with a query already typed, for a key that means one section of
@@ -81,38 +83,41 @@ Rectangle {
     }
 
     readonly property var allActions: [
+        { id: "new-tab",      label: "New tab",               hint: "Ctrl+T" },
+        { id: "close-tab",    label: "Close tab",             hint: "Ctrl+W" },
+        { id: "split",        label: "Split: two panes",      hint: "" },
+        { id: "unsplit",      label: "Split: one pane",       hint: "" },
+        { id: "new-folder",   label: "New folder",            hint: "Ctrl+N", picker: true },
+        { id: "new-file",     label: "New file",              hint: "Ctrl+Shift+N" },
+        { id: "connect",      label: "Connect to a computer or cloud…", hint: "" },
         { id: "search",       label: "Search everywhere",     hint: "Ctrl+F" },
         { id: "search-here",  label: "Search here and below", hint: "Ctrl+Shift+F", picker: true },
-        { id: "tag-1",        label: "Tag red",                hint: "Alt+1" },
-        { id: "tag-2",        label: "Tag orange",             hint: "Alt+2" },
-        { id: "tag-3",        label: "Tag yellow",             hint: "Alt+3" },
-        { id: "tag-4",        label: "Tag green",              hint: "Alt+4" },
-        { id: "tag-5",        label: "Tag blue",               hint: "Alt+5" },
-        { id: "tag-6",        label: "Tag purple",             hint: "Alt+6" },
-        { id: "tag-7",        label: "Tag gray",               hint: "Alt+7" },
-        { id: "tag-clear",    label: "Remove colour tags",     hint: "Alt+0" },
+        { id: "keys",         label: "Show all keys",         hint: "?" },
+        { id: "settings",     label: "Settings",              hint: "Ctrl+," },
+        { id: "view-grid",    label: "View: Grid",            hint: "", picker: true },
+        { id: "view-mixed",   label: "View: Folders, then a list", hint: "", picker: true },
+        { id: "view-rows",    label: "View: List",            hint: "", picker: true },
+        { id: "view-columns", label: "View: Browse",          hint: "F4", picker: true },
+        { id: "sort-name",    label: "Sort by name",          hint: "", picker: true },
+        { id: "sort-kind",    label: "Sort by kind",          hint: "", picker: true },
+        { id: "sort-size",    label: "Sort by size",          hint: "", picker: true },
+        { id: "sort-modified",label: "Sort by date",          hint: "", picker: true },
+        { id: "toggle-hidden",label: "Toggle hidden files",   hint: "Ctrl+H", picker: true },
+        { id: "toggle-sidebar", label: "Collapse or expand the sidebar", hint: "F8", picker: true },
+        { id: "pin-here",     label: "Pin this folder to the sidebar", hint: "Ctrl+B" },
+        { id: "recent",       label: "Recent files",          hint: "" },
+        { id: "trash-view",   label: "Open the Trash",        hint: "" },
+        { id: "up",           label: "Go up one folder",      hint: "", picker: true },
+        { id: "reload",       label: "Reload this folder",    hint: "Ctrl+R", picker: true },
         { id: "bulk",         label: "Rename selection (edit the names)", hint: "F2" },
         { id: "bulk-pattern", label: "Rename selection by pattern",       hint: "" },
         { id: "compress",     label: "Compress to .tar.zst",  hint: "" },
         { id: "extract",      label: "Extract here",          hint: "" },
-        { id: "split",        label: "Split: two panes",      hint: "" },
-        { id: "unsplit",      label: "Split: one pane",       hint: "" },
         { id: "send-copy",    label: "Copy to other pane",    hint: "F5" },
         { id: "send-move",    label: "Move to other pane",    hint: "F6" },
         { id: "device-send",  label: "Send a copy to a device…", hint: "" },
         { id: "device-sharing", label: "Share with iPhone, iPad or another device…", hint: "" },
         { id: "device-share-here", label: "Let devices open this folder…", hint: "" },
-        { id: "view-rows",    label: "View: Rows",            hint: "", picker: true },
-        { id: "sort-name",    label: "Sort by name",          hint: "", picker: true },
-        { id: "sort-kind",    label: "Sort by kind",          hint: "", picker: true },
-        { id: "sort-size",    label: "Sort by size",          hint: "", picker: true },
-        { id: "sort-modified",label: "Sort by date",          hint: "", picker: true },
-        { id: "view-grid",    label: "View: Grid",            hint: "", picker: true },
-        { id: "view-columns", label: "View: Browse",          hint: "F4", picker: true },
-        { id: "toggle-sidebar", label: "Sidebar on / off",    hint: "F8", picker: true },
-        { id: "toggle-hidden",label: "Toggle hidden files",   hint: "Ctrl+H", picker: true },
-        { id: "new-folder",   label: "New folder",            hint: "Ctrl+N", picker: true },
-        { id: "new-file",     label: "New file",              hint: "Ctrl+Shift+N" },
         { id: "template-menu", label: qsTr("New from template"), hint: "▸" },
         { id: "make-link",    label: "Make link",             hint: "" },
         { id: "run",          label: "Run program…",          hint: "" },
@@ -129,14 +134,14 @@ Rectangle {
         { id: "paste",        label: "Paste here",            hint: "Ctrl+V" },
         { id: "terminal",     label: "Open terminal here",    hint: "" },
         { id: "trash",        label: "Move to Trash",         hint: "Delete" },
-        { id: "reload",       label: "Reload this folder",    hint: "Ctrl+R", picker: true },
-        { id: "up",           label: "Go up one folder",      hint: "", picker: true },
-        { id: "keys",         label: "Show all keys",         hint: "?" },
-        { id: "settings",     label: "Settings",              hint: "Ctrl+," },
-        { id: "trash-view",   label: "Open the Trash",        hint: "" },
-        { id: "recent",       label: "Recent files",          hint: "" },
-        { id: "connect",      label: "Connect to a computer or cloud…", hint: "" },
-        { id: "pin-here",     label: "Pin this folder to the sidebar", hint: "Ctrl+B" }
+        { id: "tag-1",        label: "Tag red",                hint: "Alt+1" },
+        { id: "tag-2",        label: "Tag orange",             hint: "Alt+2" },
+        { id: "tag-3",        label: "Tag yellow",             hint: "Alt+3" },
+        { id: "tag-4",        label: "Tag green",              hint: "Alt+4" },
+        { id: "tag-5",        label: "Tag blue",               hint: "Alt+5" },
+        { id: "tag-6",        label: "Tag purple",             hint: "Alt+6" },
+        { id: "tag-7",        label: "Tag gray",               hint: "Alt+7" },
+        { id: "tag-clear",    label: "Remove colour tags",     hint: "Alt+0" }
     ]
 
     ListModel { id: results }
@@ -292,6 +297,11 @@ Rectangle {
         return false
     }
 
+    function filterRow(t) {
+        return { kind: "action", label: "Filter this folder for \"" + t + "\"", payload: "filter:" + t,
+                 hint: "current folder only" }
+    }
+
     function rebuild(text) {
         results.clear()
         const t = text.trim()
@@ -331,15 +341,31 @@ Rectangle {
         }
         const lower = t.toLowerCase()
         const folders = jumpRows(t, root.jumpFirst ? 6 : 3)
-        if (root.jumpFirst) for (const f of folders) results.append(f)
+        if (root.jumpFirst) {
+            // The places in the sidebar by name, then folders used before.
+            const own = root.places.filter(p => p.label.toLowerCase().indexOf(lower) !== -1)
+            for (const p of own) results.append({ kind: "path", label: p.label, payload: p.path, hint: p.hint })
+            for (const f of folders)
+                if (!own.some(p => p.path === f.payload)) results.append(f)
+            if (t !== "" && !root.picker)
+                results.append({ kind: "action", label: qsTr("Search everywhere for \"%1\"").arg(t), payload: "search:" + t, hint: "Ctrl+F" })
+            else if (t !== "") results.append(filterRow(t))
+            return
+        }
+        // As typed first, then any that has all the words: "open trash"
+        // is how one asks for "Open the Trash".
+        const words = lower.split(/\s+/)
+        const spread = []
         for (var i = 0; i < allActions.length; i++) {
             const a = allActions[i]
             if (root.picker && !a.picker) continue
             if (a.id === "template-menu" && !root.canUseTemplates) continue
-            if (lower === "" || a.label.toLowerCase().indexOf(lower) !== -1)
-                results.append({ kind: "action", label: a.label, payload: a.id,
-                                 hint: a.hint })
+            const label = a.label.toLowerCase()
+            const row = { kind: "action", label: a.label, payload: a.id, hint: a.hint }
+            if (label.indexOf(lower) !== -1) results.append(row)
+            else if (words.length > 1 && words.every(w => label.indexOf(w) !== -1)) spread.push(row)
         }
+        for (const row of spread) results.append(row)
         // The user's own actions that fit the selection.
         if (!root.picker) {
             let custom = []
@@ -348,160 +374,210 @@ Rectangle {
                 if (lower === "" || c.name.toLowerCase().indexOf(lower) !== -1)
                     results.append({ kind: "action", label: c.name, payload: "custom:" + c.id, hint: "action" })
         }
-        if (!root.jumpFirst) for (const f of folders) results.append(f)
+        for (const f of folders) results.append(f)
         // Scope is stated explicitly — never an implicit recursive crawl.
         if (t.length > 0) {
-            results.append({
-                kind: "action",
-                label: "Filter this folder for \"" + t + "\"",
-                payload: "filter:" + t,
-                hint: "current folder only"
-            })
+            results.append(filterRow(t))
         }
     }
 
-    MouseArea {
-        anchors.fill: parent
-        onClicked: root.close()
+    /// An icon for a command; places have the folder's own.
+    readonly property var icons: ({
+        "new-tab": "plus", "close-tab": "close", split: "split", unsplit: "split", "new-folder": "new-folder",
+        "new-file": "documents", connect: "drive", keys: "keys", settings: "settings", undo: "undo",
+        "toggle-hidden": "preview", reload: "refresh", search: "search", "search-here": "search", grep: "search",
+        trash: "trash", "trash-view": "trash", "empty-trash": "trash", rename: "edit", bulk: "edit", copy: "copy",
+        cut: "cut", paste: "paste", duplicate: "copy", compress: "archive", extract: "archive", permissions: "lock",
+        owner: "user", terminal: "terminal", "open-admin": "shield", quicklook: "expand", recent: "recent",
+        "view-grid": "grid", "view-rows": "rows", "view-mixed": "folder", "toggle-browse": "browse",
+        "pin-here": "pin", "pin-row": "pin", "select-all": "check", "open-with": "open", run: "play",
+        "template-menu": "templates", "make-link": "link", "copy-path": "link"
+    })
+    function iconOf(kind, payload) {
+        if (icons[payload]) return icons[payload]
+        if (payload.startsWith("filter:")) return "filter"
+        if (payload.startsWith("search:")) return "search"
+        if (payload.startsWith("sort")) return "sort"
+        if (payload.startsWith("tag")) return "tag"
+        if (payload.startsWith("device-")) return "share"
+        if (payload.startsWith("openwith:")) return "open"
+        return "next"
     }
 
     Rectangle {
+        anchors.fill: parent
+        color: Tokens.scrim
+        MouseArea { anchors.fill: parent; onClicked: root.close(); onWheel: (wheel) => { wheel.accepted = true } }
+    }
+
+    Sheet {
+        id: card
         anchors.horizontalCenter: parent.horizontalCenter
-        y: Math.round(parent.height * 0.16)
-        width: Math.min(parent.width * 0.7, Math.round(520 * Tokens.spacingScale))
-        height: box.implicitHeight + Tokens.spaceXl * 2
-        color: Tokens.menuBackground
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.border
-        radius: Tokens.radius
+        // Its top stays put while the list under it changes length.
+        y: Math.round(Math.max(parent.height * 0.05, (parent.height - tallest) / 2))
+        readonly property real tallest: Math.min(parent.height * 0.9, headHeight + caption.height + list.rowSize * 8)
+        width: Math.min(parent.width * 0.92, Tokens.px(710))
+        height: Math.min(tallest, headHeight + caption.height + results.count * list.rowSize + Tokens.borderWidth)
+        lit: input.activeFocus
+        icon: root.jumpFirst ? "folder" : "menu"
+        onDismissed: root.close()
 
-        MouseArea { anchors.fill: parent }
-
-        Column {
-            id: box
-            anchors.centerIn: parent
-            width: parent.width - Tokens.spaceXl * 2
-            spacing: Tokens.spaceLg
-
-            Row {
-                spacing: Tokens.spaceLg
-                width: parent.width
-                Text {
-                    textFormat: Text.PlainText
-                    text: ":"
-                    color: Tokens.accent
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontSubtitle
-                }
-                TextInput {
-                    id: input
-                    objectName: "paletteInput"
-                    width: parent.width - Tokens.spaceXxl
-                    color: Tokens.foregroundBright
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontSubtitle
-                    selectionColor: Tokens.withAlpha(Tokens.accent, 0.4)
-                    selectByMouse: true
-                    // A text field owns its keys: file shortcuts must not fire
-                    // while typing here (plan §8).
-                    onTextChanged: {
-                        if (root.model) root.model.jump_stop()
-                        root.rebuildAndAnnounce(text)
-                    }
-                    Keys.onEscapePressed: root.close()
-                    Keys.onPressed: (event) => {
-                        if (root.jumpFirst && event.key === Qt.Key_L
-                                && event.modifiers === Qt.ControlModifier && !input.inputMethodComposing) {
-                            input.selectAll()
-                            event.accepted = true
-                        }
-                    }
-                    // Tab: complete a typed path like a shell; on a folder
-                    // row, put its path in the box to keep going deeper.
-                    Keys.onTabPressed: (event) => {
-                        event.accepted = true
-                        const t = input.text
-                        if (t.startsWith("/") || t.startsWith("~")) {
-                            root.model.jump_complete(t)
-                            return
-                        }
-                        if (results.count > 0) {
-                            const it = results.get(Math.max(0, list.currentIndex))
-                            if (it.kind === "path") {
-                                input.text = it.payload + "/"
-                                input.cursorPosition = input.text.length
-                            }
-                        }
-                    }
-                    Keys.onReturnPressed: root.accept()
-                    Keys.onEnterPressed: root.accept()
-                    Keys.onDownPressed: list.currentIndex = Math.min(list.currentIndex + 1, results.count - 1)
-                    Keys.onUpPressed: list.currentIndex = Math.max(list.currentIndex - 1, 0)
-
-                    Accessible.role: Accessible.EditableText
-                    Accessible.name: "Command and path input"
+        heading: TextInput {
+            id: input
+            objectName: "paletteInput"
+            anchors.fill: parent
+            verticalAlignment: TextInput.AlignVCenter
+            clip: true
+            color: Tokens.foreground
+            font.family: Tokens.fontFamily
+            font.pixelSize: Math.round((Tokens.fontTitle + Tokens.fontHeading) / 2)
+            selectionColor: Tokens.accent
+            selectedTextColor: Tokens.background
+            selectByMouse: true
+            // A text field owns its keys: file shortcuts must not fire
+            // while typing here (plan §8).
+            onTextChanged: {
+                if (root.model) root.model.jump_stop()
+                root.rebuildAndAnnounce(text)
+            }
+            Keys.onEscapePressed: root.close()
+            Keys.onPressed: (event) => {
+                if (root.jumpFirst && event.key === Qt.Key_L
+                        && event.modifiers === Qt.ControlModifier && !input.inputMethodComposing) {
+                    input.selectAll()
+                    event.accepted = true
                 }
             }
-
-            Rectangle {
-                width: parent.width
-                height: Tokens.borderWidth
-                color: Tokens.line
-            }
-
-            ListView {
-                id: list
-                WheelScroll { view: list }
-                width: parent.width
-                height: Math.min(results.count, 8) * Tokens.rowHeight
-                model: results
-                clip: true
-                currentIndex: 0
-                highlightMoveDuration: 0
-
-                delegate: Rectangle {
-                    width: list.width
-                    height: Tokens.rowHeight
-                    color: index === list.currentIndex
-                           ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.16))
-                           : "transparent"
-
-                    Row {
-                        anchors.fill: parent
-                        anchors.leftMargin: Tokens.spaceLg
-                        anchors.rightMargin: Tokens.spaceLg
-
-                        Text {
-                            textFormat: Text.PlainText
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - hintText.implicitWidth - Tokens.spaceLg
-                            text: model.label
-                            color: index === list.currentIndex ? Tokens.selectedText : Tokens.foreground
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontBody
-                            elide: Text.ElideRight
-                        }
-                        Text {
-                            textFormat: Text.PlainText
-                            id: hintText
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: model.hint
-                            color: Tokens.foregroundDim
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontCaption
-                        }
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: { list.currentIndex = index; root.accept() }
-                    }
-
-                    Accessible.role: Accessible.ListItem
-                    Accessible.name: model.label + " " + model.hint
+            // Tab: complete a typed path like a shell; on a folder
+            // row, put its path in the box to keep going deeper.
+            Keys.onTabPressed: (event) => {
+                event.accepted = true
+                const t = input.text
+                if (t.startsWith("/") || t.startsWith("~")) {
+                    root.model.jump_complete(t)
+                    return
                 }
+                if (results.count > 0) {
+                    const it = results.get(Math.max(0, list.currentIndex))
+                    if (it.kind === "path") {
+                        input.text = it.payload + "/"
+                        input.cursorPosition = input.text.length
+                    }
+                }
+            }
+            Keys.onReturnPressed: root.accept()
+            Keys.onEnterPressed: root.accept()
+            Keys.onDownPressed: list.currentIndex = Math.min(list.currentIndex + 1, results.count - 1)
+            Keys.onUpPressed: list.currentIndex = Math.max(list.currentIndex - 1, 0)
+
+            Accessible.role: Accessible.EditableText
+            Accessible.name: "Command and path input"
+            Text {
+                textFormat: Text.PlainText
+                anchors.fill: parent
+                verticalAlignment: Text.AlignVCenter
+                visible: input.text === "" && !input.inputMethodComposing
+                text: root.jumpFirst ? qsTr("Go to a folder or path") : qsTr("Find a command")
+                color: Tokens.foregroundDim
+                font: input.font
+                elide: Text.ElideRight
             }
         }
+
+        Text {
+            id: caption
+            textFormat: Text.PlainText
+            x: Tokens.px(20)
+            height: Tokens.px(45)
+            verticalAlignment: Text.AlignVCenter
+            text: root.jumpFirst ? qsTr("Locations") : qsTr("Commands")
+            color: Tokens.foregroundDim
+            font.family: Tokens.fontFamily
+            font.pixelSize: Tokens.fontSmall
+        }
+        ListView {
+            id: list
+            readonly property real rowSize: Tokens.px(root.jumpFirst ? 57 : 50)
+            WheelScroll { view: list }
+            x: Tokens.borderWidth
+            y: caption.height
+            width: parent.width - x * 2
+            height: Math.max(0, parent.height - y)
+            model: results
+            clip: true
+            currentIndex: 0
+            highlightMoveDuration: 0
+            boundsBehavior: Flickable.StopAtBounds
+
+            delegate: Rectangle {
+                id: hit
+                readonly property bool lit: index === list.currentIndex
+                readonly property bool place: model.kind === "path"
+                width: list.width
+                height: list.rowSize
+                color: lit ? Tokens.pick : hitMouse.containsMouse ? Tokens.hover : "transparent"
+                Rectangle {
+                    visible: hit.lit
+                    width: Tokens.borderWidth * 3
+                    height: parent.height
+                    color: Tokens.accent
+                }
+                Item {
+                    id: hitArt
+                    x: Tokens.px(19)
+                    width: Tokens.px(40)
+                    height: parent.height
+                    FileIcon {
+                        visible: hit.place
+                        anchors.centerIn: parent
+                        size: Tokens.px(36)
+                        look: hit.place ? Tokens.iconLook("d:" + model.payload) || "folder" : ""
+                        open: hit.lit
+                    }
+                    Glyph {
+                        visible: !hit.place
+                        anchors.centerIn: parent
+                        name: hit.place ? "" : root.iconOf(model.kind, model.payload)
+                        color: hit.lit ? Tokens.foreground : Tokens.foregroundDim
+                    }
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: hitArt.x + hitArt.width + Tokens.px(14)
+                    width: Math.max(0, hintText.x - x - Tokens.spaceXl)
+                    text: model.label
+                    color: Tokens.foreground
+                    font.family: Tokens.fontFamily
+                    font.pixelSize: Tokens.fontBody
+                    font.weight: Font.Medium
+                    elide: hit.place ? Text.ElideMiddle : Text.ElideRight
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    id: hintText
+                    anchors.right: parent.right
+                    anchors.rightMargin: Tokens.px(20)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: model.hint
+                    color: hit.lit ? Tokens.foreground : Tokens.foregroundDim
+                    font.family: Tokens.fontFamily
+                    font.pixelSize: Tokens.fontCaption
+                    font.weight: Font.Medium
+                }
+                MouseArea {
+                    id: hitMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: { list.currentIndex = index; root.accept() }
+                }
+
+                Accessible.role: Accessible.ListItem
+                Accessible.name: model.label + " " + model.hint
+            }
+        }
+        ScrollIndicator { target: list }
     }
 
     function accept() {

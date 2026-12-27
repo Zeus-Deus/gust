@@ -83,8 +83,13 @@ Item {
                 id: crumb
                 spacing: 0
                 readonly property bool included: x >= crumbRow.firstX
-                readonly property real separator: sep.visible ? sep.implicitWidth : 0
-                width: separator + crumbText.implicitWidth + Tokens.spaceLg
+                readonly property real separator: sep.visible ? sep.width : 0
+                readonly property bool last: index === rep.count - 1
+                // Its own height, not that of what is in it: a Row leaves out a
+                // child with no size, so a name squeezed to nothing would drop
+                // out of the path, fit again, come back, and never settle.
+                height: crumbBox.height
+                width: separator + Math.min(crumbText.implicitWidth, last ? Infinity : Tokens.px(154)) + Tokens.px(16)
                 // Keep the measured slot in the Row, but never let a hidden
                 // ancestor accept clicks, drops or accessibility actions.
                 opacity: included ? 1 : 0
@@ -96,26 +101,25 @@ Item {
                 readonly property string crumbPath: modelData.split("\t")[0]
                 readonly property string crumbName: modelData.split("\t").slice(1).join("\t")
                 readonly property real crumbCenter: crumbBox.x + crumbBox.width / 2
-                Text {
-                    textFormat: Text.PlainText
+                Glyph {
                     id: sep
                     // The root crumb is itself "/", so the crumb after it
                     // needs no separator ("/ tmp", not "/ / tmp"). A place's
                     // name is not a separator: "nas / Shared".
                     visible: index > 1 || (index === 1 && root.fromPlace)
-                    text: "/"
+                    name: "next"
+                    size: Tokens.px(15)
+                    width: Tokens.px(19)
                     color: Tokens.foregroundDim
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontBody
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 Rectangle {
                     id: crumbBox
                     width: root.overflowing && index === rep.count - 1
-                           ? Math.max(0, Math.min(crumb.width, root.width - cut.width) - crumb.separator)
+                           ? Math.max(1, Math.min(crumb.width, root.width - cut.width) - crumb.separator)
                            : crumb.width - crumb.separator
-                    height: Math.max(0, root.height - Tokens.spaceSm)
-                    color: hover.hovered ? Tokens.withAlpha(Tokens.foreground, 0.08) : "transparent"
+                    height: Math.max(1, root.height - Tokens.spaceSm)
+                    color: hover.hovered ? Tokens.hover : "transparent"
                     radius: Tokens.radius
 
                     HoverHandler { id: hover }
@@ -125,20 +129,22 @@ Item {
                         id: crumbText
                         objectName: "crumbLabel"
                         anchors.centerIn: parent
-                        width: Math.max(0, parent.width - Tokens.spaceLg)
+                        width: Math.max(0, parent.width - Tokens.px(16))
                         elide: Text.ElideMiddle
                         // Last crumb is the current folder: brighter, bolder.
                         text: crumbName
-                        color: index === rep.count - 1 ? Tokens.foregroundBright : Tokens.foreground
+                        color: crumb.last || hover.hovered ? Tokens.foreground : Tokens.foregroundDim
                         font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                        font.bold: index === rep.count - 1
+                        font.pixelSize: crumb.last ? Tokens.fontHeading : Tokens.fontSubtitle
+                        font.weight: crumb.last ? Font.DemiBold : Font.Medium
+                        font.letterSpacing: crumb.last ? -0.4 : 0
                     }
 
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.pathChosen(crumbPath)
+                        // Where you are already: type where to go instead.
+                        onClicked: crumb.last ? root.jumpRequested() : root.pathChosen(crumbPath)
                     }
 
                     // Drop onto a crumb: into that parent folder.
@@ -152,9 +158,9 @@ Item {
                     }
 
                     Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("Go to %1").arg(crumbName)
+                    Accessible.name: crumb.last ? qsTr("%1. Go to another folder").arg(crumbName) : qsTr("Go to %1").arg(crumbName)
                     Accessible.ignored: !crumb.included
-                    Accessible.onPressAction: if (crumb.included) root.pathChosen(crumbPath)
+                    Accessible.onPressAction: if (crumb.included) { if (crumb.last) root.jumpRequested(); else root.pathChosen(crumbPath) }
                 }
             }
         }
@@ -166,9 +172,9 @@ Item {
         objectName: "crumbCutBox"
         visible: root.overflowing
         anchors.left: parent.left
-        width: cutMark.implicitWidth + Tokens.spaceLg
+        width: cutMark.implicitWidth + Tokens.px(12)
         height: parent.height
-        color: Tokens.barBackground
+        color: Tokens.background
         Text {
             id: cutMark
             objectName: "crumbCut"

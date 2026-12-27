@@ -85,8 +85,8 @@ Item {
             if (dialog.open) { dialog.busy = false; dialog.close() }
             top.width = 900
             top.height = 760
-            Tokens.fontBase = 12
-            Tokens.spacingScale = 1
+            Tokens.tokens.fontBase = 12
+            Tokens.tokens.spacingScale = 1
         }
 
         /// `it`'s rectangle in the card's coordinates.
@@ -293,8 +293,8 @@ Item {
             // Main's minimum size, Ctrl+= at its top step, Roomy density.
             top.width = 520
             top.height = 320
-            Tokens.fontBase = 12 * 1.6
-            Tokens.spacingScale = 1.25
+            Tokens.tokens.fontBase = 12 * 1.6
+            Tokens.tokens.spacingScale = 1.25
             openWith(facts({ files: 0, dirs: 1, name: "Projects", place: "~" }))
             wait(0)
             const content = findChild(dialog, "permContent")

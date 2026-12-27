@@ -13,7 +13,7 @@ Item {
     z: 60
 
     property bool open: false
-    readonly property alias closeButton: close
+    readonly property Item closeButton: panel.closeButton
     readonly property alias scrollY: body.contentY
     // Parsed DirModel.settings_json(), bound by the window (never assigned
     // here, so every published snapshot arrives).
@@ -58,10 +58,10 @@ Item {
           options: [["true", qsTr("On")], ["false", qsTr("Off")]],
           note: "" },
         { key: "view", title: qsTr("Folders open as"),
-          options: [["grid", qsTr("Grid")], ["rows", qsTr("Rows")]],
+          options: [["grid", qsTr("Grid")], ["mixed", qsTr("Folders, then a list")], ["rows", qsTr("List")]],
           note: qsTr("A folder you switch keeps its own view") },
         { key: "sidebar", title: qsTr("Sidebar"),
-          options: [["true", qsTr("Show")], ["false", qsTr("Hide")]],
+          options: [["true", qsTr("Names")], ["false", qsTr("Icons only")]],
           note: "" },
         { key: "restore_tabs", title: qsTr("When Gust opens"),
           options: [["false", qsTr("One new tab")], ["true", qsTr("Last time's tabs")]],
@@ -99,8 +99,9 @@ Item {
             const button = row.buttons.itemAt(i)
             if (!button) continue
             const p = button.mapToItem(body, 0, 0)
-            if (p.x < 0 || p.x + button.width > body.width ||
-                p.y < 0 || p.y + button.height > body.height) continue
+            // Heights are not whole pixels here: half of one is not a cut.
+            if (p.x < -0.5 || p.x + button.width > body.width + 0.5 ||
+                p.y < -0.5 || p.y + button.height > body.height + 0.5) continue
             const center = button.mapToItem(null, button.width / 2, button.height / 2)
             points[button.modelData[0]] = [Math.round(center.x), Math.round(center.y)]
         }
@@ -164,7 +165,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: Tokens.withAlpha(Tokens.background, 0.82)
+        color: Tokens.scrim
         MouseArea { anchors.fill: parent; onClicked: root.hide() }
     }
 
@@ -181,73 +182,35 @@ Item {
         }
     }
 
-    Rectangle {
+    Sheet {
         id: panel
         anchors.centerIn: parent
-        width: Math.min(parent.width - Tokens.spaceXl * 4, Math.round(Tokens.rowHeight * 26))
-        readonly property real verticalInset: Math.min(Tokens.spaceSm, root.height / 16)
-        readonly property real bottomInset: Math.min(Tokens.spaceXl, root.height / 8)
-        height: Math.min(root.height - verticalInset * 2,
-                         header.height + col.implicitHeight + verticalInset * 2 + bottomInset)
-        color: Tokens.backgroundDark
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.outline
-        MouseArea { anchors.fill: parent }   // clicks inside do not close
-
-        Item {
-            id: header
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.topMargin: panel.verticalInset
-            anchors.leftMargin: Tokens.spaceXl
-            anchors.rightMargin: Tokens.spaceSm
-            // Leave the scrolling options most of the window even at large type and spacing.
-            height: Math.min(Math.max(heading.implicitHeight, Tokens.controlHeight), root.height / 4)
-
-            Text {
-                id: heading
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: qsTr("Settings")
-                color: Tokens.foregroundBright
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSubtitle
-            }
-            BarButton {
-                id: close
-                objectName: "settingsClose"
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                width: height
-                height: header.height
-                icon: "close"
-                label: qsTr("Close")
-                keys: "Esc"
-                onClicked: root.hide()
-            }
-        }
+        width: Math.min(parent.width * 0.94, Tokens.px(780))
+        height: Math.min(root.height * 0.94, headHeight + col.implicitHeight + pad(8) * 2 + foot.height)
+        title: qsTr("Settings")
+        closeName: "settingsClose"
+        onDismissed: root.hide()
 
         Flickable {
             id: body
             objectName: "settingsBody"
-            anchors.top: header.bottom
-            anchors.bottom: parent.bottom
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.margins: Tokens.spaceXl
-            anchors.topMargin: panel.verticalInset
-            anchors.bottomMargin: panel.bottomInset
+            anchors.top: parent.top
+            anchors.bottom: foot.top
+            anchors.leftMargin: panel.gutter
+            anchors.rightMargin: panel.gutter
+            anchors.topMargin: panel.pad(8)
             contentWidth: width
             contentHeight: col.implicitHeight
             flickableDirection: Flickable.VerticalFlick
             boundsBehavior: Flickable.StopAtBounds
             clip: true
+            WheelScroll { view: body }
 
             Column {
                 id: col
                 width: body.width
-                spacing: Tokens.spaceSm
 
                 Repeater {
                     id: rowRepeater
@@ -265,8 +228,10 @@ Item {
                         }
                         width: col.width
                         readonly property alias buttons: optionRepeater
-                        readonly property real availableWidth: width - Tokens.spaceSm * 2
-                        readonly property bool stacked: title.implicitWidth + Tokens.spaceSm
+                        readonly property real edge: { return panel.pad(12) }
+                        readonly property real pad: Tokens.px(11)
+                        readonly property real availableWidth: width - edge * 2
+                        readonly property bool stacked: title.implicitWidth + Tokens.spaceXl
                                                          + options.preferredWidth > availableWidth
                         // A row marked `live` takes its note from the snapshot.
                         readonly property string note: root.busyKey === modelData.key ? qsTr("Checking…")
@@ -276,37 +241,42 @@ Item {
                             : modelData.live === "omarchy" ? (root.s.is_omarchy ? qsTr("You can switch back any time")
                                                                                 : qsTr("Needs Omarchy"))
                             : modelData.note
-                        height: (noteText.visible ? noteText.y + noteText.height
-                                                  : options.y + options.height) + Tokens.spaceXs
-                        color: root.current === index
-                               ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.14))
-                               : "transparent"
+                        readonly property real words: title.height + (noteText.visible ? noteText.height + Tokens.px(3) : 0)
+                        height: stacked ? (noteText.visible ? noteText.y + noteText.height : options.y + options.height) + pad
+                                        : Math.max(words, options.height) + pad * 2
+                        color: root.current === index ? Tokens.pick : "transparent"
                         Rectangle {
                             visible: root.current === rowItem.index
-                            width: Math.max(2, Tokens.borderWidth * 2)
+                            width: Tokens.borderWidth * 3
                             height: parent.height
                             color: Tokens.accent
+                        }
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            width: parent.width
+                            height: Tokens.borderWidth
+                            color: Tokens.line
                         }
 
                         Text {
                             textFormat: Text.PlainText
                             id: title
-                            x: Tokens.spaceSm
-                            y: rowItem.stacked ? Tokens.spaceXs : Math.round((Tokens.controlHeight - height) / 2)
+                            x: rowItem.edge
+                            y: rowItem.stacked ? rowItem.pad : Math.round((rowItem.height - rowItem.words) / 2)
                             width: Math.min(implicitWidth, rowItem.availableWidth)
                             wrapMode: Text.Wrap
                             text: modelData.title
                             color: Tokens.foreground
                             font.family: Tokens.fontFamily
                             font.pixelSize: Tokens.fontBody
+                            font.weight: Font.Medium
                         }
                         Text {
                             id: noteText
                             textFormat: Text.PlainText
-                            x: Tokens.spaceSm
-                            y: rowItem.stacked ? options.y + options.height + Tokens.spaceXs
-                                               : Tokens.controlHeight - Tokens.spaceXs
-                            width: rowItem.availableWidth
+                            x: rowItem.edge
+                            y: rowItem.stacked ? options.y + options.height + Tokens.px(6) : title.y + title.height + Tokens.px(3)
+                            width: rowItem.stacked ? rowItem.availableWidth : Math.max(title.width, options.x - x - Tokens.spaceXl)
                             wrapMode: Text.Wrap
                             objectName: "settingsNote-" + rowItem.modelData.key
                             visible: rowItem.note !== ""
@@ -326,37 +296,40 @@ Item {
                                 return total
                             }
                             width: Math.min(preferredWidth, rowItem.availableWidth)
-                            x: rowItem.stacked ? Tokens.spaceSm : rowItem.width - Tokens.spaceSm - width
-                            y: rowItem.stacked ? title.y + title.height + Tokens.spaceXs
-                                               : Math.round((Tokens.controlHeight - height) / 2)
-                            spacing: Tokens.spaceXs
+                            x: rowItem.stacked ? rowItem.edge : rowItem.width - rowItem.edge - width
+                            y: rowItem.stacked ? title.y + title.height + Tokens.px(8)
+                                               : Math.round((rowItem.height - height) / 2)
+                            spacing: Tokens.px(2)
                             Repeater {
                                 id: optionRepeater
                                 model: rowItem.modelData.options
                                 delegate: Rectangle {
                                     required property var modelData
                                     readonly property bool chosen: root.valueOf(rowItem.modelData.key) === modelData[0]
-                                    implicitWidth: optLabel.implicitWidth + Tokens.spaceLg * 2
+                                    implicitWidth: optLabel.implicitWidth + panel.pad(13) * 2
                                     width: Math.min(implicitWidth, rowItem.availableWidth)
-                                    height: rowItem.stacked ? optLabel.height + Tokens.spaceSm * 2
-                                                            : Tokens.controlHeight - Tokens.spaceSm
-                                    // Same treatment as the palette and menus: the
-                                    // theme's selection colour at low alpha, so the
-                                    // label keeps full contrast in every theme.
-                                    color: chosen ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.16))
-                                           : optMouse.containsMouse ? Tokens.withAlpha(Tokens.foreground, 0.08) : "transparent"
-                                    border.color: chosen ? Tokens.accent : Tokens.outline
-                                    border.width: Tokens.borderWidth
+                                    height: rowItem.stacked ? optLabel.height + Math.min(Tokens.px(17), Tokens.fontBody) : Tokens.px(34)
+                                    // As a tab is: the chosen one is filled
+                                    // and has a line under it.
+                                    color: chosen ? Tokens.mix(Tokens.accent, Tokens.isLight ? 0.16 : 0.2, Tokens.background)
+                                           : optMouse.containsMouse ? Tokens.line : Tokens.hover
+                                    Rectangle {
+                                        visible: parent.chosen
+                                        anchors.bottom: parent.bottom
+                                        width: parent.width
+                                        height: Tokens.borderWidth * 2
+                                        color: Tokens.accent
+                                    }
                                     Text {
                                         textFormat: Text.PlainText
                                         id: optLabel
                                         anchors.centerIn: parent
-                                        width: parent.width - Tokens.spaceLg * 2
+                                        width: parent.width - panel.pad(13) * 2
                                         wrapMode: Text.Wrap
                                         horizontalAlignment: Text.AlignHCenter
                                         text: modelData[1]
-                                        color: chosen ? Tokens.foregroundBright : Tokens.foreground
-                                        font.bold: chosen
+                                        color: chosen ? Tokens.foreground : Tokens.foregroundDim
+                                        font.weight: Font.Medium
                                         font.family: Tokens.fontFamily
                                         font.pixelSize: Tokens.fontSmall
                                     }
@@ -375,40 +348,46 @@ Item {
                         }
                     }
                 }
-
-                Item { width: 1; height: Tokens.spaceSm }
-                // Persistent: an error stays until a save succeeds.
-                Text {
-                    objectName: "settingsStatus"
-                    textFormat: Text.PlainText
-                    width: col.width
-                    wrapMode: Text.Wrap
-                    horizontalAlignment: Text.AlignRight
-                    text: root.statusText
-                    color: root.failed ? Tokens.danger : Tokens.foregroundDim
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontCaption
-                    MouseArea {
-                        anchors.fill: parent
-                        enabled: root.failed
-                        cursorShape: root.failed ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: root.retryRequested()
-                    }
-                    Accessible.role: root.failed ? Accessible.Button : Accessible.StaticText
-                    Accessible.name: root.failed ? root.statusText + qsTr(". Retry") : root.statusText
-                }
-                Text {
-                    textFormat: Text.PlainText
-                    width: col.width
-                    horizontalAlignment: Text.AlignRight
-                    text: root.failed ? qsTr("↑↓ choose · ←→ change · R retry · Esc close")
-                                      : qsTr("↑↓ choose · ←→ change · Esc close")
-                    color: Tokens.foregroundDim
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontCaption
-                }
             }
         }
+        // Persistent, and never scrolled away: an error stays until a save succeeds.
+        Item {
+            id: foot
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: panel.gutter
+            anchors.rightMargin: panel.gutter
+            height: Math.max(panel.pad(50), settingsStatus.implicitHeight + panel.pad(18), retry.visible ? retry.height + panel.pad(12) : 0)
+            Text {
+                id: settingsStatus
+                objectName: "settingsStatus"
+                textFormat: Text.PlainText
+                anchors.left: parent.left
+                anchors.leftMargin: panel.pad(12)
+                anchors.right: retry.visible ? retry.left : parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                wrapMode: Text.Wrap
+                text: root.statusText
+                color: root.failed ? Tokens.danger : Tokens.foregroundDim
+                font.family: Tokens.fontFamily
+                font.pixelSize: Tokens.fontCaption
+                Accessible.role: Accessible.StaticText
+                Accessible.name: root.statusText
+            }
+            PushButton {
+                id: retry
+                objectName: "settingsRetry"
+                visible: root.failed
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "refresh"
+                label: qsTr("Retry")
+                hint: "R"
+                onClicked: root.retryRequested()
+            }
+        }
+        ScrollIndicator { target: body; beyond: panel.gutter }
     }
 
     Accessible.role: Accessible.Dialog

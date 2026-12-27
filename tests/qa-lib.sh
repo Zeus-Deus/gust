@@ -221,7 +221,8 @@ palette_run() {
   case "$command" in
     "View: Columns") command="View: Browse" ;;
     "View: Rows"|"View: Grid")
-      if [[ "$(state "d['view']")" == "columns" ]]; then key F4; sleep 0.6; fi ;;
+      if [[ "$(state "d['view']")" == "columns" ]]; then key F4; sleep 0.6; fi
+      command="${command/Rows/List}" ;;
   esac
   palette_open || return 1
   typ "$command"
@@ -279,6 +280,10 @@ wait_for() {
   done
   return 1
 }
+
+# Centre of a named thing the window reports ("X Y", in window coordinates):
+# pt_of rowPoints inbox
+pt_of() { state "' '.join(str(round(v)) for v in d['$1']['$2'])"; }
 
 # ---------------------------------------------------------------------------
 # A fresh Omarchy install greets you with onboarding cards and can raise an

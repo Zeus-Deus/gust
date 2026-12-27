@@ -14,6 +14,9 @@ Item {
         property var paneTab: [0, 1]
         property var tabViews: ["columns", "columns"]
         property string paneALook: "grid"
+        property string paneBLook: "grid"
+        property bool quiet: false
+        function touched() {}
         property string shownLook: "grid"
         property bool browse: false
         property string defaultView: "grid"

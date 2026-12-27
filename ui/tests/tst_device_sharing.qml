@@ -170,7 +170,7 @@ TestCase {
     function test_each_direction_is_named_from_this_computer_and_devices_by_their_names() {
         panel.show(model, "sample.txt", "", "ipad", "")
         waitForRendering(panel)
-        compare(findChild(panel, "sharingTitle").text, "ipad")
+        compare(findChild(panel, "sheetTitle").text, "ipad")
         const texts = visibleTexts(panel, [])
         for (const words of ["Send a copy", "Get files from your devices", "Let devices open a folder", "the original stays here"])
             verify(texts.some(t => t.indexOf(words) >= 0), words)

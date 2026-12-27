@@ -112,6 +112,11 @@ Item {
         property var templateMenuModel: null
         property var dirModel: model
         property string alertText: ""
+        property bool quiet: false
+        property bool emptyTouch: false
+        property var pinnedPaths: []
+        function touched() { quiet = false }
+        function wake() { quiet = false }
         property var deleteModel: null
         property string deleteBody: ""
         property var dumps: []

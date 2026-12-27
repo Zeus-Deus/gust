@@ -163,8 +163,8 @@ Item {
 
     // A row: direction glyph, plain title, one line of what it does, then
     // its actions. The status line belongs to the row that acted.
-    component SheetRow: Column {
-        id: sheetRow
+    component ShareRow: Column {
+        id: shareRow
         property string glyph: ""
         property string title: ""
         property string badge: ""
@@ -181,34 +181,33 @@ Item {
         Item {
             width: parent.width
             height: Math.max(titleText.implicitHeight, glyphText.implicitHeight)
-            Text {
+            Glyph {
                 id: glyphText
-                width: Tokens.spaceXxl * 2
-                text: sheetRow.glyph
-                textFormat: Text.PlainText
-                color: Tokens.accent
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSubtitle
+                width: Tokens.px(38)
+                horizontalAlignment: Text.AlignLeft
+                name: shareRow.glyph
+                color: Tokens.hot
             }
             Text {
                 id: titleText
                 anchors.left: glyphText.right
                 anchors.right: badgeText.left
                 anchors.rightMargin: Tokens.spaceLg
-                text: sheetRow.title
+                text: shareRow.title
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
-                color: Tokens.foregroundBright
+                color: Tokens.foreground
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontSubtitle
+                font.weight: Font.DemiBold
             }
             Text {
                 id: badgeText
                 anchors.right: parent.right
                 anchors.baseline: titleText.baseline
-                text: sheetRow.badge
+                text: shareRow.badge
                 textFormat: Text.PlainText
-                color: sheetRow.badgeOn ? Tokens.accent : Tokens.foregroundDim
+                color: shareRow.badgeOn ? Tokens.accent : Tokens.foregroundDim
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontSmall
             }
@@ -220,10 +219,10 @@ Item {
             Text {
                 width: parent.width
                 visible: text !== ""
-                text: sheetRow.detail
+                text: shareRow.detail
                 textFormat: Text.PlainText
-                wrapMode: sheetRow.detailIsPath ? Text.NoWrap : Text.Wrap
-                elide: sheetRow.detailIsPath ? Text.ElideMiddle : Text.ElideNone
+                wrapMode: shareRow.detailIsPath ? Text.NoWrap : Text.Wrap
+                elide: shareRow.detailIsPath ? Text.ElideMiddle : Text.ElideNone
                 color: Tokens.foreground
                 font.family: Tokens.fontFamily
                 font.pixelSize: Tokens.fontSmall
@@ -231,7 +230,7 @@ Item {
             Text {
                 width: parent.width
                 visible: text !== ""
-                text: sheetRow.hint
+                text: shareRow.hint
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: Tokens.foregroundDim
@@ -239,9 +238,9 @@ Item {
                 font.pixelSize: Tokens.fontSmall
             }
             Text {
-                objectName: "sharingStatus:" + sheetRow.action
+                objectName: "sharingStatus:" + shareRow.action
                 width: parent.width
-                visible: root.message !== "" && root.rowFor(root.lastAction) === sheetRow.action
+                visible: root.message !== "" && root.rowFor(root.lastAction) === shareRow.action
                 text: root.message
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
@@ -251,7 +250,7 @@ Item {
             }
             Flow {
                 id: actionFlow
-                visible: sheetRow.hasActions
+                visible: shareRow.hasActions
                 width: parent.width
                 spacing: Tokens.spaceSm
                 topPadding: Tokens.spaceXs
@@ -266,19 +265,18 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: Tokens.withAlpha(Tokens.background, 0.82)
+        color: Tokens.scrim
         MouseArea { anchors.fill: parent; onClicked: root.hide() }
     }
-    Rectangle {
+    Sheet {
         id: card
         objectName: "deviceSharingPanel"
         anchors.centerIn: parent
-        width: Math.min(parent.width - Tokens.spaceLg * 2, Tokens.rowHeight * 22)
-        height: Math.min(parent.height - Tokens.spaceLg * 2, contents.implicitHeight + footer.height + Tokens.spaceXl * 3)
-        color: Tokens.backgroundDark
-        border.width: Tokens.borderWidth
-        border.color: Tokens.outline
-        MouseArea { anchors.fill: parent }
+        width: Math.min(parent.width - Tokens.spaceLg * 2, Tokens.px(680))
+        height: Math.min(parent.height - Tokens.spaceLg * 2, headHeight + contents.implicitHeight + footer.height + Tokens.px(20) * 3)
+        title: root.preferredDevice || qsTr("Your devices")
+        icon: "phone"
+        onDismissed: root.hide()
         Keys.onEscapePressed: root.hide()
 
         Flickable {
@@ -287,7 +285,7 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: footer.top
-            anchors.margins: Tokens.spaceXl
+            anchors.margins: Tokens.px(20)
             clip: true
             contentHeight: contents.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
@@ -295,20 +293,10 @@ Item {
             Column {
                 id: contents
                 width: viewport.width - Tokens.spaceSm
-                spacing: Tokens.spaceLg
+                spacing: Tokens.px(16)
                 Column {
                     width: parent.width
                     spacing: Tokens.spaceXs
-                    Text {
-                        objectName: "sharingTitle"
-                        width: parent.width
-                        text: root.preferredDevice || qsTr("Your devices")
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        color: Tokens.foregroundBright
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontTitle
-                    }
                     Text {
                         objectName: "sharingFeedback"
                         width: parent.width
@@ -324,11 +312,11 @@ Item {
                     }
                 }
                 Divider {}
-                SheetRow {
+                ShareRow {
                     objectName: "sharingSendChoices"
                     action: "send"
                     visible: root.only === "" || root.only === "send"
-                    glyph: "→"
+                    glyph: "forward"
                     title: qsTr("Send a copy")
                     detail: root.selection ? qsTr("%1 · the original stays here").arg(root.selection) : ""
                     detailIsPath: true
@@ -351,11 +339,11 @@ Item {
                     }
                 }
                 Divider { visible: root.only === "" }
-                SheetRow {
+                ShareRow {
                     objectName: "sharingReceiveActions"
                     action: "receive"
                     visible: root.only === ""
-                    glyph: "←"
+                    glyph: "back"
                     title: qsTr("Get files from your devices")
                     detail: qsTr("On the phone or tablet: Share → Tailscale → %1").arg(root.computerName)
                     hint: qsTr("Saved in Gust Inbox")
@@ -376,11 +364,11 @@ Item {
                     }
                 }
                 Divider { visible: root.only === "" }
-                SheetRow {
+                ShareRow {
                     objectName: "sharingFolderActions"
                     action: "folder"
                     visible: root.only === "" || root.only === "folder"
-                    glyph: "↔"
+                    glyph: "folder"
                     title: qsTr("Let devices open a folder")
                     badge: root.state.drive_error ? qsTr("Needs setup") : root.sharedPath ? qsTr("On") : root.checking ? "" : qsTr("Off")
                     badgeOn: !root.state.drive_error && root.sharedPath !== ""
@@ -442,10 +430,12 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.margins: Tokens.spaceXl
-            spacing: Tokens.spaceSm
+            anchors.margins: Tokens.px(20)
+            spacing: Tokens.px(8)
+            layoutDirection: Qt.RightToLeft
             SharingButton {
                 id: closeButton
+                raised: true
                 onFocusStep: (direction) => root.cycleFocus(direction)
                 objectName: "closeDeviceSharing"
                 text: root.busy ? qsTr("Hide") : qsTr("Done")

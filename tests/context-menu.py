@@ -9,35 +9,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import sys
 
-TOKENS = '''pragma Singleton
-import QtQuick
-QtObject {
-    readonly property color accent: "#ffaa00"
-    readonly property color border: "#666666"
-    readonly property color danger: "#ff6666"
-    readonly property color foreground: "#eeeeee"
-    readonly property color foregroundBright: "#ffffff"
-    readonly property color foregroundDim: "#aaaaaa"
-    readonly property color menuBackground: "#202020"
-    readonly property color selectedBackground: "#444444"
-    readonly property real selectedAlpha: 0.2
-    readonly property int borderWidth: 1
-    readonly property int radius: 0
-    readonly property int rowHeight: 26
-    readonly property int rowPaddingX: 12
-    readonly property int spaceSm: 4
-    readonly property int spaceXxl: 14
-    readonly property int fontSmall: 11
-    readonly property int fontBody: 12
-    readonly property string fontFamily: "monospace"
-    readonly property string monoFamily: "monospace"
-    readonly property color line: "#404040"
-    readonly property color outline: "#606060"
-    function withAlpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
-}
-'''
-
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+import qml_module  # noqa: E402
 
 def main():
     repo = Path(__file__).resolve().parent.parent
@@ -52,8 +27,7 @@ def main():
         root = Path(temp)
         module = root / "imports/com/gust/app"
         module.mkdir(parents=True)
-        (module / "qmldir").write_text("module com.gust.app\nsingleton Tokens 1.0 Tokens.qml\n")
-        (module / "Tokens.qml").write_text(TOKENS)
+        qml_module.install(module, repo)
         tests = root / "tests"
         tests.mkdir()
         test = (repo / "tests/qml/tst_context_menu.qml").read_text()

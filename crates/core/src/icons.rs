@@ -423,6 +423,42 @@ impl Look {
     }
 }
 
+/// The symbol for a folder whose name says what is in it, wherever it is.
+/// The user's own folders from user-dirs.dirs come first ([`Looks::look`]).
+fn named_folder(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?.to_lowercase();
+    Some(match name.as_str() {
+        "desktop" => "desktop",
+        "documents" | "docs" => "documents",
+        "downloads" => "downloads",
+        "music" | "audio" | "sounds" => "music",
+        "pictures" | "photos" | "images" => "pictures",
+        "videos" | "movies" | "recordings" | "screencasts" => "videos",
+        "games" => "games",
+        "notes" | "vault" => "notes",
+        "projects" | "code" | "src" | "dev" | "repos" => "projects",
+        "assets" | "resources" => "assets",
+        "recipes" => "recipes",
+        "travel" | "trips" => "travel",
+        "wallpapers" | "backgrounds" => "wallpapers",
+        "screenshots" => "screenshots",
+        "camera" | "dcim" => "camera",
+        "invoices" | "receipts" => "invoices",
+        "contracts" => "contracts",
+        "manuals" | "books" => "manuals",
+        "drafts" => "drafts",
+        "tickets" => "tickets",
+        "reports" | "spreadsheets" => "reports",
+        "archive" | "archives" | "backup" | "backups" => "archives",
+        "installers" => "installers",
+        "scripts" | "bin" => "scripts",
+        "fonts" => "fonts",
+        "templates" => "templates",
+        "public" => "public",
+        _ => return None,
+    })
+}
+
 /// Everything needed to turn a [`key_for`] key into a [`Look`]. The default
 /// (nothing loaded) still draws folders and labelled pages, just without
 /// family colours or special folders.
@@ -470,7 +506,11 @@ impl Looks {
                 shape: "folder",
                 family: None,
                 label: String::new(),
-                glyph: self.special.get(Path::new(path)).copied(),
+                glyph: self
+                    .special
+                    .get(Path::new(path))
+                    .copied()
+                    .or_else(|| named_folder(Path::new(path))),
             };
         }
         if key == "broken" {

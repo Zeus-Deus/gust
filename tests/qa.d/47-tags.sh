@@ -33,16 +33,14 @@ ctrl z; sleep 1.2
   && ok "one Ctrl+Z puts every file's tags back exactly" || bad "undo left alpha='$(xt "$TG/alpha.txt")' beta='$(xt "$TG/beta.txt")'"
 expect "Undo says so" "d['hintStatus']" "Tags put back"
 
-# By mouse: right-click gamma, Tag…, Blue.
+# By mouse: right-click gamma, then the blue one in the row of colours.
 if [[ "$MOUSE_OK" -eq 1 ]]; then
   read -r WX WY WW WH <<<"$(win_geo)"
   read -r gx gy <<<"$(state "' '.join(map(str, d['rowPoints']['gamma.txt']))")"
   mouse click $((WX + gx)) $((WY + gy)) right; sleep 0.6
-  read -r tx ty <<<"$(state "' '.join(map(str, d['menuPoints']['Tag…']))")"
-  mouse click $((WX + tx)) $((WY + ty)); sleep 0.6
   read -r bx by <<<"$(state "' '.join(map(str, d['menuPoints']['Blue']))")"
   mouse click $((WX + bx)) $((WY + by)); sleep 1
-  [[ "$(xt "$TG/gamma.txt")" == "Blue" ]] && ok "Tag… then Blue with the mouse" || bad "gamma: '$(xt "$TG/gamma.txt")'"
+  [[ "$(xt "$TG/gamma.txt")" == "Blue" ]] && ok "Blue in the menu with the mouse" || bad "gamma: '$(xt "$TG/gamma.txt")'"
 else
   bad "Tag menu mouse journey did NOT run: no pointer injection"
   setfattr -n user.xdg.tags -v Blue "$TG/gamma.txt"
@@ -58,7 +56,8 @@ wait_for "d['jobState']" "Confirmed" 20 >/dev/null
 [[ "$(xt "$TG/into/gamma.txt")" == "Blue" ]] && ok "the copy keeps its tag" || bad "copy tag: '$(xt "$TG/into/gamma.txt")'"
 expect_contains "and shows it" "d['rowTags']['gamma.txt']" "blue"
 
-# Alt+0 removes the colours.
+# Alt+0 removes the colours, once the cursor shows on which file.
+key Home
 vm wtype -M alt -k 0 -m alt >/dev/null 2>&1; sleep 1
 [[ -z "$(xt "$TG/into/gamma.txt")" ]] && ok "Alt+0 removes the colours" || bad "after Alt+0: '$(xt "$TG/into/gamma.txt")'"
 stop_gust

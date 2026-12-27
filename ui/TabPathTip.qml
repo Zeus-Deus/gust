@@ -34,9 +34,9 @@ Rectangle {
     width: Math.min(parent.width, pathText.implicitWidth + Tokens.spaceLg * 2)
     height: Math.min(availableHeight, pathText.implicitHeight + Tokens.spaceSm * 2)
     radius: Tokens.radius
-    color: Tokens.menuBackground
-    border.width: Math.max(1, Tokens.borderWidth)
-    border.color: Tokens.outline
+    color: Tokens.background
+    border.width: Tokens.borderWidth
+    border.color: Tokens.line
 
     Timer {
         id: showDelay

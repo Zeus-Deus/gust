@@ -5,6 +5,10 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+import qml_module  # noqa: E402
 
 
 def main():
@@ -16,41 +20,8 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     module = output / "com/gust/app"
     module.mkdir(parents=True)
-    (module / "qmldir").write_text("module com.gust.app\nsingleton Tokens 1.0 Tokens.qml\n")
-    (module / "Tokens.qml").write_text('''pragma Singleton
-import QtQuick
-QtObject {
-    readonly property color backgroundDark: "#151515"
-    readonly property color foreground: "#eeeeee"
-    readonly property color foregroundDim: "#aaaaaa"
-    readonly property color accent: "#ffaa00"
-    readonly property color menuBackground: "#303030"
-    readonly property color border: "#666666"
-    readonly property color danger: "#ff6666"
-    readonly property real borderAlpha: 0.5
-    readonly property int borderWidth: 1
-    readonly property int rowHeight: 26
-    readonly property int rowPaddingX: 12
-    readonly property int spaceSm: 4
-    readonly property int spaceMd: 6
-    readonly property int spaceLg: 8
-    readonly property int spaceXl: 10
-    readonly property int fontCaption: 10
-    readonly property int fontSmall: 11
-    readonly property int fontBody: 12
-    readonly property int fontSubtitle: 13
-    readonly property int fontHeading: 16
-    readonly property bool nerdGlyphs: true
-    readonly property int radius: 0
-    readonly property int animFast: 120
-    readonly property string fontFamily: "monospace"
-    readonly property string monoFamily: "monospace"
-    readonly property color line: "#404040"
-    readonly property color outline: "#606060"
-    function withAlpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
-}
-''')
-    for name in ["Sidebar.qml", "Glyph.qml", "DragTarget.qml", "EdgeGrip.qml", "WheelScroll.qml"]:
+    qml_module.install(module, source)
+    for name in ["Sidebar.qml"]:
         shutil.copyfile(source / "ui" / name, output / name)
     shutil.copyfile(source / "ui/tests/tst_sidebar.qml", output / "tst_sidebar.qml")
     (output / "home").mkdir()

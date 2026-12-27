@@ -15,6 +15,9 @@ Item {
     property real size: 32
     /// Pointed at or chosen: a folder's paper rises a little out of it.
     property bool open: false
+    /// A picture from inside a folder of pictures, shown in place of paper.
+    property string cover: ""
+    readonly property bool withCover: isFolder && coverArt.item !== null && coverArt.item.ready
     width: size
     height: size
 
@@ -26,9 +29,8 @@ Item {
     readonly property string label: parts.length > 2 ? parts[2] : ""
     readonly property string glyph: parts.length > 3 ? parts[3] : ""
     readonly property bool isFolder: shape === "folder"
-    /// Small icons (Rows, Columns) drop the paper and the symbol: below this
-    /// they turn into smudges.
-    readonly property bool detailed: size >= 28
+    /// The smallest icons drop the paper and the symbol: they would be smudges.
+    readonly property bool detailed: size >= 20
     readonly property bool sheet: ["xls", "xlsx", "ods", "csv", "tsv"].indexOf(label) >= 0
 
     // A family's colour. One per family, from the theme palette. A broken
@@ -44,7 +46,7 @@ Item {
         case "data": return Tokens.cyan
         case "text": return Tokens.blue
         case "doc": return Tokens.blue
-        case "image": return Tokens.magenta
+        case "image": return Tokens.blue
         case "video": return Tokens.magenta
         case "audio": return Tokens.orange
         case "archive": return Tokens.warn
@@ -52,28 +54,21 @@ Item {
         default: return Tokens.foregroundDim
         }
     }
-    // The folders everyone has keep a colour of their own, so they are found
-    // without reading. Every other folder is the accent, never a colour picked
-    // from its name: a folder must not change colour when it is renamed.
+    // A folder with a symbol has that symbol's colour, so it is found
+    // without reading. Every other folder is the accent.
     readonly property color folderHue: {
         switch (glyph) {
-        case "desktop": return Tokens.blue
-        case "documents": return Tokens.warn
-        case "downloads": return Tokens.cyan
-        case "music": return Tokens.magenta
-        case "videos": return Tokens.magenta
-        case "templates": return Tokens.blue
-        case "public": return Tokens.cyan
+        case "desktop": case "projects": case "wallpapers": case "screenshots":
+        case "contracts": case "installers": case "templates": case "scripts": return Tokens.blue
+        case "documents": case "notes": case "drafts": case "archives": return Tokens.warn
+        case "downloads": case "travel": case "manuals": case "assets": case "public": return Tokens.cyan
+        case "games": case "music": case "videos": case "tickets": case "fonts": return Tokens.magenta
+        case "recipes": case "reports": return Tokens.orange
         default: return Tokens.accent
         }
     }
 
-    /// `a` of colour `c` over `under`, opaque.
-    function mix(c, a, under) {
-        return Qt.rgba(c.r * a + under.r * (1 - a), c.g * a + under.g * (1 - a),
-                       c.b * a + under.b * (1 - a), 1)
-    }
-    function luma(c) { return 0.299 * c.r + 0.587 * c.g + 0.114 * c.b }
+    function mix(c, a, under) { return Tokens.mix(c, a, under) }
 
     // Light themes' pastel accents (pink, peach) wash out on a white page:
     // draw them darker there.
@@ -87,28 +82,25 @@ Item {
         : Tokens.isLight ? mix(hue, 0.78, Tokens.foreground) : mix(hue, 0.57, Tokens.background)
     readonly property color paper: Tokens.isLight ? mix(hue, 0.25, Tokens.background)
                                                   : mix(hue, 0.29, Tokens.foreground)
-    // The symbol on a folder takes whichever theme ink is further from it.
-    readonly property color ink: !isFolder ? tint
-        : Math.abs(luma(Tokens.background) - luma(front)) >= Math.abs(luma(Tokens.foreground) - luma(front))
-          ? Tokens.background : Tokens.foreground
+    // The symbol on a folder: the darker of the theme's two inks.
+    readonly property color ink: !isFolder ? tint : Tokens.isLight ? Tokens.foreground : Tokens.background
 
-    // Nerd Font glyphs (Omarchy's own icon font).
-    readonly property var folderGlyphs: ({
-        documents: 0xF09EE, downloads: 0xF01DA, music: 0xF0387,
-        pictures: 0xF0976, videos: 0xF0BDC, home: 0xF06A1,
-        desktop: 0xF0379, templates: 0xF1517, "public": 0xF000E
+    // What a symbol is called in ui/icons, where that is not its own name.
+    readonly property var folderSymbols: ({
+        contracts: "documents", reports: "sheet", tickets: "archive", archives: "archive",
+        manuals: "notes", drafts: "notes", invoices: "text", assets: "projects",
+        installers: "downloads", scripts: "code", fonts: "font"
     })
-    readonly property var pageGlyphs: ({
-        code: 0xF0174, data: 0xF01BC, text: 0xF09AA, doc: 0xF09AA,
-        image: 0xF0976, video: 0xF0BDC, audio: 0xF0387, archive: 0xF120E,
-        app: 0xF08C6, font: 0xF06D6
+    readonly property var pageSymbols: ({
+        code: "code", data: "data", text: "text", doc: "text", image: "image",
+        video: "video", audio: "audio", archive: "archive", app: "app", font: "font"
     })
-    readonly property int symbol: {
-        if (!detailed || !Tokens.nerdGlyphs) return 0
-        if (isFolder) return folderGlyphs[glyph] || 0
-        if (shape !== "page" || glyph === "empty") return 0
-        if (label === "pdf") return 0xF0226
-        return sheet ? 0xF04EB : pageGlyphs[family] || 0
+    readonly property string symbol: {
+        if (!detailed) return ""
+        if (isFolder) return folderSymbols[glyph] || glyph || "folder"
+        if (shape !== "page" || glyph === "empty") return ""
+        if (label === "pdf") return "pdf"
+        return sheet ? "sheet" : pageSymbols[family] || ""
     }
 
     // 0 at rest, 1 with the paper raised.
@@ -128,9 +120,37 @@ Item {
         readonly property size k: Qt.size(width / unitsX, height / unitsY)
 
         readonly property var folderBack: [[1.5,2.7],[19.4,2.7],[23.6,6.7],[48.5,6.7],[48.5,39],[1.5,39]]
-        readonly property var folderFront: [[0,11.3],[50,11.3],[48,39],[2,39]]
+        readonly property real frontTop: root.withCover ? 19.1 : 11.3
+        readonly property var folderFront: [[0,frontTop],[50,frontTop],[48,39],[2,39]]
         readonly property var pageBody: [[0,0],[27,0],[40,13],[40,50],[0,50]]
         readonly property var pageCorner: [[27,0],[40,13],[27,13]]
+
+        // The photo in a folder of pictures: behind the front, tilted the
+        // other way from paper, and drawn only once it has loaded.
+        Loader {
+            id: coverArt
+            active: root.isFolder && root.detailed && root.cover !== ""
+            z: 1
+            sourceComponent: Item {
+                readonly property bool ready: photo.status === Image.Ready
+                width: Math.round(art.width * 0.81)
+                height: Math.round(art.height * 0.85)
+                x: Math.round(art.width * 0.1)
+                y: Math.round(art.height * (-0.04 - 0.085 * root.lift))
+                rotation: 6
+                visible: ready
+                clip: true
+                Image {
+                    id: photo
+                    anchors.fill: parent
+                    source: root.cover
+                    asynchronous: true
+                    fillMode: Image.PreserveAspectCrop
+                    sourceSize.width: Math.min(512, Math.round(parent.width * 2))
+                    smooth: true
+                }
+            }
+        }
 
         // Software Shape nodes ignore empty clips; software layers also lose
         // their contents at HiDPI. A Canvas image uses normal item clipping
@@ -139,11 +159,12 @@ Item {
         Canvas {
             id: raster
             anchors.fill: parent
+            z: 2
             visible: root.softwareRenderer
             renderTarget: Canvas.Image
             // Everything the drawing depends on, so one handler repaints it.
             readonly property var inputs: [root.isFolder, root.detailed, root.front, root.back,
-                                           root.paper, root.lift, width, height]
+                                           root.paper, root.lift, root.withCover, width, height]
             onInputsChanged: if (visible) requestPaint()
             onVisibleChanged: if (visible) requestPaint()
             onPaint: {
@@ -163,8 +184,8 @@ Item {
                     fill(art.pageCorner, root.back)
                     return
                 }
-                fill(art.folderBack, root.back)
-                if (root.detailed) {
+                if (!root.withCover) fill(art.folderBack, root.back)
+                if (root.detailed && !root.withCover) {
                     ctx.save()
                     ctx.translate(25, 19 - 2.7 * root.lift)
                     ctx.rotate(-5 * Math.PI / 180)
@@ -181,6 +202,16 @@ Item {
             strokeColor: "transparent"
             strokeWidth: -1
             PathPolyline { path: points.concat([points[0]]).map(p => Qt.point(p[0], p[1])) }
+        }
+        // With a cover, the front goes over it on a layer of its own.
+        Loader {
+            anchors.fill: parent
+            z: 2
+            active: root.withCover && !root.softwareRenderer
+            sourceComponent: Shape {
+                preferredRendererType: Shape.CurveRenderer
+                Fill { points: art.folderFront; fillColor: root.front }
+            }
         }
         Loader {
             anchors.fill: parent
@@ -200,7 +231,7 @@ Item {
                     }
                 }
                 Loader {
-                    active: root.isFolder && root.detailed
+                    active: root.isFolder && root.detailed && !root.withCover
                     sourceComponent: Item {
                         Rectangle {
                             width: 37 * art.k.width
@@ -220,22 +251,21 @@ Item {
             }
         }
 
-        Text {
-            textFormat: Text.PlainText
+        Glyph {
+            z: 3
             anchors.horizontalCenter: parent.horizontalCenter
-            y: Math.round(parent.height * (root.isFolder ? 0.645 : 0.6) - height / 2)
-            visible: root.symbol !== 0
-            text: visible ? String.fromCodePoint(root.symbol) : ""
+            y: Math.round(parent.height * (root.withCover ? 0.736 : root.isFolder ? 0.645 : 0.6) - height / 2)
+            visible: drawn
+            name: root.symbol
             color: root.ink
-            font.family: Tokens.monoFamily
-            font.pixelSize: Math.max(1, Math.round(root.size * (root.isFolder ? 0.36 : 0.42)))
+            size: art.width * (root.withCover ? 0.26 : root.isFolder ? 0.33 : 0.53)
         }
         // A kind with no symbol of its own says its extension instead.
         Text {
             textFormat: Text.PlainText
             anchors.horizontalCenter: parent.horizontalCenter
             y: Math.round(parent.height * 0.62 - height / 2)
-            visible: root.detailed && !root.isFolder && root.symbol === 0 && root.label !== ""
+            visible: root.detailed && !root.isFolder && root.symbol === "" && root.label !== ""
             text: visible ? root.label.toUpperCase() : ""
             color: root.tint
             font.family: Tokens.fontFamily

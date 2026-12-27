@@ -2879,18 +2879,22 @@ is still a click.
 Gust draws its own file icons in the theme's colours instead of loading an
 icon theme (D51, D99), so they follow every theme and need no icon pack.
 
-- **Folders** are solid: a back with a tab, a sheet of paper and a front. In
-  Grid the paper rises a little while the folder is pointed at or chosen
+- **Folders** are solid: a back with a tab, sheets of paper and a front. In
+  Grid the papers rise a little while the folder is pointed at or chosen
   (`FileIcon.open`). Desktop, Documents, Downloads, Music, Videos, Templates
   and Public (from `user-dirs.dirs`) have a palette colour of their own;
   every other folder is the accent. A colour never comes from a folder's
-  name, so renaming a folder cannot change it. Special folders carry a Nerd
-  Font glyph, in the theme ink that stands out more from the folder.
+  name, so renaming a folder cannot change it. The front carries a symbol: a
+  special folder's own, one for a well-known name anywhere (`named_folder`:
+  Projects, Games, Recipes, Travel…), else a plain folder.
+- **A folder of pictures** (at least half of its files) shows its first one
+  by name where the paper would be, as a sandboxed thumbnail. `start_faces`
+  counts the folders on screen and finds that picture on a worker
+  (`dirsize::children`, one level, never across a mount or a share).
 - **Files** are a shaded page with a folded corner in the family's colour and
   the family's symbol. PDFs and spreadsheets have their own symbol and
-  colour. A family with no symbol, or a desktop without a Nerd Font, prints
-  the extension (`BLEND`) instead.
-- Below 28px (Rows, Columns) the paper, symbols and labels are left out.
+  colour. A family with no symbol prints the extension (`BLEND`) instead.
+- Symbols come from Gust's own icon font (§6.32), never from a desktop font.
 - **Families** (`icons::family_of`): code `ok`, data `cyan`, plain text
   and documents `blue`, images and video `magenta`, audio
   `orange`, archives `warn`, programs `danger`, fonts and anything
@@ -2926,8 +2930,7 @@ icon theme (D51, D99), so they follow every theme and need no icon pack.
   from the mode bits against the process's uid and groups (no `access()` per
   row), `mount` for a mount point (`statx` `STATX_ATTR_MOUNT_ROOT` with
   `AT_NO_AUTOMOUNT`, so listing never triggers an autofs mount, and bind
-  mounts count), `link` or `broken-link` for a symlink. Without a Nerd Font
-  they fall back to plain characters.
+  mounts count), `link` or `broken-link` for a symlink.
 - Thumbnails still replace the icon in Grid when a sandboxed one exists.
 - QA reads the looks through the `icons` field of the state dump
   (`look` = `shape\tfamily\tlabel\tglyph`), qa §31.
@@ -3340,9 +3343,9 @@ sysfs/udev tree, a `gio` that speaks the Trust protocol, `lsblk` and
 ## 6.29 Grid layout
 
 A folder holding both kinds shows **Folders**, then **Files**, each under a
-heading with its count: folders as large drawings with their name and size,
-files as smaller tiles with a two-line name. With one kind there is no
-heading. A folder whose files are all pictures (three or more) shows them as
+heading with its count: folders as large drawings with their name and how many
+items they hold, files as smaller tiles with a two-line name. Every section has
+its heading. *Folders, then a list* (`mixed`) draws the files as lines instead. A folder whose files are all pictures (three or more) shows them as
 a **mosaic**: blocks of ten filling five columns by three lines, one large and
 two wide, side by side where the window is wide enough. The last few have
 patterns of their own, so no hole is left. A picture's name shows while it is
@@ -3359,6 +3362,10 @@ pointed at, chosen or under the cursor.
 - **`ui/TileLayout.qml` is the only place that knows where a tile is.** It is
   arithmetic over the counts and the width: `rect`, `indexAt`, `range`,
   `step`, `page` and `rangesIn` cost the same for any row of any folder.
+- **Tiles are recycled only once the rows are in** (`grid.recycle`). While a
+  model arrives, a ListView may make a tile for one row and hand it to another
+  in the same call, and Qt leaves its bindings on the first row: the right name
+  over another file's picture.
 - **Delegates come from a ListView one pixel per row**, moved over the rows in
   view and two lines either side; each draws its tile on the scrolling
   surface. GridView cannot mix cell sizes. The Flickable offers the parts of
@@ -3372,7 +3379,7 @@ pointed at, chosen or under the cursor.
   the same size the view will ask for.
 - **Grid is how a folder opens** unless it has a remembered view; Settings →
   "Folders open as" (`view`) changes that. Open and Save dialogs start in
-  Rows. `GUST_QA_VIEW` overrides it for the desktop suite, which starts in
+  the list (`rows`). `GUST_QA_VIEW` overrides it for the desktop suite, which starts in
   Rows.
 
 ## 6.30 Browse
@@ -3450,6 +3457,51 @@ never started. Enter before the answer to the last letter waits for it. Ctrl+F
 again hands the words to the search of this folder. An empty box offers recent
 files and pinned folders. Thumbnails follow once typing pauses, from the same
 sandboxed renderer as everywhere else.
+
+## 6.32 The window
+
+The interface follows one drawing, chosen by the user from ten and called
+*Canopy* (D106). This section is what that drawing fixes; a new part of the
+window is built from the same pieces.
+
+- **One unit.** The drawing is made at 15px text. `Tokens.px(n)` is `n` of its
+  pixels at the theme's text size and spacing and the user's zoom and density,
+  and every length in QML is written that way. Type sizes are `fontTiny` (12)
+  to `fontDisplay` (27) in the same scale. A low window uses the drawing's
+  second, lower set of heights (`Tokens.lowWindow`).
+- **One set of surfaces**, all mixed from the theme: `line` separates, `hover`
+  is under the pointer and fills a field, `pick` is what is chosen, `hot` is
+  the accent for thin marks, `aside` is the side that shows, `scrim` lies
+  behind a dialog. Boxes are not drawn around things.
+- **Frame.** The sidebar takes the full height. Beside it, from the top: tabs
+  (two or more), the path with the buttons, a filter or search line, the files,
+  the selection bar, a running job.
+- **Sidebar.** Places, Pinned and Devices never move or hide. Drives show how
+  full they are; reading that happens with the device list, on its worker. Its
+  button and F8 switch between names and icons only. In a window narrower than
+  the drawing's step it shows icons, and the button opens the names over the
+  files.
+- **Nothing is marked in a folder just opened** (`win.quiet`). The cursor is on
+  the first row all the same: the first arrow key shows it, and so does the
+  first key that would act on it, without acting. Clicking empty space, or
+  Escape with nothing else to undo, returns to that. Going up marks the folder
+  you came from. Open and Save dialogs and Browse always mark a row.
+- **The selection bar** appears under the files when something is chosen: how
+  many, how large, and the actions people use most. Everything is also in the
+  menus and has its key.
+- **News is a toast** over the files (`Toast.qml`), which leaves by itself; a
+  problem stays until the next action. A folder's count stands by its heading.
+  `HintStrip` still ranks the messages, and is drawn only in Open and Save
+  dialogs, whose keys differ.
+- **Menus** have an icon per action, colour tags in one row, and the rare
+  actions under *More*. The view menu holds the layouts and the order.
+- **Dialogs stand in a `Sheet`**: a title, a way out, a line, the content. In
+  a window too low for its margins it takes less (`Sheet.pad`), and content
+  scrolls while the buttons stay.
+- **Icons** are drawn as paths in `ui/icons/icons.json` and built into
+  `gust-icons.ttf` and `ui/Icons.qml` by `ui/icons/make.py`. They ship inside
+  the binary, so no desktop font is needed. Run the script after changing the
+  JSON and commit all three.
 
 ## 7. Undo journal
 

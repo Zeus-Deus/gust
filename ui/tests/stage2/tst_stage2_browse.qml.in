@@ -46,6 +46,9 @@ Item {
         property string paneAView: "grid"
         property string paneBView: "grid"
         property string paneALook: "grid"
+        property string paneBLook: "grid"
+        property bool quiet: false
+        function touched() {}
         property var paneAModel: null
         property var paneBModel: null
         property var tabViews: ["grid", "rows"]

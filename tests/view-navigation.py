@@ -12,6 +12,10 @@ import os
 import re
 import tempfile
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+import qml_module  # noqa: E402
 
 
 def main():
@@ -153,29 +157,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="gust-view-navigation-") as temp:
         root = Path(temp)
         module = root / "com/gust/app"
-        module.mkdir(parents=True)
-        (module / "qmldir").write_text(
-            "module com.gust.app\nsingleton Tokens 1.0 Tokens.qml\n"
-        )
-        tokens = (
-            (source / "ui/Tokens.qml").read_text().replace("import com.gust.app", "")
-        )
-        start = tokens.index("    property ThemeTokens tokens: ThemeTokens {")
-        end = tokens.index("\n    }", start) + len("\n    }")
-        tokens = (
-            tokens[:start]
-            + """    property QtObject tokens: QtObject {
-        property int revision: 0
-        property int icons_rev: 0
-        property string name: "fixture"
-        property bool is_light: false
-        function color(k) { return k.indexOf("background") >= 0 ? "#202020" : "#80bfff" }
-        function metric(k) { return ({font_base:12,spacing_scale:1,selected_background_alpha:0.08,normal_border_alpha:0.4,selection_fill_alpha:0.35,border_width:1})[k] || 0 }
-        function icon_look(k) { return "page\\tcode\\t\\t" }
-    }"""
-            + tokens[end:]
-        )
-        (module / "Tokens.qml").write_text(tokens)
+        qml_module.install(module, source)
         results = []
         for kind, object_name in [
             ("RowsView", "rowsList"),

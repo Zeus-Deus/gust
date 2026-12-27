@@ -24,7 +24,7 @@ Rectangle {
     signal closed()
 
     anchors.fill: parent
-    color: Tokens.withAlpha(Tokens.background, 0.72)
+    color: Tokens.scrim
     visible: false
     z: 100
 
@@ -100,38 +100,22 @@ Rectangle {
         font.pixelSize: Tokens.fontBody
     }
 
-    Rectangle {
+    Sheet {
         id: panel
         anchors.centerIn: parent
-        width: Math.min(parent.width * 0.86, Math.round(720 * Tokens.spacingScale))
+        width: Math.min(parent.width * 0.94, Tokens.px(900))
         // The list is clamped to what fits (below), so the panel is simply
         // as tall as its content: no size depends on itself.
-        height: content.implicitHeight + Tokens.spaceXxl * 2
-        color: Tokens.menuBackground
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.border
-        radius: Tokens.radius
-
-        MouseArea { anchors.fill: parent } // swallow clicks
+        height: headHeight + content.implicitHeight + Tokens.px(20) + Tokens.px(22)
+        title: qsTr("Rename %1 items").arg(root.originals.length)
+        onDismissed: root.close()
 
         Column {
             id: content
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.margins: Tokens.spaceXxl
-            spacing: Tokens.spaceXl
-
-            Text {
-                id: title
-                textFormat: Text.PlainText
-                width: parent.width
-                text: qsTr("Rename %1 items").arg(root.originals.length)
-                color: Tokens.foregroundBright
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSubtitle
-                font.bold: true
-            }
+            x: panel.gutter
+            y: Tokens.px(20)
+            width: parent.width - x * 2
+            spacing: Tokens.px(16)
 
             // Find / Replace across every line.
             Row {
@@ -167,10 +151,14 @@ Rectangle {
                                                         - Tokens.spaceMd * 2) / 2))
                             height: Tokens.controlHeight
                             radius: Tokens.radius
-                            color: Tokens.backgroundDark
-                            border.width: Math.max(1, Tokens.borderWidth)
-                            border.color: (modelData.which === 0 ? findInput : replaceInput).activeFocus
-                                          ? Tokens.accent : Tokens.outline
+                            color: Tokens.hover
+                            Rectangle {
+                                anchors.bottom: parent.bottom
+                                width: parent.width
+                                height: Tokens.borderWidth * 2
+                                visible: (modelData.which === 0 ? findInput : replaceInput).activeFocus
+                                color: Tokens.accent
+                            }
                             Component.onCompleted: {
                                 const input = modelData.which === 0 ? findInput : replaceInput
                                 input.parent = this
@@ -178,32 +166,11 @@ Rectangle {
                         }
                     }
                 }
-                Rectangle {
+                PushButton {
                     id: applyButton
-                    width: applyLabel.implicitWidth + Tokens.spaceXxl
-                    height: Tokens.controlHeight
-                    radius: Tokens.radius
-                    color: applyHover.containsMouse ? Tokens.withAlpha(Tokens.accent, 0.2) : "transparent"
-                    border.width: Math.max(1, Tokens.borderWidth)
-                    border.color: Tokens.outline
-                    opacity: findInput.text !== "" ? 1.0 : 0.4
-                    Text {
-                        id: applyLabel
-                        textFormat: Text.PlainText
-                        anchors.centerIn: parent
-                        text: qsTr("Replace all")
-                        color: Tokens.foreground
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                    }
-                    MouseArea {
-                        id: applyHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: root.replaceAll()
-                    }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("Replace all")
+                    available: findInput.text !== ""
+                    label: qsTr("Replace all")
+                    onClicked: root.replaceAll()
                 }
             }
 
@@ -215,21 +182,25 @@ Rectangle {
                 // leaves once the rest of the card is placed.
                 height: Math.max(fm.lineSpacing * 2 + Tokens.spaceLg * 2,
                                  Math.min(fm.lineSpacing * Math.max(3, root.originals.length) + Tokens.spaceLg * 2,
-                                          root.height * 0.86 - Tokens.spaceXxl * 2 - title.height
+                                          root.height * 0.92 - panel.headHeight - Tokens.px(42)
                                           - findRow.height - footer.height - buttons.height
-                                          - content.spacing * 4))
+                                          - content.spacing * 3))
                 color: Tokens.backgroundDark
                 radius: Tokens.radius
-                border.width: Math.max(1, Tokens.borderWidth)
-                border.color: editor.activeFocus ? Tokens.accent : Tokens.outline
+                border.width: Tokens.borderWidth
+                border.color: editor.activeFocus ? Tokens.accent : Tokens.line
                 clip: true
 
                 Flickable {
                     id: flick
+                    /// The editor's own line height, which is not the font's
+                    /// to the pixel: the old names must stay beside the new.
+                    readonly property real lineStep: editor.lineCount > 0 && editor.contentHeight > 0
+                                                     ? editor.contentHeight / editor.lineCount : fm.lineSpacing
                     anchors.fill: parent
                     anchors.margins: Tokens.spaceLg
                     contentWidth: width
-                    contentHeight: Math.max(editor.contentHeight, fm.lineSpacing * root.originals.length)
+                    contentHeight: Math.max(editor.contentHeight, lineStep * root.originals.length)
                     boundsBehavior: Flickable.StopAtBounds
                     clip: true
                     function ensureVisible(r) {
@@ -243,15 +214,15 @@ Rectangle {
                         Repeater {
                             model: root.originals
                             delegate: Row {
-                                height: fm.lineSpacing
+                                height: flick.lineStep
                                 spacing: Tokens.spaceMd
                                 readonly property string problem: (root.check.lines || [])[index] || ""
                                 Text {
                                     textFormat: Text.PlainText
                                     width: fm.averageCharacterWidth * 2
-                                    height: fm.lineSpacing
+                                    height: flick.lineStep
                                     verticalAlignment: Text.AlignVCenter
-                                    text: parent.problem !== "" ? "\u2715" : ""
+                                    text: parent.problem !== "" ? "×" : ""
                                     color: Tokens.danger
                                     font.family: Tokens.fontFamily
                                     font.pixelSize: Tokens.fontBody
@@ -259,7 +230,7 @@ Rectangle {
                                 Text {
                                     textFormat: Text.PlainText
                                     width: olds.width - fm.averageCharacterWidth * 4
-                                    height: fm.lineSpacing
+                                    height: flick.lineStep
                                     verticalAlignment: Text.AlignVCenter
                                     text: modelData
                                     elide: Text.ElideMiddle
@@ -276,7 +247,7 @@ Rectangle {
                             model: root.originals.length
                             delegate: Text {
                                 width: fm.averageCharacterWidth * 3
-                                height: fm.lineSpacing
+                                height: flick.lineStep
                                 verticalAlignment: Text.AlignVCenter
                                 textFormat: Text.PlainText
                                 text: "\u2192"
@@ -295,9 +266,9 @@ Rectangle {
                         wrapMode: TextEdit.NoWrap
                         selectByMouse: true
                         persistentSelection: true
-                        color: Tokens.foregroundBright
+                        color: Tokens.foreground
                         selectionColor: Tokens.withAlpha(Tokens.accent, 0.4)
-                        selectedTextColor: Tokens.foregroundBright
+                        selectedTextColor: Tokens.foreground
                         font.family: Tokens.fontFamily
                         font.pixelSize: Tokens.fontBody
                         onTextChanged: recheckSoon.restart()
@@ -339,53 +310,23 @@ Rectangle {
                 id: buttons
                 anchors.right: parent.right
                 height: Tokens.controlHeight
-                spacing: Tokens.spaceLg
-                Text {
-                    textFormat: Text.PlainText
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("Enter rename · Esc cancel")
-                    color: Tokens.foregroundDim
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontCaption
+                spacing: Tokens.px(10)
+                PushButton {
+                    objectName: "rename-cancel"
+                    label: qsTr("Cancel")
+                    hint: "Esc"
+                    Component.onCompleted: root.cancelButton = this
+                    onClicked: root.close()
                 }
-                Repeater {
-                    model: [
-                        { id: "cancel", label: qsTr("Cancel") },
-                        { id: "rename", label: qsTr("Rename") }
-                    ]
-                    delegate: Rectangle {
-                        id: btn
-                        objectName: "rename-" + modelData.id
-                        readonly property bool live: modelData.id === "cancel" || root.check.ok
-                        width: lbl.implicitWidth + Tokens.spaceXxl
-                        height: Tokens.controlHeight
-                        radius: Tokens.radius
-                        opacity: live ? 1.0 : 0.4
-                        color: hover.containsMouse && live ? Tokens.withAlpha(Tokens.accent, 0.2) : "transparent"
-                        border.width: Math.max(1, Tokens.borderWidth)
-                        border.color: modelData.id === "rename" ? Tokens.accent
-                                      : Tokens.outline
-                        Component.onCompleted: if (modelData.id === "rename") root.renameButton = btn
-                                               else root.cancelButton = btn
-                        Text {
-                            id: lbl
-                            textFormat: Text.PlainText
-                            anchors.centerIn: parent
-                            text: modelData.label
-                            color: modelData.id === "rename" ? Tokens.foregroundBright : Tokens.foreground
-                            font.family: Tokens.fontFamily
-                            font.pixelSize: Tokens.fontBody
-                        }
-                        MouseArea {
-                            id: hover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: btn.live
-                            onClicked: modelData.id === "rename" ? root.confirm() : root.close()
-                        }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: modelData.label
-                    }
+                PushButton {
+                    objectName: "rename-rename"
+                    raised: true
+                    focused: false
+                    available: !!root.check.ok
+                    label: qsTr("Rename")
+                    hint: "Enter"
+                    Component.onCompleted: root.renameButton = this
+                    onClicked: root.confirm()
                 }
             }
         }
@@ -396,11 +337,11 @@ Rectangle {
         id: findInput
         objectName: "renameFind"
         anchors.fill: parent
-        anchors.leftMargin: Tokens.spaceMd
-        anchors.rightMargin: Tokens.spaceMd
+        anchors.leftMargin: Tokens.px(10)
+        anchors.rightMargin: Tokens.px(10)
         verticalAlignment: TextInput.AlignVCenter
         clip: true
-        color: Tokens.foregroundBright
+        color: Tokens.foreground
         font.family: Tokens.fontFamily
         font.pixelSize: Tokens.fontBody
         selectByMouse: true
@@ -415,11 +356,11 @@ Rectangle {
         id: replaceInput
         objectName: "renameReplace"
         anchors.fill: parent
-        anchors.leftMargin: Tokens.spaceMd
-        anchors.rightMargin: Tokens.spaceMd
+        anchors.leftMargin: Tokens.px(10)
+        anchors.rightMargin: Tokens.px(10)
         verticalAlignment: TextInput.AlignVCenter
         clip: true
-        color: Tokens.foregroundBright
+        color: Tokens.foreground
         font.family: Tokens.fontFamily
         font.pixelSize: Tokens.fontBody
         selectByMouse: true
@@ -445,5 +386,5 @@ Rectangle {
     }
 
     Accessible.role: Accessible.Dialog
-    Accessible.name: title.text
+    Accessible.name: panel.title
 }

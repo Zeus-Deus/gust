@@ -51,6 +51,11 @@ Item {
         property var templateMenuModel: null
         property var dirModel: fakeA
         property string alertText: ""
+        property bool quiet: false
+        property bool emptyTouch: false
+        property var pinnedPaths: []
+        function touched() { quiet = false }
+        function wake() { quiet = false }
         property var dumps: []
         function qaDump(tag) { dumps = dumps.concat([tag]) }
         function focusPane(p) {}
@@ -91,7 +96,7 @@ Item {
                 rows.append({ name: "a" + i, isDir: false, isSelected: false, iconKey: "",
                               clipMark: "", isHidden: false, tagKeys: "", emblems: "",
                               typeText: "", sizeText: "", modifiedText: "",
-                              isSymlink: false, linkOk: true, thumbUrl: "" })
+                              isSymlink: false, linkOk: true, thumbUrl: "", itemsText: "", coverUrl: "" })
             fake.show(rows, 0)
             fake.tokens = fake.names.map((n, i) => "local:2f" + (0x1000 + i).toString(16))
             fake.selected = []
@@ -250,7 +255,7 @@ Item {
                     rows.append({ name: n, isDir: false, isSelected: false, iconKey: "",
                                   clipMark: "", isHidden: false, tagKeys: "", emblems: "",
                                   typeText: "", sizeText: "", modifiedText: "",
-                                  isSymlink: false, linkOk: true, thumbUrl: "" })
+                                  isSymlink: false, linkOk: true, thumbUrl: "", itemsText: "", coverUrl: "" })
             return rows
         }
         function noLapse() {

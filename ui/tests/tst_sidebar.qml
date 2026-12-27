@@ -155,22 +155,23 @@ TestCase {
         compare(connectSpy.count, 1)
     }
 
-    function selected(key) {
+    function selected(key, inside) {
         compare(sidebar.currentKey, key)
         const item = row(key)
         verify(item !== null)
         verify(item.current)
-        compare(item.color, Tokens.withAlpha(Tokens.accent, 0.18))
+        // Filled when you are there; somewhere inside it only its icon is lit.
+        compare(Qt.colorEqual(item.color, Tokens.pick), inside !== true, key + " " + item.color)
     }
 
     function test_every_row_has_its_icon_and_its_label_starts_after_it() {
         const want = {"place:0": "home", "place:2": "downloads", "recent": "recent", "trash": "trash",
-                      "bookmark:0": "pin", "device:0": "drive", "remote:0": "computer"}
+                      "bookmark:0": "pin", "device:0": "drive", "remote:0": "server"}
         for (const key in want) {
             const item = row(key)
             verify(item !== null, key)
             compare(item.icon, want[key])
-            verify(item.textInset > Tokens.rowPaddingX + Tokens.fontSubtitle, key + " label overlaps its icon")
+            verify(item.textInset > Tokens.iconSize + Tokens.spaceXl, key + " label overlaps its icon")
         }
         // A cloud place and a phone are told apart at a glance.
         sidebar.remotePlaces = [{name: "drive", kind: "cloud", path: "/run/gust/cloud", lost: false}]
@@ -201,7 +202,7 @@ TestCase {
 
     function test_bookmarks_and_mounted_devices() {
         firstTab.location = "/home/test/Projects/src"
-        selected("bookmark:1")
+        selected("bookmark:1", true)
         const point = sidebar.placePoints()["device:USB"]
         mouseClick(sidebar, point[0], point[1])
         compare(deviceSpy.count, 1)
@@ -210,7 +211,7 @@ TestCase {
         firstTab.location = "/media/usb"
         selected("device:0")
         firstTab.location = "/media/usb/photos"
-        selected("device:0")
+        selected("device:0", true)
         firstTab.location = "/dev/test-usb"
         compare(sidebar.currentKey, "", "The device identifier is not a browsable mount point")
         firstTab.location = "/media/usb-other"
@@ -233,7 +234,7 @@ TestCase {
         firstTab.location = "/run/test-gvfs/phone"
         selected("device:0")
         firstTab.location += "/DCIM"
-        selected("device:0")
+        selected("device:0", true)
         firstTab.location = "/run/test-gvfs/phone-other"
         compare(sidebar.currentKey, "")
     }
@@ -246,9 +247,9 @@ TestCase {
         mouseMove(sidebar, sidebar.width - 1, sidebar.height - 1)
         selected("remote:0")
         firstTab.location += "/Documents"
-        selected("remote:0")
+        selected("remote:0", true)
         firstTab.location = "/run/gust/test-server/nested/photos"
-        selected("remote:1")
+        selected("remote:1", true)
         firstTab.location = "/run/gust/test-server-other"
         compare(sidebar.currentKey, "")
         sidebar.remotePlaces = []
@@ -258,14 +259,14 @@ TestCase {
 
     function test_switching_active_tab_and_panels() {
         sidebar.model = secondTab
-        selected("remote:0")
+        selected("remote:0", true)
         sidebar.activePanel = "recent"
         selected("recent")
         verify(!row("remote:0").current)
         sidebar.activePanel = "trash"
         selected("trash")
         sidebar.activePanel = ""
-        selected("remote:0")
+        selected("remote:0", true)
         sidebar.model = firstTab
         selected("place:0")
     }

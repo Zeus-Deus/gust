@@ -53,7 +53,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: Tokens.withAlpha(Tokens.background, 0.82)
+        color: Tokens.scrim
         MouseArea { anchors.fill: parent; onClicked: root.hide() }
     }
 
@@ -71,223 +71,139 @@ Item {
         }
     }
 
-    Rectangle {
+    Sheet {
+        id: sheet
         anchors.centerIn: parent
-        width: Math.min(parent.width - Tokens.spaceXl * 4, Math.round(Tokens.rowHeight * 30))
-        height: Math.min(parent.height - Tokens.spaceXl * 4, Math.round(Tokens.rowHeight * 22))
-        color: Tokens.backgroundDark
-        border.width: Math.max(1, Tokens.borderWidth)
-        border.color: Tokens.outline
-        MouseArea { anchors.fill: parent }
-
-        // A visible way out: Escape and a click outside were the only ones.
-        BarButton {
-            objectName: "trashClose"
-            anchors.top: parent.top
-            anchors.right: parent.right
-            anchors.margins: Tokens.spaceSm
-            z: 1
-            icon: "close"
-            label: qsTr("Close")
-            keys: "Esc"
-            onClicked: root.hide()
-        }
-
-        Column {
-            id: head
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: Tokens.spaceXl
-            spacing: Tokens.spaceSm
-            Text {
-                textFormat: Text.PlainText
-                text: qsTr("Trash")
-                color: Tokens.foregroundBright
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSubtitle
-            }
-            Text {
-                id: statusLine
-                textFormat: Text.PlainText
-                visible: text !== ""
-                text: root.emptyProgress !== "" ? root.emptyProgress
-                      : root.loading ? qsTr("Loading Trash…")
-                      : root.restoring ? qsTr("Restoring…")
-                      : root.items.length === 0 && root.error === ""
-                        ? (root.operationResult === "" ? qsTr("The Trash is empty") : "")
-                      : root.items.length === 1 ? qsTr("1 item") : qsTr("%1 items").arg(root.items.length)
-                color: Tokens.foregroundDim
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSmall
-            }
-            Text {
-                textFormat: Text.PlainText
-                visible: root.error !== "" || root.operationResult !== ""
-                width: parent.width
-                text: root.error || root.operationResult
-                color: root.error ? Tokens.danger : Tokens.foreground
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontSmall
-                wrapMode: Text.Wrap
-            }
-        }
-
-        ListView {
-            id: list
-            WheelScroll { view: list }
-            objectName: "trashList"
-            anchors.top: head.bottom
-            anchors.topMargin: Tokens.spaceLg
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: foot.top
-            anchors.margins: Tokens.spaceSm
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            model: root.items
-            currentIndex: root.current
-            delegate: Rectangle {
-                id: row
-                required property var modelData
-                required property int index
-                width: list.width
-                height: Tokens.rowHeight * 1.7
-                color: index === root.current
-                       ? Tokens.withAlpha(Tokens.selectedBackground, Math.max(Tokens.selectedAlpha, 0.14))
-                       : rowMouse.containsMouse ? Tokens.withAlpha(Tokens.foreground, 0.05) : "transparent"
-                MouseArea {
-                    id: rowMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: root.current = row.index
-                }
-                Column {
-                    anchors.left: parent.left
-                    anchors.leftMargin: Tokens.rowPaddingX
-                    anchors.right: buttons.left
-                    anchors.rightMargin: Tokens.spaceLg
-                    anchors.verticalCenter: parent.verticalCenter
-                    Text {
-                        textFormat: Text.PlainText
-                        width: parent.width
-                        text: row.modelData.shown
-                        color: Tokens.foreground
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontBody
-                        elide: Text.ElideMiddle
-                    }
-                    Text {
-                        textFormat: Text.PlainText
-                        width: parent.width
-                        text: qsTr("from %1 · %2").arg(row.modelData.from).arg(row.modelData.when)
-                        color: Tokens.foregroundDim
-                        font.family: Tokens.fontFamily
-                        font.pixelSize: Tokens.fontCaption
-                        elide: Text.ElideLeft
-                    }
-                }
-                Row {
-                    id: buttons
-                    anchors.right: parent.right
-                    anchors.rightMargin: Tokens.spaceLg
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Tokens.spaceSm
-                    Repeater {
-                        model: [["restore", qsTr("Restore")], ["show", qsTr("Show folder")]]
-                        delegate: Rectangle {
-                            required property var modelData
-                            width: bl.implicitWidth + Tokens.spaceLg * 2
-                            height: Tokens.controlHeight - Tokens.spaceSm
-                            color: bm.containsMouse ? Tokens.withAlpha(Tokens.accent, 0.25) : "transparent"
-                            border.color: modelData[0] === "restore" ? Tokens.accent : Tokens.outline
-                            border.width: Tokens.borderWidth
-                            Text {
-                                textFormat: Text.PlainText
-                                id: bl
-                                anchors.centerIn: parent
-                                text: modelData[1]
-                                color: Tokens.foreground
-                                font.family: Tokens.fontFamily
-                                font.pixelSize: Tokens.fontSmall
-                            }
-                            MouseArea {
-                                id: bm
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                enabled: !root.loading && !root.restoring && !root.emptying && (modelData[0] === "restore" || !!row.modelData.folder)
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    root.current = row.index
-                                    if (modelData[0] === "restore") root.restoreRequested(row.modelData.token)
-                                    else root.showFolder(row.modelData.folder)
-                                }
-                            }
-                            Accessible.role: Accessible.Button
-                            Accessible.name: modelData[1] + " " + row.modelData.shown
-                        }
-                    }
-                }
-            }
-        }
+        width: Math.min(parent.width * 0.94, Tokens.px(860))
+        height: Math.min(parent.height * 0.9, headHeight + summary.height
+                         + Math.max(Tokens.px(260), root.items.length * list.rowSize) + Tokens.borderWidth)
+        title: qsTr("Trash")
+        closeName: "trashClose"
+        onDismissed: root.hide()
 
         Item {
-            id: foot
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.margins: Tokens.spaceXl
-            height: Tokens.controlHeight
-            Text {
-                textFormat: Text.PlainText
-                anchors.right: parent.right
+            id: summary
+            width: parent.width
+            height: Math.max(Tokens.px(56), head.implicitHeight + Tokens.px(24))
+            Column {
+                id: head
+                x: Tokens.px(21)
                 anchors.verticalCenter: parent.verticalCenter
-                text: qsTr("Enter restore · Esc close")
-                color: Tokens.foregroundDim
-                font.family: Tokens.fontFamily
-                font.pixelSize: Tokens.fontCaption
+                width: Math.max(0, (emptyButton.visible ? emptyButton.x : parent.width) - x - Tokens.spaceXl)
+                spacing: Tokens.spaceSm
+                Text {
+                    id: statusLine
+                    textFormat: Text.PlainText
+                    width: parent.width
+                    visible: text !== ""
+                    text: root.emptyProgress !== "" ? root.emptyProgress
+                          : root.loading ? qsTr("Loading Trash…")
+                          : root.restoring ? qsTr("Restoring…")
+                          : root.items.length === 0 && root.error === ""
+                            ? (root.operationResult === "" ? qsTr("The Trash is empty") : "")
+                          : root.items.length === 1 ? qsTr("1 item") : qsTr("%1 items").arg(root.items.length)
+                    color: Tokens.foregroundDim
+                    font.family: Tokens.fontFamily
+                    font.pixelSize: Tokens.fontSmall
+                    elide: Text.ElideRight
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    visible: root.error !== "" || root.operationResult !== ""
+                    width: parent.width
+                    text: root.error || root.operationResult
+                    color: root.error ? Tokens.danger : Tokens.foreground
+                    font.family: Tokens.fontFamily
+                    font.pixelSize: Tokens.fontSmall
+                    wrapMode: Text.Wrap
+                }
             }
-            Rectangle {
+            PushButton {
                 id: emptyButton
                 objectName: "trashEmptyButton"
-                anchors.left: parent.left
-                height: parent.height
-                width: emptyLabel.implicitWidth + Tokens.spaceLg * 2
-                visible: !root.hideEmptyAction
+                anchors.right: parent.right
+                anchors.rightMargin: Tokens.px(16)
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !root.hideEmptyAction && (root.items.length > 0 || root.emptying || root.loading)
                 enabled: visible && (root.emptying || (!root.loading && !root.restoring))
-                border.width: Tokens.borderWidth
-                border.color: activeFocus || emptyMouse.containsMouse ? Tokens.accent : Tokens.border
-                radius: Tokens.radius
-                color: Tokens.menuBackground
+                available: enabled
+                danger: !root.emptying
+                icon: root.emptying ? "close" : "trash"
+                label: root.emptying ? qsTr("Cancel Empty Trash") : qsTr("Empty Trash…")
                 function activate() {
                     if (root.emptying) root.cancelEmptyRequested()
                     else root.emptyRequested()
                 }
-                Text {
-                    id: emptyLabel
-                    textFormat: Text.PlainText
-                    anchors.centerIn: parent
-                    text: root.emptying ? qsTr("Cancel Empty Trash") : qsTr("Empty Trash…")
-                    color: !emptyButton.enabled ? Tokens.foregroundDim
-                           : root.emptying ? Tokens.foreground : Tokens.danger
-                    font.family: Tokens.fontFamily
-                    font.pixelSize: Tokens.fontSmall
-                }
-                MouseArea {
-                    id: emptyMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: emptyButton.activate()
-                }
+                onClicked: activate()
                 Keys.onReturnPressed: (event) => { if (!event.isAutoRepeat) emptyButton.activate() }
                 Keys.onEnterPressed: (event) => { if (!event.isAutoRepeat) emptyButton.activate() }
                 Keys.onSpacePressed: (event) => { if (!event.isAutoRepeat) emptyButton.activate() }
                 Keys.onEscapePressed: root.hide()
                 Keys.onTabPressed: root.refocus()
                 Keys.onBacktabPressed: root.refocus()
-                Accessible.role: Accessible.Button
-                Accessible.name: emptyLabel.text
-                Accessible.onPressAction: if (enabled) emptyButton.activate()
+            }
+        }
+
+        ListView {
+            id: list
+            readonly property real rowSize: Tokens.px(63)
+            WheelScroll { view: list }
+            objectName: "trashList"
+            x: Tokens.borderWidth
+            y: summary.height
+            width: parent.width - x * 2
+            height: Math.max(0, parent.height - y)
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: root.items
+            currentIndex: root.current
+            highlightMoveDuration: 0
+            delegate: SheetRow {
+                id: row
+                required property var modelData
+                required property int index
+                width: list.width
+                height: list.rowSize
+                current: index === root.current
+                look: modelData.look || "f:" + modelData.shown.toLowerCase()
+                title: modelData.shown
+                detail: qsTr("from %1 · %2").arg(modelData.from).arg(modelData.when)
+                readonly property bool free: !root.loading && !root.restoring && !root.emptying
+                onChosen: root.current = index
+                BarButton {
+                    showLabel: true
+                    icon: "undo"
+                    iconSize: Tokens.px(16)
+                    label: qsTr("Restore")
+                    keys: "Enter"
+                    available: row.free
+                    onClicked: { root.current = row.index; root.restoreRequested(row.modelData.token) }
+                    Accessible.name: label + " " + row.modelData.shown
+                }
+                BarButton {
+                    showLabel: list.width > Tokens.px(640)
+                    icon: "open"
+                    iconSize: Tokens.px(15)
+                    label: qsTr("Show folder")
+                    available: row.free && !!row.modelData.folder
+                    onClicked: { root.current = row.index; root.showFolder(row.modelData.folder) }
+                    Accessible.name: label + " " + row.modelData.shown
+                }
+            }
+        }
+        ScrollIndicator { target: list }
+        Column {
+            visible: root.items.length === 0 && !root.loading && root.error === ""
+            anchors.centerIn: list
+            spacing: Tokens.px(14)
+            Glyph { anchors.horizontalCenter: parent.horizontalCenter; name: "trash"; size: Tokens.px(42); color: Tokens.foregroundDim }
+            Text {
+                textFormat: Text.PlainText
+                text: qsTr("Trash is empty")
+                color: Tokens.foreground
+                font.family: Tokens.fontFamily
+                font.pixelSize: Tokens.fontTitle
+                font.weight: Font.DemiBold
             }
         }
     }

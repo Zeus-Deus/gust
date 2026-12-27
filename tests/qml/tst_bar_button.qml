@@ -78,12 +78,13 @@ TestCase {
         compare(button.Accessible.description, "Ctrl+F")
     }
 
-    function test_every_toolbar_icon_has_a_plain_fallback() {
-        const probe = Qt.createQmlObject('import "@UI_URL@" as Gust; Gust.Glyph {}', test)
-        for (const name of ["sidebar", "back", "forward", "up", "search", "new-folder",
-                            "more", "rows", "grid", "columns", "settings"])
-            verify((probe.plain[name] || "") !== "", name + " has no fallback character")
-        probe.destroy()
+    function test_every_toolbar_icon_is_in_the_font() {
+        for (const name of ["sidebar", "back", "forward", "up", "search", "pin", "browse", "filter",
+                            "more", "rows", "grid", "columns", "settings", "close", "plus"])
+            verify(Icons.character(name) !== "", name + " is not drawn")
+        compare(Icons.character("no such icon"), "")
+        tryCompare(Icons.file, "status", FontLoader.Ready)
+        compare(Icons.family, "Gust Icons")
     }
 
     function test_resting_on_it_shows_its_name_inside_the_window() {

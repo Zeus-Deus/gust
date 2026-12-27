@@ -58,7 +58,7 @@ Item {
             type("inv")
             compare(fake.named("query"), [["i"], ["in"], ["inv"]])
             answer("inv", ["invoice.pdf", "invite.txt"])
-            compare(status.text, "2 matches")
+            compare(status.text, "2 matches across all locations")
             keyClick(Qt.Key_Return)
             compare(fake.named("go"), [["local:invoice.pdf", false]])
             compare(closedSpy.count, 0, "it closes once the file is known to open")
@@ -97,7 +97,7 @@ Item {
             answer("x", ["x1", "x2", "x3"], { reading: true })
             keyClick(Qt.Key_Down)
             compare(box.current, 1)
-            compare(status.text, "3 matches · still looking…")
+            compare(status.text, "3 matches across all locations · still looking…")
             answer("x", ["x0", "x1", "x2", "x3"])
             compare(box.rows[box.current].name, "x2", "the same file, wherever it moved")
             keyClick(Qt.Key_Up); keyClick(Qt.Key_Up); keyClick(Qt.Key_Up); keyClick(Qt.Key_Up)
@@ -134,15 +134,14 @@ Item {
             compare(findChild(box, "everywhereEmptyTitle").text, "No matches")
             answer("q", ["q1"], { total: 2490 })
             verify(!empty.visible)
-            compare(status.text, "Best 1 of %1 matches".arg(Number(2490).toLocaleString(Qt.locale(), "f", 0)))
+            compare(status.text, "Best 1 of %1 matches across all locations".arg(Number(2490).toLocaleString(Qt.locale(), "f", 0)))
         }
         function test_before_typing_it_offers_recent_files_and_pins() {
             fake.everywhere = JSON.stringify({ query: "", total: 3, rows: [
                 row("a.txt", { group: "recent" }), row("b.txt", { group: "recent" }),
                 row("Projects", { group: "pinned", d: true }) ] })
             waitForRendering(box)
-            compare([0, 1, 2].map(i => list.itemAtIndex(i).heading), ["Recent files", "", "Pinned folders"])
-            compare(status.text, "")
+            compare(status.text, "Suggested locations and files")
         }
         function test_this_folder_takes_the_words_along() {
             type("note")

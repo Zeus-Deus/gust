@@ -16,50 +16,8 @@ import sys
 
 from tab_model_regressions import block, replace_once
 
-
-TOKENS = """pragma Singleton
-import QtQuick
-QtObject {
-    readonly property color background: "#101010"
-    readonly property color backgroundDark: "#0a0a0a"
-    readonly property color barBackground: "#0c0c0c"
-    readonly property color menuBackground: "#111111"
-    readonly property color foreground: "#eeeeee"
-    readonly property color foregroundDim: "#999999"
-    readonly property color foregroundBright: "#ffffff"
-    readonly property color border: "#666666"
-    readonly property color accent: "#ccaa55"
-    readonly property color danger: "#ff6666"
-    readonly property real borderAlpha: 1
-    readonly property int borderWidth: 1
-    readonly property int radius: 0
-    readonly property real spacingScale: 1
-    readonly property int fontCaption: 10
-    readonly property int fontSmall: 11
-    readonly property int fontBody: 12
-    readonly property int fontSubtitle: 13
-    readonly property string fontFamily: "monospace"
-    readonly property string monoFamily: "monospace"
-    readonly property color line: "#404040"
-    readonly property color outline: "#606060"
-    readonly property int spaceXs: 3
-    readonly property int spaceSm: 4
-    readonly property int spaceMd: 6
-    readonly property int spaceLg: 8
-    readonly property int spaceXl: 10
-    readonly property int spaceXxl: 14
-    readonly property bool nerdGlyphs: false
-    readonly property int fontHeading: 16
-    readonly property int rowHeight: 24
-    readonly property int animFast: 80
-    readonly property real selectedAlpha: 0.4
-    readonly property color selectedBackground: "#444444"
-    readonly property color selectedText: "#ffffff"
-    readonly property int rowPaddingX: 12
-    readonly property int controlHeight: 28
-    function withAlpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
-}
-"""
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+import qml_module  # noqa: E402
 
 FUNCTIONS = ["selectionSettling", "refreshChooserTarget", "chooserAccept", "chooserChecked", "chooserForgetCheck",
              "chooserAskReplace", "chooserReplaceConfirmed", "chooserAnswer", "chooserCancel",
@@ -93,7 +51,7 @@ def main():
     wiring = [block(text, "Shortcut {\n        sequences"),
               block(text, "Connections {\n        target: win.chooserMode")]
     bars = [block(text, "ChooserBar {\n            id: chooserBar"),
-            block(text, "Rectangle {\n            id: filterBar"),
+            block(text, "Rectangle {\n                    id: filterBar"),
             block(text, "ChooserFooter {\n            id: chooserFooter")]
     confirm = text[text.index("        id: confirm\n"):]
     fixture = (source / "ui/tests/tst_chooser_bar.qml.in").read_text()
@@ -110,7 +68,7 @@ def main():
     fixture = replace_once(fixture, "@FUNCTIONS@",
                            "\n".join(block(text, "function " + n + "(") for n in FUNCTIONS))
     fixture = replace_once(fixture, "@WIRING@", "\n".join(wiring))
-    fixture = replace_once(fixture, "@MORE_BUTTON@", block(text, "BarButton {\n                    id: moreButton"))
+    fixture = replace_once(fixture, "@MORE_BUTTON@", block(text, "BarButton {\n                            id: moreButton"))
     menus = [block(text, "ContextMenu {\n        id: contextMenu"),
              block(text, "CommandPalette {\n        id: palette")]
     fixture = replace_once(fixture, "@MENUS@", "\n".join(menus))
@@ -127,13 +85,7 @@ def main():
     (output / "tst_chooser_bar.qml").write_text(fixture)
     module = output / "com/gust/app"
     module.mkdir(parents=True)
-    types = ["module com.gust.app", "singleton Tokens 1.0 Tokens.qml"]
-    for name in copies:
-        component = source / name
-        shutil.copyfile(component, module / component.name)
-        types.append(f"{component.stem} 1.0 {component.name}")
-    (module / "qmldir").write_text("\n".join(types) + "\n")
-    (module / "Tokens.qml").write_text(TOKENS)
+    qml_module.install(module, source)
 
     for directory in ["home", "runtime", "tmp"]:
         (output / directory).mkdir(mode=0o700)

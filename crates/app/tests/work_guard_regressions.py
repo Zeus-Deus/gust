@@ -17,53 +17,8 @@ import sys
 
 from tab_model_regressions import block, replace_once
 
-
-TOKENS = """pragma Singleton
-import QtQuick
-QtObject {
-    readonly property color background: "#111111"
-    readonly property color foregroundDim: "#aaaaaa"
-    readonly property real selectedAlpha: 0.2
-    readonly property real borderAlpha: 0.5
-    readonly property int rowHeight: 26
-    readonly property int spaceXs: 4
-    readonly property int spaceXl: 24
-    readonly property int fontCaption: 12
-    readonly property int fontSubtitle: 18
-    readonly property color menuBackground: "#111111"
-    readonly property color foreground: "#eeeeee"
-    readonly property color foregroundBright: "#ffffff"
-    readonly property color border: "#666666"
-    readonly property color accent: "#ccaa55"
-    readonly property color warn: "#ddaa33"
-    readonly property color selectedBackground: "#444444"
-    readonly property color selectedText: "#000000"
-    readonly property color backgroundDark: "#0a0a0a"
-    readonly property color muted: "#888888"
-    readonly property color danger: "#ff6666"
-    readonly property color ok: "#66cc66"
-    readonly property int borderWidth: 1
-    readonly property int radius: 0
-    readonly property int animFast: 0
-    readonly property int spaceMd: 12
-    readonly property int spaceXxl: 32
-    readonly property real spacingScale: 1
-    readonly property int rowPaddingX: 12
-    readonly property int controlHeight: 32
-    readonly property int spaceSm: 8
-    readonly property int spaceLg: 16
-    readonly property int fontSmall: 13
-    readonly property int fontBody: 15
-    readonly property int fontHeading: 20
-    readonly property bool nerdGlyphs: false
-    readonly property string fontFamily: "monospace"
-    readonly property string monoFamily: "monospace"
-    readonly property color line: "#404040"
-    readonly property color outline: "#606060"
-    function withAlpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
-}
-"""
-
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+import qml_module  # noqa: E402
 
 def body(text, marker):
     found = block(text, marker)
@@ -148,8 +103,7 @@ def main():
         shutil.copyfile(source / name, output / Path(name).name)
     module = output / "com/gust/app"
     module.mkdir(parents=True)
-    (module / "qmldir").write_text("module com.gust.app\nsingleton Tokens 1.0 Tokens.qml\n")
-    (module / "Tokens.qml").write_text(TOKENS)
+    qml_module.install(module, source)
 
     for directory in ["home", "runtime", "tmp"]:
         (output / directory).mkdir(mode=0o700)

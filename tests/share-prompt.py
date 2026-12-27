@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 
 os.environ.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
@@ -13,31 +14,16 @@ from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qml_module  # noqa: E402
+
 def main():
     app = QGuiApplication([])
     ui = Path(__file__).resolve().parents[1] / "ui"
     with tempfile.TemporaryDirectory(prefix="gust-share-prompt-") as temp:
         root = Path(temp)
         module = root / "com/gust/app"
-        module.mkdir(parents=True)
-        for name in ("TextPrompt.qml", "Tokens.qml"):
-            shutil.copyfile(ui / name, module / name)
-        (module / "qmldir").write_text(
-            "module com.gust.app\n"
-            "singleton Tokens 1.0 Tokens.qml\n"
-            "ThemeTokens 1.0 ThemeTokens.qml\n"
-            "TextPrompt 1.0 TextPrompt.qml\n"
-        )
-        (module / "ThemeTokens.qml").write_text("""import QtQuick
-QtObject {
-    property int revision: 0
-    property int icons_rev: 0
-    property string name: "fixture"
-    property bool is_light: false
-    function color(key) { return "#808080" }
-    function metric(key) { return ({font_base: 12, spacing_scale: 1})[key] || 0 }
-    function watch_theme() {}
-}""")
+        qml_module.install(module, ui.parent)
         fixture = root / "Share.qml"
         fixture.write_text("""import QtQuick
 import com.gust.app
@@ -105,6 +91,7 @@ Item {
             item for item in flow.findChildren(QQuickItem)
             if item.property("text") == "Connect automatically"
         )
+        QTest.qWait(100)
         center = label.mapToScene(QPointF(label.width() / 2, label.height() / 2))
         QTest.mouseClick(view, Qt.LeftButton, Qt.NoModifier, center.toPoint())
         check_automatic_login()

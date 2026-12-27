@@ -33,7 +33,7 @@ TestCase {
     Gust.Breadcrumbs {
         id: bar
         model: tab
-        property real available: 300
+        property real available: 420
         width: available
     }
     SignalSpy { id: chosen; target: bar; signalName: "pathChosen" }
@@ -63,7 +63,35 @@ TestCase {
         return [p.x, p.x + d.width]
     }
 
-    function init() { bar.available = 300; tab.go(["Home"]); chosen.clear(); wait(0) }
+    function init() { bar.available = 420; tab.go(["Home"]); chosen.clear(); wait(0) }
+
+    // As the window binds it: no wider than the path, no wider than the room.
+    // With no more room than the mark, this once froze the window.
+    Gust.Breadcrumbs {
+        id: fitted
+        y: 40
+        model: tab
+        property real room: 400
+        width: Math.max(0, Math.min(implicitWidth, room))
+    }
+    function test_no_room_for_the_name_settles_data() {
+        return [{ tag: "one", path: ["Home"] }, { tag: "deep", path: deep }]
+    }
+    function test_no_room_for_the_name_settles(data) {
+        tab.go(data.path)
+        fitted.room = 2000
+        tryVerify(() => fitted.implicitWidth > 0)
+        waitForRendering(fitted, 100)
+        const natural = fitted.implicitWidth
+        for (let room = 60; room >= 0; room -= 2) {
+            fitted.room = room
+            // Laid out as a frame is drawn, which is where it never ended.
+            wait(20)
+            compare(fitted.implicitWidth, natural, "with " + room + " px")
+        }
+        fitted.room = 2000
+        tryCompare(fitted, "width", natural)
+    }
 
     function test_empty_space_opens_jump_without_intercepting_crumbs() {
         jump.clear()
@@ -153,7 +181,7 @@ TestCase {
         compare(bar.shownText(), "… / Field notes")
         compare(Object.keys(bar.crumbPoints()), ["/home/sam/Documents/Field notes"])
         verify(span(leaf)[0] >= cut().width)
-        bar.available = 300
+        bar.available = 420
         tryCompare(bar, "overflowing", false)
         compare(parent.path, "/home/sam/Documents")
         compare(bar.shownText(), "Home / Documents / Field notes")
@@ -162,7 +190,7 @@ TestCase {
     function test_a_long_current_folder_has_one_readable_click_target() {
         const leaf = "Rainfall and flood measurements from the hills"
         tab.go(["Home", "Documents", leaf])
-        bar.available = 130
+        bar.available = 200
         tryCompare(bar, "overflowing", true)
         const path = "/home/sam/Documents/" + leaf
         tryVerify(() => Object.keys(bar.crumbPoints()).length === 1)
@@ -170,8 +198,10 @@ TestCase {
         verify(point[0] > cut().width && point[0] < bar.width)
         const labels = collect(bar, "crumbLabel", [])
         tryCompare(labels[labels.length - 1], "truncated", true)
+        // Here already: a click asks where to go instead.
+        jump.clear()
         mouseClick(bar, point[0], point[1])
-        compare(chosen.count, 1)
-        compare(chosen.signalArguments[0][0], path)
+        compare(chosen.count, 0)
+        compare(jump.count, 1)
     }
 }

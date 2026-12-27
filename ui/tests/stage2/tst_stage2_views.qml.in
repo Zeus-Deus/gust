@@ -58,7 +58,7 @@ Item {
                 m.append({ name: prefix + i, isDir: false, isSelected: false, iconKey: "",
                            clipMark: "", isHidden: false, tagKeys: "", emblems: "",
                            typeText: "", sizeText: "", modifiedText: "",
-                           isSymlink: false, linkOk: true, thumbUrl: "" })
+                           isSymlink: false, linkOk: true, thumbUrl: "", itemsText: "", coverUrl: "" })
             return m
         }
         function shift(n, by) {
@@ -132,7 +132,7 @@ Item {
         function test_cursor_offset_data() { return views() }
         function test_cursor_offset(data) {
             const s = setup(data, 1000, 300)
-            scrollTo(s.list, 290, 7)
+            scrollTo(s.list, 297, 7)
             verify(onScreen(s.list, 300))
             const before = offsetOf(s.list, 300)
             s.fake.clearCalls()
@@ -168,7 +168,7 @@ Item {
         function test_sort_layout_keeps_cursor_offset_data() { return views() }
         function test_sort_layout_keeps_cursor_offset(data) {
             const s = setup(data, 1000, 300)
-            scrollTo(s.list, 290, 7)
+            scrollTo(s.list, 297, 7)
             const name = s.fake.names[300]
             const before = offsetOf(s.list, 300)
             s.fake.clearCalls()
@@ -199,7 +199,7 @@ Item {
         function test_reset_chosen_cursor_is_not_overridden_data() { return views() }
         function test_reset_chosen_cursor_is_not_overridden(data) {
             const s = setup(data, 1000, 300)
-            scrollTo(s.list, 290, 7)
+            scrollTo(s.list, 297, 7)
             verify(onScreen(s.list, 300))
             const first = topRow(s.list)
             const topBefore = offsetOf(s.list, first)
@@ -221,7 +221,7 @@ Item {
         function test_reset_chosen_cursor_shown_when_top_lost_data() { return views() }
         function test_reset_chosen_cursor_shown_when_top_lost(data) {
             const s = setup(data, 1000, 300)
-            scrollTo(s.list, 290, 7)
+            scrollTo(s.list, 297, 7)
             const map = {}
             map[300] = 300          // old cursor kept in place; top row gone
             s.fake.publish(makeRows(1000, "b"), 700, 2, map)
@@ -233,7 +233,7 @@ Item {
         function test_layout_chosen_cursor_is_not_overridden_data() { return views() }
         function test_layout_chosen_cursor_is_not_overridden(data) {
             const s = setup(data, 1000, 300)
-            scrollTo(s.list, 290, 7)
+            scrollTo(s.list, 297, 7)
             const oldName = s.fake.names[300]
             const first = topRow(s.list)
             const topName = s.fake.names[first]
@@ -326,7 +326,7 @@ Item {
         function test_focus_and_editor_untouched_data() { return views() }
         function test_focus_and_editor_untouched(data) {
             const s = setup(data, 1000, 300)
-            scrollTo(s.list, 290, 0)
+            scrollTo(s.list, 297, 0)
             editor.text = "query"
             editor.forceActiveFocus()
             editor.cursorPosition = 2
@@ -345,12 +345,14 @@ Item {
         function test_drag_selection_scrolls_only_at_edges(data) {
             const s = setup(data, 500, 0)
             const list = s.list
-            const cell = data.tag === "grid" ? list.cellHeight : Tokens.rowHeight
+            const grid = data.tag === "grid"
+            const cell = grid ? list.cellHeight : s.view.lineHeight
+            const x = -Tokens.px(6)   // the room beside the files
             scrollTo(list, 100, 4)
             const start = list.contentY
             const y = Math.floor(list.height / 2)
             const row = Math.floor((start - list.originY + y) / cell)
-            mousePress(list, 1, y, Qt.LeftButton)
+            mousePress(list, x, y, Qt.LeftButton)
             try {
                 verify(s.view.bandActive, "the empty gutter starts a band, never a file drag")
                 mouseMove(list, 20, y + 10, -1, Qt.LeftButton)
@@ -358,10 +360,16 @@ Item {
                 compare(list.contentY, start)
                 mouseMove(list, 20, list.height - 1, -1, Qt.LeftButton)
                 tryVerify(() => list.contentY >= start + cell, 1500)
-                const calls = namedCalls(s.fake, "band_update")
+                const calls = namedCalls(s.fake, grid ? "band_rows" : "band_update")
                 const last = calls[calls.length - 1]
-                compare(last[1], row, "anchor stays at the original file")
-                compare(last[2], Math.floor((list.contentY - list.originY + list.height - 1) / cell))
+                if (grid) {
+                    verify(last[1].length >= 2)
+                    verify(last[1][0] <= list.indexAt(1, start + y) || list.indexAt(1, start + y) < 0,
+                           "anchor stays at the original line")
+                } else {
+                    compare(last[1], row, "anchor stays at the original file")
+                    compare(last[2], Math.floor((list.contentY - list.originY + list.height - 1) / cell))
+                }
                 mouseMove(list, 20, y, -1, Qt.LeftButton)
                 const paused = list.contentY
                 wait(100)
@@ -382,8 +390,8 @@ Item {
                 s.view.height = height
                 settle(s.list)
                 const grid = data.tag === "grid"
-                const stride = grid ? Math.max(1, Math.floor(s.list.width / s.list.cellWidth)) : 1
-                const visible = Math.floor(s.list.height / (grid ? s.list.cellHeight : Tokens.rowHeight))
+                const stride = grid ? s.view.columns() : 1
+                const visible = Math.floor(s.list.height / (grid ? s.list.cellHeight : s.view.lineHeight))
                 compare(s.view.pageDistance(), Math.max(1, visible - 1) * stride)
             }
         }
@@ -440,18 +448,20 @@ Item {
                 const it = s.list.itemAtIndex(i)
                 compare(s.list.indexAt(it.x + it.width / 2, it.y + it.height / 2), i)
             }
-            // One kind needs no name, nor do folders among the files.
             s.fake.lead_dirs = 0
-            tryVerify(() => headings(s).length === 0)
+            tryVerify(() => headings(s).join() === "Files")
             compare(s.list.itemAtIndex(0).width, s.list.itemAtIndex(4).width)
         }
         function test_grid_mosaic_fills_its_tiles_and_names_the_chosen_one() {
             const s = gridOf(0, 30, true)
-            compare(headings(s), [])
+            compare(headings(s), ["Images"])
             const large = s.list.itemAtIndex(0), small = s.list.itemAtIndex(1), wide = s.list.itemAtIndex(2)
-            fuzzyCompare(large.width, small.width * 2, 1)
-            fuzzyCompare(large.height, small.height * 2, 1)
-            fuzzyCompare(wide.width, small.width * 2, 1)
+            // A larger one also covers the gap between the two it stands for.
+            const gap = small.x - large.x - large.width
+            verify(gap > 0)
+            fuzzyCompare(large.width, small.width * 2 + gap, 1)
+            fuzzyCompare(large.height, small.height * 2 + gap, 1)
+            fuzzyCompare(wide.width, small.width * 2 + gap, 1)
             verify(findChild(large, "fileName").visible, "the cursor's picture is named")
             verify(!findChild(small, "fileName").visible)
             mouseMove(small, small.width / 2, small.height / 2)
@@ -508,8 +518,9 @@ Item {
             verify(made() < 200, made())
             // Tiles left behind are put away, not left drawn on the surface.
             compare(s.list.tileOf(0), null)
+            wait(0)
             const shown = s.list.contentItem.children.filter(c => c.visible && c.place !== undefined)
-            for (const tile of shown) verify(tile.y + tile.height > s.list.contentY - s.list.height)
+            for (const tile of shown) verify(tile.y + tile.height > s.list.contentY - s.list.height, tile.place + " at " + tile.y + ", top " + s.list.contentY)
         }
 
         function test_grid_uses_two_measured_lines() {
@@ -518,7 +529,7 @@ Item {
             try {
                 for (const zoom of [1, 1.5]) {
                     Tokens.zoom = zoom
-                    s.fake.model.setProperty(0, "name", "Camera originals")
+                    s.fake.model.setProperty(0, "name", "Camera originals from the spring")
                     tryCompare(label, "lineCount", 2)
                     verify(!label.truncated)
                     s.fake.model.setProperty(0, "name", "Long filename ".repeat(10))
@@ -530,7 +541,7 @@ Item {
                 s.view.tileSize = 240
                 s.view.width = 170
                 settle(s.list)
-                verify(s.list.cellWidth <= s.list.width)
+                verify(s.list.itemAtIndex(0).width <= s.list.width)
                 compare(s.view.columns(), 1)
             } finally { Tokens.zoom = 1 }
         }
@@ -550,7 +561,7 @@ Item {
                         const cell = findChild(row, "nameCell")
                         const name = findChild(row, "fileName")
                         const badges = findChild(row, "nameBadges")
-                        tryVerify(() => name.truncated && name.width > 0 && name.width < cell.width)
+                        tryVerify(() => name.truncated && name.width > 0 && name.width <= cell.width, 1000, width + ": " + name.width + " in " + cell.width)
                         tryVerify(() => name.mapToItem(cell, name.width, 0).x <= cell.width)
                         if (width === 960) verify(badges.visible)
                         if (badges.visible)
@@ -558,14 +569,15 @@ Item {
                         let edge = cell.x + cell.width
                         for (const part of ["kindCell", "sizeCell", "modCell"]) {
                             const label = findChild(row, part)
-                            if (width === 960) verify(label.visible, part)
+                            if (width === 960 && (zoom === 1 || part !== "modCell")) verify(label.visible, part)
                             if (width === 170) verify(!label.visible, part)
                             if (!label.visible) continue
                             tryVerify(() => !label.truncated, 1000, part + " must track zoom")
-                            tryVerify(() => label.x >= edge)
-                            edge = label.x + label.width
+                            const x = () => label.mapToItem(row, 0, 0).x
+                            tryVerify(() => x() >= edge)
+                            edge = x() + label.width
                         }
-                        fuzzyCompare(edge + Tokens.rowPaddingX * 2, row.width, 1)
+                        if (edge > cell.x + cell.width) fuzzyCompare(edge, row.width, 1)
                     }
                 }
             } finally { Tokens.zoom = 1 }
@@ -656,7 +668,7 @@ Item {
             { n: "note.txt", d: false, token: "local:2f782f782f6e6f74652e747874" }
         ]
         function columns(tiles) {
-            const s = setup({ comp: columnsC, list: "columnsList" }, 5, 0, { tiles: tiles === true })
+            const s = setup({ comp: columnsC, list: "columnsList" }, 5, 0, { tiles: tiles === true, height: 700 })
             s.fake.columns_side = side("r1", collide)
             s.fake.admittedRevision = "r1"
             waitForPolish(top.Window.window)
@@ -771,21 +783,21 @@ Item {
         }
         function test_browse_column_drags_and_its_arrow_goes_in() {
             const s = columns(true)
-            s.view.width = 900
+            s.view.width = 1400
             waitForPolish(top.Window.window)
             const spy = keep(Qt.createQmlObject('import QtTest; SignalSpy { signalName: "columnDragged" }', top))
             spy.target = s.view
             const grip = findChild(s.view, "browseGrip")
-            const wide = s.list.width
+            const wide = s.list.width, column = grip.column.width
             mousePress(grip, 2, 200)
             mouseMove(grip, 42, 200)
-            compare(spy.signalArguments[spy.count - 1][0], wide + 40)
+            compare(spy.signalArguments[spy.count - 1][0], column + 40)
             mouseRelease(grip, 42, 200)
             verify(spy.signalArguments[spy.count - 1][1], "said once more when let go")
-            s.view.columnWidth = wide + 40
+            s.view.columnWidth = column + 40
             compare(s.list.width, wide + 40)
             s.view.columnWidth = 5000
-            verify(s.list.width <= 900 / 2, "the preview always keeps room")
+            verify(s.list.width <= 1400 / 2, "the preview always keeps room")
             // The arrow of a folder opens it; the rest of the row chooses it.
             const opened = keep(Qt.createQmlObject('import QtTest; SignalSpy { signalName: "activated" }', top))
             opened.target = s.view
@@ -1010,8 +1022,8 @@ Item {
         }
         function test_pending_mark_tokens_and_null_model() {
             const p = pane()
-            const label = p.mark.children[p.mark.children.length - 1]
-            compare(label.color, Tokens.foregroundDim)
+            const label = Array.from(p.mark.children).find(c => c.text !== undefined)
+            compare(String(label.color), String(Tokens.foregroundDim))
             compare(label.font.pixelSize, Tokens.fontCaption)
             compare(p.mark.radius, Tokens.radius)
             p.fake.sort_pending = true

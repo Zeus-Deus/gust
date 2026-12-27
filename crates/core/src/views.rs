@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 pub enum ViewMode {
     Rows,
     Grid,
+    /// Big folders, then the files as lines with their details.
+    Mixed,
     Columns,
 }
 
@@ -28,6 +30,7 @@ impl ViewMode {
         match self {
             ViewMode::Rows => "rows",
             ViewMode::Grid => "grid",
+            ViewMode::Mixed => "mixed",
             ViewMode::Columns => "columns",
         }
     }
@@ -37,6 +40,7 @@ impl ViewMode {
         match s {
             "rows" => Some(ViewMode::Rows),
             "grid" => Some(ViewMode::Grid),
+            "mixed" => Some(ViewMode::Mixed),
             "columns" => Some(ViewMode::Columns),
             _ => None,
         }

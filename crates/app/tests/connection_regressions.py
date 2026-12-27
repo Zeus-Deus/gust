@@ -11,6 +11,9 @@ import sys
 
 from tab_model_regressions import block, replace_once
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+import qml_module  # noqa: E402
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -22,47 +25,7 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     module = output / "com/gust/app"
     module.mkdir(parents=True)
-    (module / "qmldir").write_text("module com.gust.app\nsingleton Tokens 1.0 Tokens.qml\n")
-    (module / "Tokens.qml").write_text('''pragma Singleton
-import QtQuick
-QtObject {
-    readonly property color background: "#151515"
-    readonly property color backgroundDark: "#111111"
-    readonly property color menuBackground: "#111111"
-    readonly property color foreground: "#eeeeee"
-    readonly property color foregroundDim: "#aaaaaa"
-    readonly property color foregroundBright: "#ffffff"
-    readonly property color border: "#666666"
-    readonly property color accent: "#ccaa55"
-    readonly property color danger: "#ff6666"
-    readonly property color selectedBackground: "#444444"
-    readonly property real selectedAlpha: 0.4
-    readonly property real borderAlpha: 0.5
-    readonly property int borderWidth: 1
-    readonly property int rowHeight: 26
-    readonly property int rowPaddingX: 12
-    readonly property int controlHeight: 32
-    readonly property int animFast: 80
-    readonly property int spaceXs: 4
-    readonly property int spaceSm: 8
-    readonly property int spaceLg: 16
-    readonly property int spaceXl: 24
-    readonly property int spaceXxl: 32
-    readonly property int spaceMd: 12
-    readonly property int radius: 0
-    readonly property real spacingScale: 1
-    readonly property int fontCaption: 12
-    readonly property int fontSmall: 13
-    readonly property int fontBody: 15
-    readonly property int fontSubtitle: 20
-    readonly property int fontTitle: 22
-    readonly property string fontFamily: "monospace"
-    readonly property string monoFamily: "monospace"
-    readonly property color line: "#404040"
-    readonly property color outline: "#606060"
-    function withAlpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
-}
-''')
+    qml_module.install(module, source)
     names = ["ui/ConnectPanel.qml", "ui/DeviceSharingPanel.qml", "ui/SharingButton.qml", "ui/ScrollIndicator.qml", "ui/WheelScroll.qml", "ui/ConfirmDialog.qml", "ui/ConflictDialog.qml", "ui/Main.qml",
              "ui/tests/tst_device_sharing.qml",
              "ui/tests/tst_connections.qml", "ui/tests/tst_connection_controller.qml.in",

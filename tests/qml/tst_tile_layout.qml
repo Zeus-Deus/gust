@@ -104,19 +104,45 @@ TestCase {
         }
     }
 
-    function test_headings_only_between_two_kinds() {
-        compare(make(4, 9, false, 900).sections.map(s => s.head >= 0), [true, true])
-        compare(make(4, 0, false, 900).sections.map(s => s.head), [-1])
-        compare(make(0, 9, true, 900).sections.map(s => s.head), [-1])
-        verify(make(0, 9, false, 900).uniform)
-        verify(!make(0, 9, true, 900).uniform)
-        verify(!make(4, 9, false, 900).uniform)
+    function test_every_section_has_a_heading_and_a_line_above_all_but_the_first() {
+        for (const l of [make(4, 9, false, 900), make(4, 0, false, 900), make(0, 9, true, 900)]) {
+            for (const [k, s] of l.sections.entries()) {
+                compare(s.divided, k > 0)
+                compare(s.top, s.head + s.tall)
+                verify(k === 0 ? s.head === 0 : s.head > l.sections[k - 1].bottom)
+            }
+        }
+        // What the view puts on top comes first, and is divided from the rest.
+        const intro = make(4, 0, false, 900)
+        intro.introHeight = 80
+        compare(intro.sections[0].head, 80)
+        verify(intro.sections[0].divided)
         // Folders among the files: one plain grid in the model's own order.
         const mixed = createTemporaryObject(layoutC, test, { count: 9, leadDirs: -1, width: 900 })
         compare(mixed.sections.length, 1)
         compare(mixed.kindOf(0), "tile")
+        verify(mixed.mixed)
         compare(make(0, 0, false, 900).height, 0)
         compare(make(0, 0, false, 900).nearest(5, 5), -1)
+    }
+
+    function test_folders_keep_six_places_a_line_and_few_images_get_large_ones() {
+        const wide = make(8, 0, false, 2200)
+        compare(wide.rect(6).y, wide.rect(0).y + wide.sections[0].h)
+        const four = make(0, 4, true, 1000)
+        compare([0, 1, 2, 3].map(i => four.rect(i).x > 0), [false, true, false, true])
+        const five = make(0, 5, true, 1000)
+        verify(five.rect(0).width > five.rect(1).width * 1.9)
+        compare(five.rect(2).x, 0)
+        compare(five.rect(1).y, five.rect(0).y)
+    }
+
+    function test_listed_files_are_lines_under_the_folders() {
+        const l = createTemporaryObject(layoutC, test, { count: 12, leadDirs: 4, listed: true, width: 900 })
+        compare(l.sections.map(s => s.kind), ["folder", "line"])
+        compare(l.rect(5).x, 0)
+        compare(l.rect(5).width, 900)
+        compare(l.step(4, 1), 5)
     }
 
     function test_a_huge_folder_costs_no_more_than_a_small_one() {
