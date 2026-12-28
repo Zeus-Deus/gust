@@ -1842,7 +1842,9 @@ for its own run.
 **Type.** Names, labels and buttons are set in Adwaita Sans (`fontFamily`);
 file contents, hashes and icon glyphs keep the desktop's fixed-width font
 (`monoFamily`). Omarchy's base size is meant for JetBrains Mono, so the
-proportional face is set 7/6 larger, which gives lines of the same length.
+proportional face is set 7/6 larger, which gives lines of the same length:
+14px for Omarchy's 12. On a screen under 1000px high, counted after the
+desktop's own scale, it is 13/12 (13px). The window follows the screen it is on.
 Without Adwaita Sans everything falls back to the fixed-width font at the
 theme's own size.
 
@@ -2733,10 +2735,18 @@ Finishing a clip does not pause playback of the next file.
 The model builds this snapshot from names and cached entry kinds only.
 On a worker, Gust streams a file-URI M3U playlist to mpv's stdin, avoiding
 argv size limits and preserving raw names, including newlines. Keyboard
-bindings apply to this player process only. Non-media, explicit Open with…,
-and multi-selection retain their desktop handlers. If mpv is absent, the
-activated file opens with its desktop handler. Launch errors return to the
+bindings apply to this player process only. A media file opened from search or
+Recent, and a selection of nothing but media, use the same viewer with just
+those files. Non-media, a selection that includes any, and explicit Open with…
+retain their desktop handlers. If mpv is absent, the files asked for open with
+their desktop handlers. Launch errors return to the
 owning model; no system file associations are changed.
+
+The viewer floats over the tiled windows, centred, as large as the first file
+between 40% and 80% of the screen, and keeps that frame while browsing. Its app
+id is `gust-media`; each launch makes sure the running Hyprland has a float rule
+for it (`hyprctl eval`), so no configuration file is touched. Elsewhere it opens
+as any other window.
 
 Every program started for the user — an application, an opener, the media
 player, a terminal, a custom action, Run — is built through
@@ -3158,7 +3168,23 @@ a later window error. A normal exit without a result file returns code 1.
   not a choice. `open-folder` returns the one selected folder, otherwise the
   folder on screen. A plain click selects in `open-folder`, because a click
   is a choice and a cursor is not. The primary button always names what it
-  will return.
+  will return. Search results are the exception: the words typed put the
+  cursor there, so the highlighted folder is the answer, and with no folder
+  highlighted there is none. The folder that was searched is never returned.
+- **A folder made here is the choice.** `open-folder` selects it; `save` and
+  `save-many` open it, as does `open-folder` when the list would not show it
+  (hidden, filtered, or search results on screen). `folder_made` reports it.
+  Ctrl+Return before that waits for it, and is dropped if the user goes
+  elsewhere first. New folder is a button in these three modes.
+- **Search everywhere works here** (§6.31), limited to folders, or for `open`
+  to folders and files the current filter shows. Enter goes to a result; a
+  file is shown in its folder, never opened. Ctrl+Return or the row's button
+  answers with it when it is what the dialog asked for, and otherwise goes
+  there. A result that was not on screen when the key was pressed is not an
+  answer: the user presses again. While names are still being read, the
+  highlight stays on its row even when better ones arrive above it, and goes
+  away if that row does. Links are
+  offered in every dialog and looked at when chosen, on the worker.
 - **Replacing a file is asked about.** `save` and `save-many` check their
   targets on a worker (`chooser_check`, the UI thread never stats), and any
   existing target opens a confirmation with Cancel as the focused default. A
@@ -3428,8 +3454,8 @@ sidebar shows (`places`). Never a network or cloud mount: filesystems are
 allowed by name, an unknown one is left out, and an `autofs` point is entered
 only when /etc/fstab says it is a local disk. Such places are named in results
 but not entered. A Home that is itself remote is not read; the box says so.
-Open and Save dialogs and the administrator window keep searching only the
-folder they show.
+The administrator window keeps searching only the folder it shows. Open and
+Save dialogs offer only what they can use (§6.27).
 
 **When.** Nothing is read until the box opens. The first time reads every name,
 nearest folders first, and results appear while it goes on. After that, opening

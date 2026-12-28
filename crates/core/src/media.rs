@@ -7,6 +7,30 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+/// The viewer's Wayland app id: its own, so floating it leaves an `mpv` the
+/// user starts themselves alone.
+const APP_ID: &str = "gust-media";
+
+/// Floats the viewer over the tiled windows. A rule and not a dispatch, so the
+/// window never appears tiled first. The global keeps one rule however many
+/// times this runs; a config reload drops both, and the next launch adds them.
+const FLOAT_RULE: &str = "if not gust_media_rule then gust_media_rule = hl.window_rule({ \
+    match = { class = \"^gust-media$\" }, float = true, center = true }) end";
+
+/// Without Hyprland, or with one that has no Lua rules, the viewer opens as
+/// any other window does.
+fn float_viewer() {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return;
+    }
+    let _ = Command::new("hyprctl")
+        .args(["eval", FLOAT_RULE])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 /// A snapshot of the displayed media order, independent of later model changes.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Playlist {
@@ -46,12 +70,33 @@ impl Playlist {
         })
     }
 
+    /// Files chosen by name rather than from a listing: a search result, a
+    /// recent file, a selection. `None` unless every one is a media file, so
+    /// a mixed choice keeps its own applications.
+    pub fn from_paths(paths: &[PathBuf]) -> Option<Self> {
+        let media = |path: &PathBuf| {
+            path.is_absolute()
+                && matches!(
+                    category_for_name(path.file_name().unwrap_or_default()),
+                    Category::Image | Category::Audio | Category::Video
+                )
+                && path.is_file()
+        };
+        (!paths.is_empty() && paths.iter().all(media)).then(|| Self {
+            paths: paths.to_vec(),
+            start: 0,
+        })
+    }
+
     fn command(&self, player: &Path) -> Command {
         let mut command = Command::new(player);
         crate::childenv::for_user_app(&mut command);
         command.args([
             "--no-terminal",
             "--force-window=yes",
+            // As large as the picture, within what suits a floating window.
+            "--autofit-larger=80%x80%",
+            "--autofit-smaller=40%x40%",
             "--image-display-duration=inf",
             "--keep-open=always",
             // EOF must not carry an automatic pause into neighbouring media.
@@ -71,12 +116,14 @@ impl Playlist {
             "--input-commands-append=keybind ESC quit",
             "--playlist=-",
         ]);
+        command.arg(format!("--wayland-app-id={APP_ID}"));
         command.arg(format!("--playlist-start={}", self.start));
         command
     }
 
     /// Spawn and feed the player on a worker. The caller reaps the child.
     pub fn launch(&self, player: &Path) -> io::Result<Child> {
+        float_viewer();
         let mut child = self
             .command(player)
             .stdin(Stdio::piped())
@@ -141,6 +188,29 @@ mod tests {
     }
 
     #[test]
+    fn chosen_paths_play_only_when_every_one_is_a_media_file() {
+        let dir = std::env::temp_dir().join(format!("gust-media-paths-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder.png")).unwrap();
+        let [photo, clip, notes] = ["b.png", "a.mp4", "notes.txt"].map(|name| dir.join(name));
+        for path in [&photo, &clip, &notes] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        let chosen = Playlist::from_paths(&[photo.clone(), clip.clone()]).unwrap();
+        assert_eq!(chosen.start, 0);
+        assert_eq!(chosen.paths, [photo.clone(), clip]);
+        for refused in [
+            vec![],
+            vec![photo.clone(), notes],
+            vec![photo, dir.join("gone.png")],
+            vec![dir.join("folder.png")],
+            vec![PathBuf::from("relative.png")],
+        ] {
+            assert_eq!(Playlist::from_paths(&refused), None, "{refused:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn playlist_round_trips_hostile_and_raw_names_without_extra_entries() {
         let entries = [
             Entry::new("- image #1\n; $(touch nope) %.png".into(), EntryKind::File),
@@ -164,6 +234,9 @@ mod tests {
         let command = playlist.command(Path::new("mpv"));
         let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
         assert!(args.contains(&"--playlist-start=1"));
+        // The rule floats the window by this name; the two must agree.
+        assert!(args.contains(&"--wayland-app-id=gust-media"));
+        assert!(FLOAT_RULE.contains(&format!("^{APP_ID}$")));
         assert!(args.contains(&"--input-commands-append=keybind LEFT 'playlist-prev weak'"));
         assert!(args.contains(&"--input-commands-append=keybind RIGHT 'playlist-next weak'"));
         assert!(args.contains(&"--input-commands-append=keybind UP 'add video-zoom 0.1'"));

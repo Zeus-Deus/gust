@@ -1611,6 +1611,7 @@ Window {
     }
     // The design's own second set of heights, for a low window. Measured
     // against the theme alone, not against what it changes.
+    Binding { target: Tokens; property: "screenHeight"; value: win.screen ? win.screen.height : 0 }
     Binding { target: Tokens; property: "windowSize"; value: Qt.size(win.width, win.height) }
     Binding { target: Tokens; property: "lowWindow"; value: win.height < Tokens.px(810) }
 
@@ -1680,6 +1681,8 @@ Window {
     /// "" in an ordinary window. Set once at start, never bound: a binding
     /// here would rewrite the window size on every tab switch.
     property string chooserMode: ""
+    /// These end in a folder, so making one is part of the job.
+    readonly property bool chooserMakesFolders: chooserMode === "open-folder" || chooserMode === "save" || chooserMode === "save-many"
     /// chooser_target(): what accepting returns right now.
     property var chooserTarget: ({ kind: "none", name: "", count: 0 })
     /// No overlay owns the keyboard, so accepting cannot reach past one.
@@ -1695,6 +1698,10 @@ Window {
     property var chooserAsked: null
     /// The answer is written. Nothing may write a second one.
     property bool chooserAnswered: false
+    /// A folder was just made here and is on its way to being the choice.
+    property bool chooserMaking: false
+    /// Ctrl+Return came in between: accept the new folder once it is.
+    property bool chooserWaiting: false
 
     // --- tabs ---------------------------------------------------------
     //
@@ -2356,10 +2363,10 @@ Window {
     }
 
     /// Ctrl+F: everywhere (DESIGN §6.31). Results of a search in this folder
-    /// are edited where they are. A dialog and the administrator window
-    /// search only the folder they show.
+    /// are edited where they are. The administrator window searches only the
+    /// folder it shows.
     function searchEverywhere() {
-        if (win.chooserMode !== "" || win.adminMode || (dirModel && dirModel.finding)) {
+        if (win.adminMode || (dirModel && dirModel.finding)) {
             win.openSearch()
             return
         }
@@ -2463,7 +2470,14 @@ Window {
     /// field and Ctrl+Return all land here. Nothing is opened, copied or
     /// changed; the app does what it wants with the answer.
     function chooserAccept() {
-        if (win.chooserAnswered || win.chooserBusy || !win.chooserKeysFree) return
+        if (win.chooserAnswered || win.chooserBusy) return
+        if (win.chooserMaking) { win.chooserWaiting = true; return }
+        if (!win.chooserKeysFree) return
+        if (chooserBar.resultsPending && (dirModel.find_pending || filterBar.queryPending)) {
+            // What was found is not on screen yet, so nobody chose it.
+            hints.message = qsTr("Still searching: press again when the results are in")
+            return
+        }
         if (win.selectionSettling() || dirModel.filter_pending) return
         win.refreshChooserTarget()
         if (!chooserBar.canAccept) return
@@ -2485,6 +2499,15 @@ Window {
         win.chooserEarly = null
         if (early && early.token === token) win.chooserChecked(token, early.status)
         win.qaDump("chooser-check")
+    }
+
+    /// A folder made here is the choice now, or (false) the user moved on.
+    function chooserFolderMade(chosen) {
+        const accept = win.chooserWaiting && chosen
+        win.chooserMaking = false
+        win.chooserWaiting = false
+        win.refreshChooserTarget()
+        if (accept) win.chooserAccept()
     }
 
     /// chooser_checked: the disk's answer about the name that was asked.
@@ -2591,6 +2614,7 @@ Window {
             { k: "Esc", d: dirModel.selection_text !== "" && !typing ? qsTr("clear selection") : qsTr("cancel") }
         ]
         if (m === "open-many" || m === "open-folder") list.splice(2, 0, { k: "Ctrl+Space", d: qsTr("select") })
+        if (win.chooserMakesFolders) list.push({ k: "Ctrl+N", d: qsTr("new folder") })
         if (!typing) list.push({ k: "Ctrl+H", d: qsTr("hidden files") })
         return list
     }
@@ -4372,7 +4396,7 @@ Window {
                             radius: Tokens.radius
                             color: searchMouse.containsMouse && headerBar.roomy ? Tokens.line
                                  : headerBar.roomy || searchMouse.containsMouse ? Tokens.hover : "transparent"
-                            readonly property string label: win.chooserMode !== "" || win.adminMode ? qsTr("Search this folder") : qsTr("Search everywhere")
+                            readonly property string label: win.adminMode ? qsTr("Search this folder") : qsTr("Search everywhere")
                             Glyph {
                                 x: headerBar.roomy ? Tokens.px(12) : Math.round((parent.width - width) / 2)
                                 anchors.verticalCenter: parent.verticalCenter
@@ -4421,12 +4445,27 @@ Window {
                             Accessible.onPressAction: win.searchEverywhere()
                         }
                         Item { width: headerBar.roomy ? Tokens.px(11) : 0; height: 1 }
+                        // Making a folder to put things in is half of what
+                        // these dialogs are for.
+                        BarButton {
+                            id: newFolderButton
+                            objectName: "newFolderButton"
+                            visible: headerBar.whole && win.chooserMakesFolders
+                            height: windowLayout.controlHeight
+                            width: headerBar.named ? implicitWidth : headerBar.toolWidth
+                            showLabel: headerBar.named
+                            icon: "new-folder"
+                            iconSize: Math.min(Tokens.px(18), headerBar.mark)
+                            label: qsTr("New folder")
+                            keys: "Ctrl+N"
+                            onClicked: if (!win.chooserBusy) win.askNewFolder()
+                        }
                         BarButton {
                             id: browseButton
                             objectName: "browseButton"
                             height: windowLayout.controlHeight
-                            width: headerBar.named ? implicitWidth : headerBar.toolWidth
-                            showLabel: headerBar.named
+                            width: showLabel ? implicitWidth : headerBar.toolWidth
+                            showLabel: headerBar.named && !newFolderButton.visible
                             icon: "browse"
                             iconSize: Math.min(Tokens.px(18), headerBar.mark)
                             caption: qsTr("Browse")
@@ -4982,6 +5021,8 @@ Window {
             onCancelled: win.chooserCancel()
             onFilterMenuRequested: win.openChooserFilterMenu()
             onLocationRequested: if (win.chooserKeysFree) palette.openJump()
+            onSearchRequested: if (win.chooserKeysFree) win.searchEverywhere()
+            onNewFolderRequested: if (win.chooserKeysFree) win.askNewFolder()
             onListWanted: win.focusList()
         }
 
@@ -5469,7 +5510,10 @@ Window {
     Shortcut {
         sequences: ["Ctrl+Return", "Ctrl+Enter"]
         enabled: win.chooserMode !== "" && !renameCard.open
-        onActivated: win.chooserAccept()
+        onActivated: {
+            if (everywherePanel.open) everywherePanel.item.go(true)
+            else win.chooserAccept()
+        }
     }
 
     // The primary button's words. Selection, cursor, folder and filter each
@@ -5486,6 +5530,12 @@ Window {
             Qt.callLater(win.refreshChooserTarget)
         }
         function onChooser_checked(token, status) { win.chooserChecked(token, status) }
+        function onFolder_made(chosen) { win.chooserFolderMade(chosen) }
+        function onChooser_chosen() {
+            if (win.chooserAnswered) return
+            win.chooserAnswered = true
+            Qt.quit()
+        }
     }
 
     // Poll the worker thread. The UI thread never touches the filesystem;
@@ -5572,6 +5622,8 @@ Window {
             }
             // A worker can open a question while the text prompt fades out.
             if (connectPanel.open && !confirm.visible && !conflictDialog.visible) connectPanel.refocus()
+            // In a Save what is left after making a folder is the name.
+            else if (prompt.mode === "newfolder" && win.chooserMode === "save" && win.chooserKeysFree) chooserFooter.focusName()
             else win.focusList()
             if (win.pendingShareOpen) Qt.callLater(win.offerPendingShareOpen)
         }
@@ -5632,8 +5684,13 @@ Window {
             let err = ""
             if (prompt.mode === "rename")
                 err = dirModel.rename_row(prompt.targetRow, text)
-            else if (prompt.mode === "newfolder")
+            else if (prompt.mode === "newfolder") {
+                // Before the call: a model may answer inside it.
+                win.chooserMaking = win.chooserMakesFolders
+                win.chooserWaiting = false
                 err = dirModel.new_folder(text)
+                if (err !== "") win.chooserMaking = false
+            }
             else if (prompt.mode === "owner") {
                 err = dirModel.set_owner(text)
                 if (err === "") { prompt.close(); win.qaDump("prompt-ok"); return }
@@ -5705,6 +5762,7 @@ Window {
         function show(text) { load().show(text) }
         sourceComponent: SearchPanel {
             model: dirModel
+            picker: win.chooserMode
             onClosed: { forgetNames.restart(); win.focusList(); win.qaDump("everywhere-closed") }
             onHereRequested: (text) => {
                 win.openSearch()
@@ -6563,6 +6621,7 @@ Window {
             browse: win.browse, browseWidth: win.browseWidth, look: win.shownLook,
             density: Tokens.density,
             spacingScale: Tokens.spacingScale,
+            fontBody: Tokens.fontBody, screenHeight: Tokens.screenHeight,
             bookmarks: win.bookmarkList.map(b => b.label + "=" + b.path),
             bookmarkAvailability: win.bookmarkList.map(b => b.exists === undefined ? null : b.exists),
             jobState: win.job ? win.job.state : "",
@@ -6665,6 +6724,7 @@ Window {
                 view: win.qaPoint(viewButton), browse: win.qaPoint(browseButton),
                 filter: filterButton.visible ? win.qaPoint(filterButton) : null,
                 pin: pinHere.visible ? win.qaPoint(pinHere) : null,
+                newFolder: newFolderButton.visible ? win.qaPoint(newFolderButton) : null,
                 more: win.qaPoint(moreButton), search: win.qaPoint(searchButton),
                 searchStart: win.qaPoint(searchButton, 0),
                 moreEnd: win.qaPoint(moreButton, moreButton.width),

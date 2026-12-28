@@ -1,7 +1,7 @@
 //! Finding names from what was typed: several words in any order, accents
 //! and capitals ignored, and small typing mistakes forgiven.
 
-use super::index::{Above, Folder, Snapshot, Tree, DIR, HIDDEN, TOP, WORKERS};
+use super::index::{Above, Folder, Snapshot, Tree, DIR, HIDDEN, LINK, TOP, WORKERS};
 use crate::lister::CancelToken;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -108,10 +108,34 @@ struct Word {
     slips: u8,
 }
 
+/// What a search may answer with. An Open or Save dialog cannot use it all.
+/// Links always stay, as they do in a dialog's list: any may be a folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Keep {
+    #[default]
+    All,
+    Folders,
+    /// Folders, and files that one of these patterns allows.
+    Matching(Vec<String>),
+}
+
+impl Keep {
+    /// `leads_on`: a folder, or a link that may be one.
+    pub fn shows(&self, name: &[u8], leads_on: bool) -> bool {
+        leads_on
+            || match self {
+                Keep::All => true,
+                Keep::Folders => false,
+                Keep::Matching(globs) => crate::chooser::filter_shows(globs, name),
+            }
+    }
+}
+
 /// What was typed, taken apart once.
 #[derive(Debug, Clone, Default)]
 pub struct Query {
     words: Vec<Word>,
+    keep: Keep,
 }
 
 impl Query {
@@ -136,7 +160,15 @@ impl Query {
                 }
             })
             .collect();
-        Self { words }
+        Self {
+            words,
+            keep: Keep::All,
+        }
+    }
+
+    /// Leave out, and do not count, what `keep` does not show.
+    pub fn keeping(self, keep: Keep) -> Self {
+        Self { keep, ..self }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -158,6 +190,8 @@ pub struct Hit {
     pub path: PathBuf,
     pub name: OsString,
     pub is_dir: bool,
+    /// What it leads to has not been looked at.
+    pub is_link: bool,
     /// Which place it is in ([`Snapshot::roots`]).
     pub root: usize,
 }
@@ -355,6 +389,7 @@ struct Candidate {
     at: u32,
     len: u16,
     is_dir: bool,
+    is_link: bool,
 }
 
 /// A folder about to be scanned, with what is known of it.
@@ -425,6 +460,9 @@ impl Pass<'_> {
             if !own || self.forgiving != (slipped > 0) {
                 continue;
             }
+            if !self.query.keep.shows(raw, item.flags & (DIR | LINK) != 0) {
+                continue;
+            }
             total += 1;
             tidy += usize::from(!place.above.clutter);
             let is_dir = item.flags & DIR != 0;
@@ -452,6 +490,7 @@ impl Pass<'_> {
                 at: from as u32,
                 len: item.len,
                 is_dir,
+                is_link: item.flags & LINK != 0,
             });
             if out.len() >= self.keep * 8 {
                 self.trim(out);
@@ -562,6 +601,7 @@ impl Snapshot {
                     path: tree.path(c.folder).join(&name),
                     name,
                     is_dir: c.is_dir,
+                    is_link: c.is_link,
                     root: c.tree as usize,
                 };
                 Some((c.key, hit))

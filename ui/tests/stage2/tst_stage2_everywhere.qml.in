@@ -36,6 +36,7 @@ Item {
 
         function init() {
             top.width = 900
+            box.picker = ""
             box.hide()
             fake.everywhere = ""
             fake.everywhere_thumbs = ""
@@ -116,6 +117,89 @@ Item {
             compare(fake.named("go"), [["local:f2", false]])
             mouseClick(second, second.width - 40, second.height / 2)
             compare(fake.named("go")[1], ["local:f2", true])
+        }
+        function chooseButton(i) {
+            const find = (item) => {
+                if (item.label === "Choose" || item.label === "Show in folder") return item
+                for (const c of item.children) { const hit = find(c); if (hit) return hit }
+                return null
+            }
+            return find(list.itemAtIndex(i))
+        }
+        function test_a_dialog_offers_to_choose_what_it_asked_for_data() {
+            return [{ tag: "open-folder", folder: true, file: false }, { tag: "open", folder: false, file: true },
+                    { tag: "open-many", folder: false, file: true }, { tag: "save", folder: false, file: false },
+                    { tag: "ordinary window", folder: true, file: true }]
+        }
+        function test_a_dialog_offers_to_choose_what_it_asked_for(data) {
+            box.picker = data.tag === "ordinary window" ? "" : data.tag
+            type("p")
+            fake.everywhere = JSON.stringify({ query: "p", total: 2, rows: [row("Projects", { d: true }), row("p.txt")] })
+            waitForRendering(box)
+            compare(chooseButton(0).visible, data.folder)
+            compare(chooseButton(1).visible, data.file)
+            compare(chooseButton(0).label, box.picker === "" ? "Show in folder" : "Choose")
+            compare(input.Accessible.name, data.tag === "open-folder" || data.tag === "save" ? "Search all folders" : "Search everywhere")
+        }
+        function test_a_dialog_keeps_the_first_row_while_better_ones_arrive_data() {
+            return [{ tag: "open-folder", picker: "open-folder", want: "web" },
+                    { tag: "ordinary window", picker: "", want: "website" }]
+        }
+        function test_a_dialog_keeps_the_first_row_while_better_ones_arrive(data) {
+            box.picker = data.picker
+            type("w")
+            answer("w", ["web"], { reading: true })
+            compare(box.current, 0)
+            answer("w", ["website", "w1", "web"], { reading: true })
+            compare(box.rows[box.current].name, data.want)
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            compare(fake.named("go"), [["local:" + data.want, true]])
+            type("x")
+            answer("wx", ["wx1", "web"])
+            compare(box.current, 0, "other words start at the best again")
+        }
+        function test_a_dialog_chooses_nothing_once_the_row_is_gone() {
+            box.picker = "open-folder"
+            type("w")
+            answer("w", [], { reading: true })
+            answer("w", ["web", "wet"], { reading: true })
+            compare(box.current, 0, "rows after none start at the best")
+            keyClick(Qt.Key_Down)
+            answer("w", ["w1", "w2"], { reading: true })
+            compare(box.current, -1)
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            compare(fake.named("go"), [], "not the row that took its place")
+            answer("w", ["w1", "w2", "wet"], { reading: true })
+            compare(box.current, 2, "it came back")
+            answer("w", ["w1", "w2"])
+            keyClick(Qt.Key_Down)
+            compare(box.current, 0)
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            compare(fake.named("go"), [["local:w1", true]])
+            answer("w", [])
+            type("x")
+            answer("wx", ["wx1"])
+            compare(box.current, 0, "other words start at the best again")
+        }
+        function test_a_linked_folder_can_be_chosen() {
+            box.picker = "open-folder"
+            type("p")
+            fake.everywhere = JSON.stringify({ query: "p", total: 1, rows: [row("Projects", { l: true })] })
+            waitForRendering(box)
+            verify(chooseButton(0).visible)
+        }
+        function test_a_dialog_never_answers_with_a_row_not_yet_seen() {
+            box.picker = "open-folder"
+            type("w")
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            answer("w", ["website"])
+            compare(fake.named("go"), [], "it was not on screen when it was chosen")
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            compare(fake.named("go"), [["local:website", true]])
+            type("e")
+            keyClick(Qt.Key_Return)
+            answer("we", ["website"])
+            compare(fake.named("go")[1], ["local:website", false], "going there may wait")
         }
         function test_a_file_that_is_gone_says_so_and_stays_open() {
             type("g")

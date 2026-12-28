@@ -1,7 +1,7 @@
 //! Search everywhere against real folders: what is found, in which order,
 //! and that the names stay true while files change underneath.
 
-use gust_core::everywhere::{Favour, Index, Query, Root};
+use gust_core::everywhere::{Favour, Index, Keep, Query, Root};
 use gust_core::CancelToken;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -246,6 +246,33 @@ fn accents_other_scripts_and_odd_bytes() {
         "the exact bytes, so it can be opened"
     );
     assert!(found.hits[0].path.exists());
+}
+
+#[test]
+fn a_dialog_finds_only_what_it_can_use() {
+    let home = Home::new(&[
+        "Work/plan.pdf",
+        "Work/plan.txt",
+        "plans/old.txt",
+        "Work/PLAN.PDF",
+    ]);
+    // Where it leads is not known here, so a dialog is offered it.
+    std::os::unix::fs::symlink("plans", home.at("Work/planned")).unwrap();
+    home.read();
+    let find = |keep: Keep| {
+        let query = Query::new("plan").keeping(keep);
+        let names = home.index.snapshot();
+        let found = names.search(&query, false, 9, &CancelToken::new()).unwrap();
+        assert_eq!(found.total, found.hits.len(), "and counts only those");
+        let mut names: Vec<_> = found.hits.into_iter().map(|h| h.name).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(find(Keep::Folders), ["planned", "plans"]);
+    let pdf = Keep::Matching(vec!["*.pdf".into()]);
+    assert_eq!(find(pdf), ["PLAN.PDF", "plan.pdf", "planned", "plans"]);
+    assert_eq!(find(Keep::Matching(Vec::new())), find(Keep::All));
+    assert_eq!(find(Keep::All).len(), 5);
 }
 
 #[test]

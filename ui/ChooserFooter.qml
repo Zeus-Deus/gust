@@ -27,6 +27,8 @@ Rectangle {
     signal cancelled()
     signal filterMenuRequested()
     signal locationRequested()
+    signal searchRequested()
+    signal newFolderRequested()
     /// focusName() in a dialog with no name field: the keyboard goes home.
     signal listWanted()
 
@@ -101,11 +103,12 @@ Rectangle {
             readOnly: root.busy
             activeFocusOnTab: true
             Keys.onPressed: (event) => {
-                if (event.key === Qt.Key_L && event.modifiers === Qt.ControlModifier
-                        && !nameField.inputMethodComposing && !root.busy) {
-                    event.accepted = true
-                    root.locationRequested()
-                }
+                if (event.modifiers !== Qt.ControlModifier || nameField.inputMethodComposing || root.busy) return
+                event.accepted = true
+                if (event.key === Qt.Key_L) root.locationRequested()
+                else if (event.key === Qt.Key_F) root.searchRequested()
+                else if (event.key === Qt.Key_N) root.newFolderRequested()
+                else event.accepted = false
             }
             Keys.onReturnPressed: root.accepted()
             Keys.onEnterPressed: root.accepted()

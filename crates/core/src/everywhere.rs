@@ -12,5 +12,5 @@ pub mod matching;
 pub mod places;
 
 pub use index::{Index, Snapshot};
-pub use matching::{Favour, Found, Hit, Query};
+pub use matching::{Favour, Found, Hit, Keep, Query};
 pub use places::Root;

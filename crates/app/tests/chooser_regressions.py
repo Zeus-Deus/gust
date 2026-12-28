@@ -19,7 +19,7 @@ from tab_model_regressions import block, replace_once
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 import qml_module  # noqa: E402
 
-FUNCTIONS = ["selectionSettling", "refreshChooserTarget", "chooserAccept", "chooserChecked", "chooserForgetCheck",
+FUNCTIONS = ["selectionSettling", "refreshChooserTarget", "chooserAccept", "chooserFolderMade", "chooserChecked", "chooserForgetCheck",
              "chooserAskReplace", "chooserReplaceConfirmed", "chooserAnswer", "chooserCancel",
              "chooserActivate", "chooserReturn", "chooserFits", "chooserMenu", "chooserFilterPage",
              "openMoreMenu", "runAction", "runKeyAction", "shareDialogClosed",
@@ -98,7 +98,7 @@ def main():
     }
     argv = ["/usr/lib/qt6/bin/qmltestrunner", "-import", str(output),
             "-input", str(output / "tst_chooser_bar.qml")]
-    p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120)
+    p = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", timeout=120)
     log = p.stdout + p.stderr
     (output / "run.log").write_text(log)
     unchanged = all(hashlib.sha256((source / n).read_bytes()).hexdigest() == h

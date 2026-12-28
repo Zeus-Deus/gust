@@ -61,9 +61,14 @@ QtObject {
     // --- metrics -----------------------------------------------------------
     // Ctrl+= / Ctrl+- (Omarchy's zoom keys) scale type, and rows with it.
     property real zoom: 1.0
+    /// Set by the window: the height of the screen it is on, in the pixels
+    /// the desktop's own scale leaves. 0 until that is known.
+    property real screenHeight: 0
+    readonly property bool smallScreen: screenHeight > 0 && screenHeight < 1000
     // Omarchy's base size is set for JetBrains Mono, whose letters are much
-    // wider. One step up gives the proportional face the same line length.
-    readonly property real typeScale: fontFamily === "monospace" ? 1 : 15 / 12
+    // wider: the proportional face reads the same a step or two up. A laptop's
+    // screen gets the smaller step, for it has less room and is read closer.
+    readonly property real typeScale: fontFamily === "monospace" ? 1 : (smallScreen ? 13 : 14) / 12
     readonly property real fontBase: root.met("font_base") * zoom * typeScale
     // Density from Settings multiplies the theme's own spacing.
     property real density: 1.0

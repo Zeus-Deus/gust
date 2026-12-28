@@ -12,6 +12,16 @@ Item {
 
     property var model
     property bool open: false
+    /// chooser_mode() when another app's dialog asks: nothing is opened from
+    /// here, and Ctrl+Enter chooses instead of showing.
+    property string picker: ""
+    readonly property bool choosesFolders: picker === "open-folder" || picker === "save" || picker === "save-many"
+    /// Enter goes to a row; this says whether the row can also be the answer.
+    /// A link may be either kind: it is looked at when it is chosen.
+    function choosable(row) {
+        return picker === "" || picker === "open-folder" && (row.d || row.l)
+            || (picker === "open" || picker === "open-many") && !row.d
+    }
     property int current: 0
     property string error: ""
     /// Home is on a server, which is never crawled.
@@ -32,6 +42,7 @@ Item {
         try { return JSON.parse(json) } catch (e) { return ({ query: "", rows: [], total: 0 }) }
     }
     readonly property var rows: answer.rows
+    readonly property string prompt: choosesFolders ? qsTr("Search all folders") : qsTr("Search everywhere")
     /// The rows are for what is typed now, not for the letters before.
     readonly property bool settled: answer.query === query
     readonly property var thumbs: {
@@ -43,6 +54,7 @@ Item {
     function show(text) {
         root.error = ""
         root.current = 0
+        root.chosen = ""
         root.waiting = 0
         root.nowhere = false
         root.open = true
@@ -99,16 +111,24 @@ Item {
         if (!root.open) return
         const a = root.answer
         if (a.nowhere) root.nowhere = true
-        const at = a.query === root.answered && root.current > 0
+        // The first row is only the best so far, so a better one may replace
+        // it. Not in a dialog: Ctrl+Enter must give the app the row it was
+        // aimed at, and nothing at all once that row is gone.
+        const same = a.query === root.answered
+        const at = same && (root.current > 0 || root.picker !== "")
                  ? a.rows.findIndex(r => r.token === root.chosen) : 0
         root.answered = a.query
-        root.current = Math.max(0, at)
-        root.remember()
+        const gone = same && root.picker !== "" && root.chosen !== "" && at < 0
+        root.current = gone ? -1 : Math.max(0, at)
+        // Kept while it is gone: it may come back.
+        if (!gone) root.remember()
         if (root.current === 0) list.positionViewAtBeginning()
+        else if (root.picker !== "" && !gone) list.positionViewAtIndex(root.current, ListView.Contain)
         if (root.waiting > 0 && a.query === root.query && (a.rows.length > 0 || !a.reading)) {
             const show = root.waiting === 2
             root.waiting = 0
-            root.go(show)
+            // An app is only given what was on screen when it was chosen.
+            if (!show || root.picker === "") root.go(show)
         }
     }
 
@@ -186,14 +206,14 @@ Item {
                     else event.accepted = false
                 }
                 Accessible.role: Accessible.EditableText
-                Accessible.name: qsTr("Search everywhere")
+                Accessible.name: root.prompt
 
                 Text {
                     textFormat: Text.PlainText
                     visible: input.text === "" && !input.inputMethodComposing
                     width: parent.width
                     elide: Text.ElideRight
-                    text: qsTr("Search everywhere")
+                    text: root.prompt
                     color: Tokens.foregroundDim
                     font: input.font
                 }
@@ -251,7 +271,8 @@ Item {
                 text: {
                     if (root.error !== "") return root.error
                     if (root.nowhere) return ""
-                    if (root.query === "") return root.rows.length > 0 ? qsTr("Suggested locations and files") : ""
+                    if (root.query === "") return root.rows.length === 0 ? ""
+                        : root.choosesFolders ? qsTr("Suggested locations") : qsTr("Suggested locations and files")
                     if (root.answer.query === "") return qsTr("Searching…")
                     const n = Number(total).toLocaleString(Qt.locale(), "f", 0)
                     const found = total === 1 ? qsTr("1 match across all locations")
@@ -297,7 +318,7 @@ Item {
                 delegate: Item {
                     id: row
                     required property int index
-                    readonly property var hit: root.rows[index] || ({ name: "", where: "", look: "", token: "", d: false, group: "" })
+                    readonly property var hit: root.rows[index] || ({ name: "", where: "", look: "", token: "", d: false, l: false, group: "" })
                     readonly property bool isCurrent: index === root.current
                     width: list.width
                     height: list.rowSize
@@ -373,14 +394,14 @@ Item {
                         }
                         BarButton {
                             id: showButton
-                            visible: list.width > Tokens.px(460)
+                            visible: list.width > Tokens.px(460) && root.choosable(row.hit)
                             anchors.right: parent.right
                             anchors.rightMargin: Tokens.px(9)
                             anchors.verticalCenter: parent.verticalCenter
                             showLabel: true
-                            icon: "open"
+                            icon: root.picker === "" ? "open" : "check"
                             iconSize: Tokens.px(15)
-                            label: qsTr("Show in folder")
+                            label: root.picker === "" ? qsTr("Show in folder") : qsTr("Choose")
                             keys: "Ctrl+Enter"
                             onClicked: { root.current = row.index; root.go(true) }
                         }
@@ -439,5 +460,5 @@ Item {
     function statusText() { return status.text }
 
     Accessible.role: Accessible.Dialog
-    Accessible.name: qsTr("Search everywhere")
+    Accessible.name: root.prompt
 }
