@@ -2752,6 +2752,9 @@ The viewer draws with OpenGL and falls back to Vulkan (`--gpu-api`). mpv's own
 first choice is Vulkan, which on NVIDIA cards can fail to allocate the small
 part of card memory the CPU reaches directly when other programs have filled
 it. mpv does not treat that as a failure: the window opens and stays empty.
+With OpenGL, HDR video is expected to appear in SDR colours; a user who wants
+Vulkan back sets `gpu-context=waylandvk` in mpv.conf (`gpu-api` has no effect
+here, because Gust's option wins).
 
 Every program started for the user — an application, an opener, the media
 player, a terminal, a custom action, Run — is built through
