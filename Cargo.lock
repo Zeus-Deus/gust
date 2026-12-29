@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "gust-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gust-core",
  "gust-ops",
@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "gust-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "gust-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gust-testkit",
  "rustix",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "gust-ops"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gust-core",
  "gust-testkit",
@@ -390,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "gust-remote"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gust-core",
  "gust-ops",
@@ -402,11 +402,11 @@ dependencies = [
 
 [[package]]
 name = "gust-testkit"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "gust-thumbs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gust-core",
  "gust-testkit",
