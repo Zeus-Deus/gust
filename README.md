@@ -30,7 +30,7 @@ If you only want to try it, run `yay -S gust-fm` and start `gust`. Your current 
 | Command | What it changes |
 |---|---|
 | `gust --default on` | Folders you open from other apps, and "Show in folder" |
-| `gust --bind-keys on` | `Super+Shift+F` on Omarchy |
+| `gust --bind-keys on` | `Super+Shift+F` on Omarchy, and `Super+Alt+Shift+F`, which opens the terminal's folder |
 | `gust --file-dialogs on` | The Open and Save windows of other apps |
 
 `yay` compiles Gust on your computer, so the first install takes a few minutes. The package is called `gust-fm` because `gust` on the AUR is a weather app.
@@ -65,11 +65,11 @@ These are the standard keys. Settings also has Vim, Mac and Windows sets.
 
 Plugged-in drives and phones appear in the sidebar. For anything else, choose **Connect…**. It lists the computers in your SSH config and on Tailscale, and it can add Windows or NFS shares and cloud storage (through rclone). Gust connects only when you ask it to.
 
-You can also swap files with an iPhone, iPad or other device over Tailscale:
+You can also swap files with your phone, tablet or other computers over Tailscale. Choose **Connect…**, then **Send or get files…**:
 
-- **To the device:** right-click your files and choose **Send a copy to a device…**
-- **From the device:** share to your computer with the Tailscale app. In Gust, open **Connect…**, choose **Share…** on the device, then **Check for files**. They land in `~/Gust Inbox`.
-- **Let your devices open a folder:** use **Turn On…** in that same window. This needs Taildrive, which is still in alpha, enabled on your Tailscale network.
+- **To the device:** select your files first, then pick the device. Right-clicking the files and choosing **More**, then **Send a copy to a device…** does the same.
+- **From the device:** share to your computer with the Tailscale app. In Gust, choose **Check for files**. They land in `~/Gust Inbox`.
+- **Let your devices open a folder:** choose **Turn On…**. Anyone your Tailscale network's rules allow can then open, change and delete files in that folder, including other people. This needs Taildrive, which is still in alpha, enabled on your network.
 
 ## Before you rely on it
 
@@ -98,6 +98,8 @@ cargo build --release --locked -p gust-app
 cargo build --release --locked -p gust-ops --bin gust-archive-helper
 ./target/release/gust
 ```
+
+Use the package if you want Gust to handle Open and Save windows. A source build does not register them.
 
 `just test` runs the library tests and `just lint` the source checks. More for contributors:
 
