@@ -94,6 +94,10 @@ impl Playlist {
         command.args([
             "--no-terminal",
             "--force-window=yes",
+            // mpv would pick Vulkan first. On NVIDIA cards that can run out of
+            // the card memory the CPU reaches directly (often 256 MB, shared
+            // by every app), and the window then stays empty.
+            "--gpu-api=opengl,vulkan",
             // As large as the picture, within what suits a floating window.
             "--autofit-larger=80%x80%",
             "--autofit-smaller=40%x40%",
@@ -237,6 +241,9 @@ mod tests {
         // The rule floats the window by this name; the two must agree.
         assert!(args.contains(&"--wayland-app-id=gust-media"));
         assert!(FLOAT_RULE.contains(&format!("^{APP_ID}$")));
+        // Vulkan is only the fallback: NVIDIA cards can run out of the memory
+        // it needs, and mpv then shows an empty window instead of failing.
+        assert!(args.contains(&"--gpu-api=opengl,vulkan"));
         assert!(args.contains(&"--input-commands-append=keybind LEFT 'playlist-prev weak'"));
         assert!(args.contains(&"--input-commands-append=keybind RIGHT 'playlist-next weak'"));
         assert!(args.contains(&"--input-commands-append=keybind UP 'add video-zoom 0.1'"));
