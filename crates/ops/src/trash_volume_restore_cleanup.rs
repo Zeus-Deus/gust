@@ -44,6 +44,34 @@ impl RestoreIntent {
     }
 }
 
+/// A restore vault locked by its writer, its live receipt or its cleaner.
+///
+/// Like History's owner lock, dropping it unlocks explicitly: a child another
+/// thread is spawning shares the lock until exec, so closing alone can leave a
+/// finished record looking busy.
+#[derive(Debug)]
+pub(super) struct VaultLock(DirHandle);
+impl VaultLock {
+    pub(super) fn acquire(vault: DirHandle) -> io::Result<Self> {
+        rustix::fs::flock(
+            vault.as_fd(),
+            rustix::fs::FlockOperation::NonBlockingLockExclusive,
+        )?;
+        Ok(Self(vault))
+    }
+}
+impl std::ops::Deref for VaultLock {
+    type Target = DirHandle;
+    fn deref(&self) -> &DirHandle {
+        &self.0
+    }
+}
+impl Drop for VaultLock {
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(self.0.as_fd(), rustix::fs::FlockOperation::Unlock);
+    }
+}
+
 pub(super) fn retain_for_history(vault: &DirHandle) -> io::Result<()> {
     // The receipt keeps the vault lock through History admission. The marker
     // protects the retained inode after the last in-memory receipt is dropped.
@@ -134,10 +162,7 @@ impl TrashLocation {
         private(&vault)?;
         // A writer locks the new directory before retaining Info there.
         check_mount_at(&vault, OsStr::new(INFO), Some(mount))?;
-        rustix::fs::flock(
-            vault.as_fd(),
-            rustix::fs::FlockOperation::NonBlockingLockExclusive,
-        )?;
+        let vault = VaultLock::acquire(vault)?;
         ensure_absent(&vault, OsStr::new(HISTORY))?;
         let (_, intent_id, bytes) = open_info_with_mount(&vault, OsStr::new(INTENT), Some(mount))?;
         let intent: RestoreIntent = serde_json::from_slice(&bytes)?;
@@ -332,6 +357,26 @@ mod tests {
         assert!(!vault.exists());
         assert_eq!(FileIdentity::of_path(&raw).unwrap(), trashed.data);
         assert_eq!(fs::read(raw).unwrap(), b"original");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dropped_receipt_releases_the_lock_a_spawning_child_still_shares() {
+        let (root, location, original) = super::super::tests::fixture();
+        let cancel = CancelToken::new();
+        let trashed = location.trash_path(&original, &cancel).unwrap();
+        let restored = location.restore(&trashed, &cancel).unwrap();
+        let vault = restored.info_path().parent().unwrap().to_path_buf();
+        // A child between fork and exec holds this same open file description.
+        let child_copy = rustix::io::fcntl_dupfd_cloexec(restored.vault.as_fd(), 0).unwrap();
+        let second = restored.clone();
+        drop(restored);
+        assert!(location.list().unwrap().is_empty());
+        assert!(vault.exists(), "another copy of the receipt is still live");
+        drop(second);
+        assert!(location.list().unwrap().is_empty());
+        assert!(!vault.exists());
+        drop(child_copy);
         fs::remove_dir_all(root).unwrap();
     }
 
