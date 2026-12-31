@@ -1272,14 +1272,26 @@ mod tests {
             fs::write(src.join(n.to_string()), b"complete").unwrap();
         }
         BATCH_BARRIERS.set(0);
-        crate::anchor::MOUNT_CHANGES.set(30);
         let dst = root.join("dst");
-        copy_tree(
+        let mut flushes = 0;
+        copy_tree_with_sources(
             &src,
             &dst,
-            ConflictPolicy::Ask,
+            &mut Transfer::Copy(ConflictPolicy::Ask),
             &CancelToken::new(),
             &mut noop,
+            false,
+            &mut crate::source_read::LocalMounts::default(),
+            // The first flush comes after all files are queued and before
+            // their mount is checked again.
+            &mut |started| {
+                if started {
+                    flushes += 1;
+                    if flushes == 1 {
+                        crate::anchor::MOUNT_CHANGES.set(3);
+                    }
+                }
+            },
         )
         .unwrap();
         assert_eq!(crate::anchor::MOUNT_CHANGES.replace(0), 0);

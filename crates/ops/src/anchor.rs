@@ -185,6 +185,9 @@ pub(crate) struct CopyMount {
     id: u64,
     kind: String,
     inventory: std::fs::File,
+    /// The last lookup failed. The kernel reports each change once, so the
+    /// old inventory looks unchanged afterwards and must not be trusted.
+    stale: bool,
     _pin: OwnedFd,
 }
 
@@ -196,6 +199,7 @@ impl CopyMount {
             id,
             kind,
             inventory,
+            stale: false,
             _pin,
         })
     }
@@ -207,9 +211,10 @@ impl CopyMount {
         if mount_id(held) != Some(self.id) {
             return false;
         }
-        if unchanged(&self.inventory) {
+        if !self.stale && unchanged(&self.inventory) {
             return true;
         }
+        self.stale = true;
         let Some((inventory, kind)) = steady_mount(self.id) else {
             return false;
         };
@@ -219,6 +224,7 @@ impl CopyMount {
         // Keep the original sync descriptor so writeback errors since it
         // was opened are still observable.
         self.inventory = inventory;
+        self.stale = false;
         true
     }
 
@@ -439,7 +445,14 @@ mod tests {
         MOUNT_CHANGES.set(usize::MAX);
         assert!(!mount.verify(&dir));
         assert!(CopyMount::read(&dir, id).is_none());
+        // A refusal holds until a new lookup finds the same mount again,
+        // even though the table reports no further change.
         MOUNT_CHANGES.set(0);
+        let kind = std::mem::replace(&mut mount.kind, "replaced".into());
+        assert!(!mount.verify(&dir));
+        assert!(!mount.verify(&dir));
+        mount.kind = kind;
+        assert!(mount.verify(&dir));
         fs::remove_dir_all(&d).ok();
     }
 
