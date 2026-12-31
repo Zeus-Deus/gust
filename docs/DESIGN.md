@@ -3619,6 +3619,11 @@ the previous qualified beta already meets them. Durable claim batching must
 retain before-create provenance and exact identity-bound recovery; volatile
 state is never a performance substitute.
 
+A copy refuses when its own destination mount changes, not when another one
+does. Plugging in a drive or starting a container changes the kernel mount
+table for everyone, so evidence about the held mount is looked up again until
+the table holds still for one read. A table that never settles still refuses.
+
 ## 8. Trash vs delete
 
 Separate commands, separate wording, separate confirmations. Where trash is

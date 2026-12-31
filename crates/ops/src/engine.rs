@@ -1183,7 +1183,7 @@ impl BatchCopy {
         self.stage_owns_activity = true;
         // Both identities come from held descriptors. Invalidate admission if
         // the mount table changed after this batch was collected.
-        if !mount.verify_stage(&file) {
+        if !mount.verify(&file) {
             return Err(OpError::Refused(
                 "the destination mount changed before copying; retry the copy".into(),
             ));

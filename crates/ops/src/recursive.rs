@@ -527,10 +527,15 @@ fn copy_tree_files(
                 progress.transferred(*size);
                 continue;
             };
-            let id = can_batch.then(|| mount_id(dd.as_fd())).flatten();
-            if !id.is_some_and(|id| batch.mount.as_ref().is_some_and(|mount| mount.matches(id))) {
+            let same_mount = can_batch
+                && batch
+                    .mount
+                    .as_mut()
+                    .is_some_and(|mount| mount.verify(dd.as_fd()));
+            if !same_mount {
                 batch.copy(claims.as_ref(), cancel, progress)?;
                 batch.flush_names(progress.on_flush)?;
+                let id = can_batch.then(|| mount_id(dd.as_fd())).flatten();
                 batch.mount = id.and_then(|id| CopyMount::read(dd.as_fd(), id));
             }
             if batch.mount.as_ref().is_some_and(CopyMount::is_local) && source.is_local(sources) {
@@ -1254,6 +1259,33 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, OpError::Cancelled));
         fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn mount_changes_elsewhere_do_not_stop_or_split_a_copy() {
+        use crate::staging::fault::BATCH_BARRIERS;
+        let root = tmp("mount-changes");
+        let src = root.join("src");
+        fs::create_dir(&src).unwrap();
+        crate::staging::fault::state_home(&root.join("state"));
+        for n in 0..8 {
+            fs::write(src.join(n.to_string()), b"complete").unwrap();
+        }
+        BATCH_BARRIERS.set(0);
+        crate::anchor::MOUNT_CHANGES.set(30);
+        let dst = root.join("dst");
+        copy_tree(
+            &src,
+            &dst,
+            ConflictPolicy::Ask,
+            &CancelToken::new(),
+            &mut noop,
+        )
+        .unwrap();
+        assert_eq!(crate::anchor::MOUNT_CHANGES.replace(0), 0);
+        assert_eq!(BATCH_BARRIERS.get(), 3, "one batch");
+        assert_eq!(fs::read_dir(&dst).unwrap().count(), 8);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

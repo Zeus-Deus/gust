@@ -104,12 +104,41 @@ impl DirHandle {
 /// Match the held mount, including after an ancestor rename. Proc reads are
 /// local and bounded; detached, missing or ambiguous mount evidence is Unknown.
 pub(crate) fn fstype_for_fd(fd: impl AsFd) -> Option<String> {
-    let id = mount_id(fd)?;
-    let mounts = read_bounded(
-        &std::fs::File::open("/proc/self/mountinfo").ok()?,
-        gust_core::mount_table::MAX_MOUNTINFO_BYTES,
-    )?;
-    fstype_for_mount(id, &mounts)
+    Some(steady_mount(mount_id(fd)?)?.1)
+}
+
+/// Find a mount in a table that did not change while it was read, with the
+/// open table that reports later changes. Other mounts come and go (USB
+/// drives, containers), so a change means reading again. A table that never
+/// settles is Unknown.
+fn steady_mount(id: u64) -> Option<(std::fs::File, String)> {
+    const ATTEMPTS: usize = 20;
+    for _ in 0..ATTEMPTS {
+        let inventory = std::fs::File::open("/proc/self/mountinfo").ok()?;
+        let bytes = read_bounded(&inventory, gust_core::mount_table::MAX_MOUNTINFO_BYTES)?;
+        let kind = fstype_for_mount(id, &bytes);
+        if unchanged(&inventory) {
+            return Some((inventory, kind?));
+        }
+    }
+    None
+}
+
+/// Whether the mount table is still the one this descriptor last reported.
+fn unchanged(inventory: &std::fs::File) -> bool {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+    #[cfg(test)]
+    if MOUNT_CHANGES.get() > 0 {
+        MOUNT_CHANGES.set(MOUNT_CHANGES.get() - 1);
+        return false;
+    }
+    matches!(
+        poll(
+            &mut [PollFd::new(inventory, PollFlags::PRI)],
+            Some(&Timespec::default())
+        ),
+        Ok(0)
+    )
 }
 
 pub(crate) fn read_bounded(file: &std::fs::File, limit: usize) -> Option<Vec<u8>> {
@@ -161,47 +190,35 @@ pub(crate) struct CopyMount {
 
 impl CopyMount {
     pub(crate) fn read(fd: impl AsFd, id: u64) -> Option<Self> {
-        let inventory = std::fs::File::open("/proc/self/mountinfo").ok()?;
-        let bytes = read_bounded(&inventory, gust_core::mount_table::MAX_MOUNTINFO_BYTES)?;
-        let kind = fstype_for_mount(id, &bytes)?;
+        let (inventory, kind) = steady_mount(id)?;
         let _pin = rustix::io::fcntl_dupfd_cloexec(fd, 0).ok()?;
-        let evidence = Self {
+        Some(Self {
             id,
             kind,
             inventory,
             _pin,
-        };
-        evidence.matches(id).then_some(evidence)
+        })
     }
 
-    pub(crate) fn matches(&self, id: u64) -> bool {
-        use rustix::event::{poll, PollFd, PollFlags, Timespec};
-        self.id == id
-            && matches!(
-                poll(
-                    &mut [PollFd::new(&self.inventory, PollFlags::PRI)],
-                    Some(&Timespec::default())
-                ),
-                Ok(0)
-            )
-    }
-
-    pub(crate) fn verify_stage(&mut self, stage: impl AsFd) -> bool {
-        let Some(id) = mount_id(&stage) else {
+    /// Whether a held file or folder is on this mount and the mount is still
+    /// in place. A change elsewhere in the mount table is not a reason to
+    /// refuse, so look this mount up again before answering.
+    pub(crate) fn verify(&mut self, held: impl AsFd) -> bool {
+        if mount_id(held) != Some(self.id) {
             return false;
-        };
-        if self.matches(id) {
+        }
+        if unchanged(&self.inventory) {
             return true;
         }
-        let Some(current) = Self::read(stage, id) else {
+        let Some((inventory, kind)) = steady_mount(self.id) else {
             return false;
         };
-        if current.id != self.id || !current.is_local() {
+        if kind != self.kind {
             return false;
         }
         // Keep the original sync descriptor so writeback errors since it
         // was opened are still observable.
-        self.inventory = current.inventory;
+        self.inventory = inventory;
         true
     }
 
@@ -221,6 +238,8 @@ thread_local! {
     /// One-shot kernel-support injection; filesystem effects stay real.
     pub(crate) static UNSUPPORTED_ERRNO: std::cell::Cell<Option<rustix::io::Errno>> =
         const { std::cell::Cell::new(None) };
+    /// How many of the next checks see a mount table that just changed.
+    pub(crate) static MOUNT_CHANGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Rename that can never replace what is already at the destination.
@@ -402,6 +421,26 @@ mod tests {
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn mount_changes_elsewhere_do_not_invalidate_a_held_mount() {
+        let d = tmp("mount-changes");
+        let dir = std::fs::File::open(&d).unwrap();
+        let id = mount_id(&dir).unwrap();
+        MOUNT_CHANGES.set(3);
+        let mut mount = CopyMount::read(&dir, id).unwrap();
+        assert_eq!(MOUNT_CHANGES.get(), 0);
+        MOUNT_CHANGES.set(3);
+        assert!(mount.verify(&dir));
+        assert_eq!(MOUNT_CHANGES.get(), 0);
+        // Another mount, or a table that never settles, is still refused.
+        assert!(!mount.verify(std::fs::File::open("/proc").unwrap()));
+        MOUNT_CHANGES.set(usize::MAX);
+        assert!(!mount.verify(&dir));
+        assert!(CopyMount::read(&dir, id).is_none());
+        MOUNT_CHANGES.set(0);
+        fs::remove_dir_all(&d).ok();
     }
 
     #[test]
