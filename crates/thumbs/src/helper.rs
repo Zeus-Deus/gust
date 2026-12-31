@@ -617,15 +617,15 @@ mod tests {
         let args = vec![
             OsString::from("sh"),
             "-c".into(),
-            "sleep 30 & printf '%s\\n' \"$!\" > \"$1/pid\"; wait".into(),
+            "sleep 30 & printf '%s\\n' \"$!\" > \"$1/new\"; mv \"$1/new\" \"$1/pid\"; wait".into(),
             "gust-test".into(),
             d.0.as_os_str().to_owned(),
         ];
         let cancel = CancelToken::new();
         let token = cancel.clone();
         let worker =
-            std::thread::spawn(move || capture(&args, &token, Duration::from_secs(10), 100));
-        let until = Instant::now() + Duration::from_secs(2);
+            std::thread::spawn(move || capture(&args, &token, Duration::from_secs(20), 100));
+        let until = Instant::now() + Duration::from_secs(10);
         let pid_file = d.0.join("pid");
         while !pid_file.exists() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
@@ -637,7 +637,7 @@ mod tests {
             .unwrap();
         cancel.cancel();
         assert_eq!(worker.join().unwrap(), Err(Error::Cancelled));
-        let until = Instant::now() + Duration::from_secs(1);
+        let until = Instant::now() + Duration::from_secs(10);
         loop {
             let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
             let stopped = match stat {

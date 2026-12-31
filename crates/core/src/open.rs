@@ -184,8 +184,11 @@ pub fn open_with_desktop_reporting(
 
 /// Find an executable on PATH. No shell, no `which(1)` dependency.
 pub fn which(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).find_map(|dir| {
+    which_in(&std::env::var_os("PATH")?, program)
+}
+
+fn which_in(path: &OsStr, program: &str) -> Option<PathBuf> {
+    std::env::split_paths(path).find_map(|dir| {
         let candidate = dir.join(program);
         match std::fs::metadata(&candidate) {
             Ok(m) if m.is_file() => {
@@ -724,13 +727,8 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("notaprogram");
         std::fs::write(&f, b"data").unwrap();
-        let old = std::env::var_os("PATH");
-        std::env::set_var("PATH", &d);
-        let found = which("notaprogram");
-        match old {
-            Some(p) => std::env::set_var("PATH", p),
-            None => std::env::remove_var("PATH"),
-        }
+        // Changing PATH itself would hide every program from other tests.
+        let found = which_in(d.as_os_str(), "notaprogram");
         assert!(found.is_none(), "a non-executable file is not a program");
         std::fs::remove_dir_all(&d).ok();
     }

@@ -66,7 +66,7 @@ pub struct RestoredReceipt {
     pub(crate) trash: TrashReceipt,
     retained_info: PathBuf,
     retained_dir: FileIdentity,
-    vault: Arc<DirHandle>,
+    vault: Arc<restore_cleanup::VaultLock>,
     restored_parent: FileIdentity,
     created_parents: bool,
 }
@@ -1671,7 +1671,10 @@ fn move_checked_on_mount(
     rustix::fs::fsync(target.as_fd()).map_err(|e| partial(e.into(), evidence))?;
     Ok(())
 }
-fn recovery_vault(info: &DirHandle, info_path: &Path) -> io::Result<(DirHandle, PathBuf)> {
+fn recovery_vault(
+    info: &DirHandle,
+    info_path: &Path,
+) -> io::Result<(restore_cleanup::VaultLock, PathBuf)> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     for _ in 0..64 {
         let stamp = std::time::SystemTime::now()
@@ -1686,13 +1689,10 @@ fn recovery_vault(info: &DirHandle, info_path: &Path) -> io::Result<(DirHandle, 
         match rustix::fs::mkdirat(info.as_fd(), name.as_str(), Mode::from_bits_truncate(0o700)) {
             Ok(()) => {
                 let path = info_path.join(&name);
-                let opened = (|| -> io::Result<DirHandle> {
+                let opened = (|| -> io::Result<restore_cleanup::VaultLock> {
                     let dir = info.open_child_dir(OsStr::new(&name))?;
                     private(&dir)?;
-                    rustix::fs::flock(
-                        dir.as_fd(),
-                        rustix::fs::FlockOperation::NonBlockingLockExclusive,
-                    )?;
+                    let dir = restore_cleanup::VaultLock::acquire(dir)?;
                     rustix::fs::fsync(info.as_fd())?;
                     Ok(dir)
                 })();

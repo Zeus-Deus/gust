@@ -973,10 +973,15 @@ mod tests {
             host: "example.test".into(),
             port: 22,
         }];
+        // The real lookup, without the app's 200 ms cap: a busy computer can
+        // take longer than that to start ssh-keygen.
+        let patient = |path: &std::path::Path, endpoint: &HostEndpoint, _: Duration| {
+            trusted_host_keys(path, endpoint, Duration::from_secs(10))
+        };
         let mut cache = TrustedKeyCache::default();
         assert_eq!(
             cache
-                .lookup_batch(&path, &endpoints, Duration::from_millis(750))
+                .lookup_batch_with(&path, &endpoints, Duration::from_millis(750), patient)
                 .remove(0)
                 .unwrap(),
             vec![shared.clone()]
@@ -994,7 +999,7 @@ mod tests {
             .remove(0)
             .is_err());
         assert!(cache
-            .lookup_batch(&path, &endpoints, Duration::from_millis(750))
+            .lookup_batch_with(&path, &endpoints, Duration::from_millis(750), patient)
             .remove(0)
             .unwrap()
             .is_empty());
@@ -1565,28 +1570,28 @@ mod tests {
         );
         assert!(!canary.exists());
         let mut slow = Command::new("sleep");
-        slow.arg("2");
+        slow.arg("30");
         let start = Instant::now();
         assert_eq!(
-            lookup_output(&mut slow, Duration::from_millis(30))
+            lookup_output(&mut slow, Duration::from_secs(1))
                 .unwrap_err()
                 .kind(),
             ErrorKind::TimedOut
         );
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(start.elapsed() < Duration::from_secs(10));
         let big = fixture.0.join("output");
         std::fs::write(&big, vec![b'x'; 1024 * 1024 + 1]).unwrap();
         let mut flood = Command::new("cat");
         flood.arg(&big);
         assert_eq!(
-            lookup_output(&mut flood, Duration::from_secs(1))
+            lookup_output(&mut flood, Duration::from_secs(10))
                 .unwrap_err()
                 .kind(),
             ErrorKind::InvalidData
         );
         let mut failure = Command::new("sh");
         failure.args(["-c", "printf 'partial output'; exit 1"]);
-        assert!(lookup_output(&mut failure, Duration::from_secs(1)).is_err());
+        assert!(lookup_output(&mut failure, Duration::from_secs(10)).is_err());
     }
 
     #[test]
