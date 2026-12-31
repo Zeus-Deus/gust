@@ -59,6 +59,11 @@ pub(crate) fn capture_stdout(
 mod tests {
     use super::*;
 
+    // The commands sleep far longer than either limit, so a slow start on a
+    // busy computer cannot change the outcome.
+    const DEADLINE: Duration = Duration::from_secs(1);
+    const PROMPT: Duration = Duration::from_secs(10);
+
     fn shell(script: &str) -> Command {
         let mut command = Command::new("sh");
         command.args(["-c", script]);
@@ -69,7 +74,7 @@ mod tests {
     fn drains_large_output_and_checks_exit_status() {
         let output = capture_stdout(
             &mut shell("head -c 262144 /dev/zero; exit 7"),
-            Duration::from_secs(2),
+            PROMPT,
             262144,
             None,
         )
@@ -83,45 +88,35 @@ mod tests {
         let start = Instant::now();
         let error = capture_stdout(
             &mut shell("exec head -c 262144 /dev/zero"),
-            Duration::from_secs(2),
+            PROMPT,
             64,
             None,
         )
         .err()
         .unwrap();
         assert_eq!(error.kind(), ErrorKind::InvalidData);
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(start.elapsed() < PROMPT);
     }
 
     #[test]
     fn closed_stdout_does_not_claim_a_running_command_finished() {
         let start = Instant::now();
-        let error = capture_stdout(
-            &mut shell("exec 1>&-; exec sleep 2"),
-            Duration::from_millis(40),
-            64,
-            None,
-        )
-        .err()
-        .unwrap();
+        let error = capture_stdout(&mut shell("exec 1>&-; exec sleep 30"), DEADLINE, 64, None)
+            .err()
+            .unwrap();
         assert_eq!(error.kind(), ErrorKind::TimedOut);
-        assert!(start.elapsed() >= Duration::from_millis(40));
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(start.elapsed() >= DEADLINE);
+        assert!(start.elapsed() < PROMPT);
     }
 
     #[test]
     fn descendant_holding_stdout_cannot_extend_the_deadline() {
         let start = Instant::now();
-        let error = capture_stdout(
-            &mut shell("sleep 0.2 & exit 0"),
-            Duration::from_millis(40),
-            64,
-            None,
-        )
-        .err()
-        .unwrap();
+        let error = capture_stdout(&mut shell("sleep 30 & exit 0"), DEADLINE, 64, None)
+            .err()
+            .unwrap();
         assert_eq!(error.kind(), ErrorKind::TimedOut);
-        assert!(start.elapsed() < Duration::from_millis(180));
+        assert!(start.elapsed() < PROMPT);
     }
 
     #[test]

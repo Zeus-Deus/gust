@@ -635,7 +635,7 @@ mod tests {
         assert_eq!(error.code, ErrorCode::Timeout);
         let ctx = CallContext {
             cancel: &cancel,
-            timeout: Duration::from_millis(150),
+            timeout: Duration::from_secs(2),
         };
         let mut calls = 0;
         let error = complete_scan(

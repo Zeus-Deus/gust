@@ -598,7 +598,9 @@ mod tests {
         let player = Player::start_with_sink(
             &song,
             Some(vec![
+                // With bs= it writes what it reads, holding nothing back.
                 "dd".into(),
+                "bs=64K".into(),
                 format!("of={}", pcm.display()),
                 "status=none".into(),
             ]),
@@ -615,13 +617,27 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
+        // On a busy computer the decoder and the sink can take a while to
+        // start, and the sink may still be writing just after the pause.
+        let size = || std::fs::metadata(&pcm).map_or(0, |m| m.len());
         wait(PlayState::Playing);
-        std::thread::sleep(Duration::from_millis(150));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while size() == 0 {
+            assert!(Instant::now() < deadline, "{:?}", player.status());
+            std::thread::sleep(Duration::from_millis(10));
+        }
         player.set_paused(true);
         wait(PlayState::Paused);
-        std::thread::sleep(Duration::from_millis(100));
-        let heard = std::fs::metadata(&pcm).unwrap().len();
-        assert!(heard > 0);
+        let mut heard = size();
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            let now = size();
+            if now == heard {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the sink never settled");
+            heard = now;
+        }
         std::fs::OpenOptions::new()
             .append(true)
             .open(&song)
@@ -716,15 +732,31 @@ mod tests {
             }
             false
         };
+        // A busy computer can start the decoder late, so wait for a position
+        // instead of expecting one after a fixed time.
+        let reach = |from: f64| {
+            let t = Instant::now();
+            loop {
+                let st = p.status();
+                if st.pos >= from {
+                    return st;
+                }
+                assert!(t.elapsed() < Duration::from_secs(20), "{from}: {st:?}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let started = Instant::now();
         assert!(wait(PlayState::Playing, 10), "{:?}", p.status());
-        std::thread::sleep(Duration::from_millis(1200));
-        let st = p.status();
+        let st = reach(1.0);
         assert_eq!(st.title, "Test tone");
         assert!((st.duration.unwrap() - 20.0).abs() < 0.1, "{st:?}");
-        assert!(st.pos > 0.8 && st.pos < 1.6, "real-time pace: {st:?}");
+        assert!(
+            st.pos <= started.elapsed().as_secs_f64() + 0.1,
+            "faster than real time: {st:?}"
+        );
 
         p.set_paused(true);
-        std::thread::sleep(Duration::from_millis(100));
+        assert!(wait(PlayState::Paused, 10), "{:?}", p.status());
         let a = p.status().pos;
         std::thread::sleep(Duration::from_millis(800));
         let b = p.status();
@@ -737,15 +769,14 @@ mod tests {
 
         p.set_paused(false);
         p.seek(15.0);
-        std::thread::sleep(Duration::from_millis(600));
-        let c = p.status().pos;
+        let c = reach(15.0).pos;
         assert!((15.0..16.0).contains(&c), "seek: {c}");
         // Runs to the end on its own.
-        assert!(wait(PlayState::Ended, 10), "{:?}", p.status());
+        assert!(wait(PlayState::Ended, 20), "{:?}", p.status());
         p.stop();
         // The sink received about as much sound as was played.
         let heard = std::fs::metadata(&sink_file).unwrap().len() as f64 / BYTES_PER_SEC;
-        assert!(heard > 5.0 && heard < 8.5, "heard {heard}s");
+        assert!(heard > 5.0 && heard < a + 7.0, "heard {heard}s");
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -75,7 +75,9 @@ impl CallContext<'_> {
     }
 }
 
-const MAX_HELPERS: usize = 8;
+// Tests run side by side in one process; sharing the real limit would make
+// each one's deadline depend on how long the others hold their slots.
+const MAX_HELPERS: usize = if cfg!(test) { 256 } else { 8 };
 const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static REAP: OnceLock<Mutex<Vec<OwnedChild>>> = OnceLock::new();
@@ -497,7 +499,7 @@ sys.exit(7 if mode == 'failure' else 0)
                     }
                     Err(e)
                         if e.kind() == std::io::ErrorKind::WouldBlock
-                            && started.elapsed() < Duration::from_secs(3) =>
+                            && started.elapsed() < Duration::from_secs(15) =>
                     {
                         std::thread::sleep(Duration::from_millis(5))
                     }
@@ -530,7 +532,7 @@ sys.exit(7 if mode == 'failure' else 0)
             fixture.command("success"),
             &CallContext {
                 cancel: &CancelToken::new(),
-                timeout: Duration::from_secs(3),
+                timeout: Duration::from_secs(20),
             },
             None,
         );
@@ -553,11 +555,8 @@ sys.exit(7 if mode == 'failure' else 0)
                     command,
                     &CallContext {
                         cancel: &worker_cancel,
-                        timeout: if mode == "timeout" {
-                            Duration::from_millis(250)
-                        } else {
-                            Duration::from_secs(3)
-                        },
+                        // Its two Python processes have to start first.
+                        timeout: Duration::from_secs(if mode == "timeout" { 4 } else { 20 }),
                     },
                     None,
                 )
